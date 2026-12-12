@@ -158,7 +158,40 @@ pub fn run_quick_action(paths: &[PathBuf], id: &str) -> io::Result<()> {
     Ok(())
 }
 
+type ServiceMenus = Arc<Vec<(Vec<String>, Vec<DesktopEntry>)>>;
+
 fn service_actions(paths: &[PathBuf]) -> Vec<DesktopEntry> {
+    let mimes: Vec<String> = paths.iter().map(|path| mime_type(path)).collect();
+    service_menus()
+        .iter()
+        .filter(|(patterns, _)| {
+            !mimes.is_empty()
+                && mimes
+                    .iter()
+                    .all(|mime| desktop_entry::mime_matches(patterns, mime))
+        })
+        .flat_map(|(_, actions)| actions.clone())
+        .collect()
+}
+
+// Every item menu asks, and the gallery builds one per thumbnail on each render: the dirs are read again only after
+// SERVICE_MENUS_FRESH, so a new service menu shows within it.
+const SERVICE_MENUS_FRESH: Duration = Duration::from_secs(2);
+
+fn service_menus() -> ServiceMenus {
+    static READ: Mutex<Option<(Instant, ServiceMenus)>> = Mutex::new(None);
+    let mut read = lock(&READ);
+    if let Some((at, menus)) = read.as_ref()
+        && at.elapsed() < SERVICE_MENUS_FRESH
+    {
+        return menus.clone();
+    }
+    let menus: ServiceMenus = Arc::new(read_service_menus());
+    *read = Some((Instant::now(), menus.clone()));
+    menus
+}
+
+fn read_service_menus() -> Vec<(Vec<String>, Vec<DesktopEntry>)> {
     use std::os::unix::fs::PermissionsExt;
     let local = data_home(&home()).join("kio/servicemenus");
     let dirs = std::iter::once(local.clone()).chain(
@@ -166,7 +199,6 @@ fn service_actions(paths: &[PathBuf]) -> Vec<DesktopEntry> {
             .into_iter()
             .map(|dir| dir.join("kio/servicemenus")),
     );
-    let mimes: Vec<String> = paths.iter().map(|path| mime_type(path)).collect();
     let languages = languages();
     dirs.flat_map(|dir| {
         let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -191,13 +223,6 @@ fn service_actions(paths: &[PathBuf]) -> Vec<DesktopEntry> {
         let id = file.file_name()?.to_string_lossy().into_owned();
         desktop_entry::service_menu(&id, file, &contents, &languages)
     })
-    .filter(|(patterns, _)| {
-        !mimes.is_empty()
-            && mimes
-                .iter()
-                .all(|mime| desktop_entry::mime_matches(patterns, mime))
-    })
-    .flat_map(|(_, actions)| actions)
     .collect()
 }
 

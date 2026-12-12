@@ -2687,6 +2687,16 @@ fn gallery_step(
     }
 }
 
+// Thumbnails in sight before the strip has measured itself: wider than any screen.
+const STRIP_FIRST_SIGHT: usize = 60;
+
+/// The thumbnails of a strip of `count` to build when `(first, seen)` are in sight: a screen's worth either side.
+/// shortcut: a chosen thumbnail out of that range is not built, so Quick Look zooms from no frame; the strip does not
+/// scroll to the selection either, build it when it does.
+fn strip_window(count: usize, (first, seen): (usize, usize)) -> std::ops::Range<usize> {
+    first.saturating_sub(seen).min(count)..(first + 2 * seen).min(count)
+}
+
 fn gallery_view(
     items: &[Item],
     mut selection: State<Vec<usize>>,
@@ -2728,75 +2738,100 @@ fn gallery_view(
         .collect();
     let selection_menu = item_menu(&chosen_items, place, Vec::new());
     let gallery = use_a11y();
-    let thumbnails = items.iter().enumerate().map(|(index, item)| {
-        let open = open.clone();
-        let menu = match selected.contains(&index) {
-            true => selection_menu.clone(),
-            false => item_menu(&[item], place, Vec::new()),
-        };
-        let cell = rect()
-            .width(Size::px(thumbnail + 2.0 * THUMBNAIL_BACKING))
-            .height(Size::px(thumbnail + 2.0 * THUMBNAIL_BACKING))
-            .center()
-            .corner_radius(THUMBNAIL_BACKING * 2.0)
-            // Finder's backing is the tertiary label's ink: 565656 over the dark content, bdbdbd over the light.
-            .maybe(chosen == Some(index), |thumbnail| {
-                thumbnail.background_style(ShapeStyle::Role(Role::TertiaryLabel))
-            })
-            .map(
-                (chosen == Some(index)).then(|| selection_frame.clone()),
-                |thumbnail, frame| {
-                    thumbnail.on_sized(move |event: Event<SizedEventData>| frame.call(event.area))
-                },
-            )
-            // A list item, as Finder's thumbnails: a screen reader's press or AXSelected selects it alone.
-            .a11y_role(AccessibilityRole::ListItem)
-            .a11y_alt(item.display.clone())
-            .a11y_builder({
-                let shown = selected.contains(&index);
-                move |node| {
-                    node.set_selected(shown);
-                    node.add_action(AccessibilityAction::Click);
-                }
-            })
-            .on_accessibility_action(move |event: Event<AccessibilityActionEventData>| {
-                if event.action == AccessibilityAction::Click {
-                    selection.set(vec![index]);
-                }
-            })
-            .on_mouse_down(move |event: Event<MouseEventData>| {
-                // A press on a thumbnail gives the gallery the keyboard back, as a tile press does in the other views.
-                gallery.request_focus();
-                let keeps =
-                    event.button == Some(MouseButton::Right) && selection.peek().contains(&index);
-                if !keeps {
-                    let chosen = select(&selection.peek(), index, bk::platform::modifier_flags());
-                    selection.set(chosen);
-                }
-                if EventsCombos::<()>::pressed(event.global_location).is_double() {
-                    open(vec![index]);
-                }
-            })
-            .context_menu(menu, on_action.clone())
-            .child(gallery_image(item, thumbnail, options.gallery_icon_preview));
-        match options.gallery_filenames {
-            true => VStack::new()
-                .spacing(2.0)
+    // Only the thumbnails near sight are built; spacers of their width stand for the rest. A strip
+    // of 5,000 laid out on every frame held the UI thread for a minute while its thumbnails arrived.
+    let pitch = match options.gallery_filenames {
+        true => FILENAME_PITCH,
+        false => thumbnail + THUMBNAIL_GAP,
+    };
+    let mut sight = use_state(|| (0, STRIP_FIRST_SIGHT));
+    let shown = strip_window(items.len(), *sight.read());
+    let spacer = |count: usize| {
+        (count > 0).then(|| {
+            rect()
                 .width(Size::px(
-                    FILENAME_PITCH - (THUMBNAIL_GAP - 2.0 * THUMBNAIL_BACKING),
+                    count as f32 * pitch - (THUMBNAIL_GAP - 2.0 * THUMBNAIL_BACKING),
                 ))
-                .cross_align(Alignment::Center)
-                .child(cell)
-                .child(
-                    Text::new(item.display.clone())
-                        .font(SUBHEADLINE)
-                        .line_limit(2)
-                        .text_overflow(TextOverflow::Ellipsis),
+                .into_element()
+        })
+    };
+    let (leading, trailing) = (spacer(shown.start), spacer(items.len() - shown.end));
+    let thumbnails = items
+        .iter()
+        .enumerate()
+        .skip(shown.start)
+        .take(shown.len())
+        .map(|(index, item)| {
+            let open = open.clone();
+            let menu = match selected.contains(&index) {
+                true => selection_menu.clone(),
+                false => item_menu(&[item], place, Vec::new()),
+            };
+            let cell = rect()
+                .width(Size::px(thumbnail + 2.0 * THUMBNAIL_BACKING))
+                .height(Size::px(thumbnail + 2.0 * THUMBNAIL_BACKING))
+                .center()
+                .corner_radius(THUMBNAIL_BACKING * 2.0)
+                // Finder's backing is the tertiary label's ink: 565656 over the dark content, bdbdbd over the light.
+                .maybe(chosen == Some(index), |thumbnail| {
+                    thumbnail.background_style(ShapeStyle::Role(Role::TertiaryLabel))
+                })
+                .map(
+                    (chosen == Some(index)).then(|| selection_frame.clone()),
+                    |thumbnail, frame| {
+                        thumbnail
+                            .on_sized(move |event: Event<SizedEventData>| frame.call(event.area))
+                    },
                 )
-                .into_element(),
-            false => cell.into_element(),
-        }
-    });
+                // A list item, as Finder's thumbnails: a screen reader's press or AXSelected selects it alone.
+                .a11y_role(AccessibilityRole::ListItem)
+                .a11y_alt(item.display.clone())
+                .a11y_builder({
+                    let shown = selected.contains(&index);
+                    move |node| {
+                        node.set_selected(shown);
+                        node.add_action(AccessibilityAction::Click);
+                    }
+                })
+                .on_accessibility_action(move |event: Event<AccessibilityActionEventData>| {
+                    if event.action == AccessibilityAction::Click {
+                        selection.set(vec![index]);
+                    }
+                })
+                .on_mouse_down(move |event: Event<MouseEventData>| {
+                    // A press on a thumbnail gives the gallery the keyboard back, as a tile press does in the other views.
+                    gallery.request_focus();
+                    let keeps = event.button == Some(MouseButton::Right)
+                        && selection.peek().contains(&index);
+                    if !keeps {
+                        let chosen =
+                            select(&selection.peek(), index, bk::platform::modifier_flags());
+                        selection.set(chosen);
+                    }
+                    if EventsCombos::<()>::pressed(event.global_location).is_double() {
+                        open(vec![index]);
+                    }
+                })
+                .context_menu(menu, on_action.clone())
+                .child(gallery_image(item, thumbnail, options.gallery_icon_preview));
+            match options.gallery_filenames {
+                true => VStack::new()
+                    .spacing(2.0)
+                    .width(Size::px(
+                        FILENAME_PITCH - (THUMBNAIL_GAP - 2.0 * THUMBNAIL_BACKING),
+                    ))
+                    .cross_align(Alignment::Center)
+                    .child(cell)
+                    .child(
+                        Text::new(item.display.clone())
+                            .font(SUBHEADLINE)
+                            .line_limit(2)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .into_element(),
+                false => cell.into_element(),
+            }
+        });
     let step_open = open.clone();
     let (drag, strip_drag) = (use_drag_source(), use_drag_source());
     let names: Vec<String> = items.iter().map(|item| item.display.clone()).collect();
@@ -2877,13 +2912,18 @@ fn gallery_view(
                 .direction(Direction::Horizontal)
                 .width(Size::fill())
                 .height(Size::px(strip))
+                .on_scroll_geometry_change(move |geometry: ScrollGeometry| {
+                    let first = (geometry.content_offset.0.abs() / pitch) as usize;
+                    let count = (geometry.container_size.0 / pitch).ceil() as usize + 1;
+                    sight.set_if_modified((first, count));
+                })
                 .child(
                     strip_drag.attach(
                         rect().child(
                             HStack::new()
                                 .spacing(THUMBNAIL_GAP - 2.0 * THUMBNAIL_BACKING)
                                 .padding(THUMBNAIL_BACKING)
-                                .children(thumbnails),
+                                .children(leading.into_iter().chain(thumbnails).chain(trailing)),
                         ),
                         move || payload(selection.peek().clone()),
                     ),
@@ -2893,6 +2933,14 @@ fn gallery_view(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gallery_strip_builds_what_is_near_sight() {
+        assert_eq!(strip_window(5000, (100, 10)), 90..120);
+        assert_eq!(strip_window(5000, (0, 60)), 0..120);
+        assert_eq!(strip_window(20, (0, 60)), 0..20);
+        assert_eq!(strip_window(0, (0, 60)), 0..0);
+    }
+
     #[test]
     fn set_desktop_picture_takes_one_picture_only() {
         let (photo, note) = (Path::new("/p/Foto.JPG"), Path::new("/p/nota.txt"));

@@ -4,6 +4,7 @@
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use bk::app::{load_defaults, set_default};
 use serde::{Deserialize, Serialize};
@@ -42,8 +43,21 @@ struct Stored {
     resumable_copies: Vec<Resumable>,
 }
 
+// Every item menu asks, the gallery once per thumbnail on each render: the defaults are parsed once, then this copy
+// follows `keep` and `take`.
+static KEPT: Mutex<Option<Vec<Resumable>>> = Mutex::new(None);
+
 fn kept() -> Vec<Resumable> {
-    load_defaults::<Stored>(ID).resumable_copies
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| load_defaults::<Stored>(ID).resumable_copies)
+        .clone()
+}
+
+fn store(copies: Vec<Resumable>) -> io::Result<()> {
+    set_default(ID, KEY, &copies)?;
+    *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(copies);
+    Ok(())
 }
 
 pub fn keep(mut copy: Resumable) -> io::Result<()> {
@@ -51,12 +65,14 @@ pub fn keep(mut copy: Resumable) -> io::Result<()> {
     let mut copies = kept();
     copies.retain(|kept| kept.partial != copy.partial);
     copies.push(copy);
-    set_default(ID, KEY, &copies)
+    store(copies)
 }
 
 pub fn is_kept(partial: &Path) -> bool {
-    let identity = identity(partial);
-    kept().iter().any(|copy| copy.is_at(partial, identity))
+    // The stat only for a path a copy was kept at: most items have none.
+    kept()
+        .iter()
+        .any(|copy| copy.partial == partial && copy.is_at(partial, identity(partial)))
 }
 
 /// Takes the kept copy whose partial item is `partial` out of the defaults.
@@ -67,7 +83,7 @@ pub fn take(partial: &Path) -> Option<Resumable> {
         .iter()
         .position(|copy| copy.is_at(partial, identity))?;
     let copy = copies.remove(index);
-    set_default(ID, KEY, &copies).ok()?;
+    store(copies).ok()?;
     Some(copy)
 }
 
