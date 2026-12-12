@@ -68,9 +68,8 @@ crash while Fushi navigates stops the bench with status 1.
    `side-by-side.png` and `diff.png`, dumps both menu bars and the document,
    and writes the two diffs.
 5. It navigates Fushi through the Go menu: Enclosing Folder, Back, Forward
-   and Back, which ends on the bench folder. If Fushi ends during a step, as
-   BK `bd7b9450`'s hook crash made it at the first navigation, the bench
-   prints the step and Fushi's exit status and stops with status 1;
+   and Back, which ends on the bench folder. If Fushi ends during a step, the
+   bench prints the step and Fushi's exit status and stops with status 1;
    `fushi.log` in the output folder holds the panic.
 6. It switches both windows through the four views (the first four items of
    the View menu, pressed through Accessibility), captures each, and goes
@@ -190,21 +189,14 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
      the popover arrow.
 3. Send back the list, the log, and a screenshot of each row that looked wrong.
 
-**Known gaps:**
+**Known gaps** (besides what GNOME and KDE Plasma lack, in the
+[README](../README.md#without-malaysia)):
 
-- No menu bar on GNOME; on KDE only in a Global Menu widget. GNOME tags
-  through the item's context menu. Outside Malaysia the glass and the scroll
-  edge are a flat fill.
 - Tabs have no overview, no dragging, and new windows forget Show Tab Bar.
   ⌃⇥ is Super+Tab, which the desktop takes.
-- Types other than pictures get thumbnails only through an installed
-  `.thumbnailer`, and only with `bwrap`, which sandboxes it.
-- Content search needs LocalSearch (GNOME); KDE searches names only.
-- Connect to Server needs `gio` and GVfs's FUSE folder; no Network or Bonjour
-  computers.
+- Connect to Server needs `gio` and GVfs's FUSE folder.
 - A Cut in Nautilus pastes in Fushi as a copy.
-- FileManager1 goes to the file manager that runs first, and the D-Bus start
-  opens a window: the windowless start is not on yet.
+- FileManager1 goes to the file manager that runs first.
 - Only the Linux box below has run Fushi so far. There a tag is written but no
   dot shows beside the name.
 - Outside Malaysia, BK draws menus, popovers and tooltips solid, with an

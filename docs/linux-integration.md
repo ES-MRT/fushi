@@ -25,49 +25,41 @@ specs.
   their default branches, read on 2026-11-27. GPL code was read for behavior
   only. BK's `Cargo.toml`, `crates/bk/src/portal.rs`, `crates/bk/src/platform/linux/`
   and `docs/barrierkit/18-platform.md`. Malaysia's `README.md` and `ROADMAP.md`.
-- **Outputs:** one decision per feature, the files Fushi ships, and the list of
-  pieces that move into BK.
+- **Outputs:** one decision per feature, and the files Fushi ships.
 
 ## Ground rules
 
 - No GLib, GIO or GVfs. COSMIC Files links GIO only behind its `gvfs` feature
   and falls back to "not supported" without it ([C-trash-fallback]); Fushi
   reads the spec'd files and calls D-Bus itself.
-- Crates: `zbus` 5 and `nix` 0.31 are already in Fushi's `Cargo.lock` through
-  `bk`. Add them as direct deps when the first feature needs them. `nix` needs
-  the features `fs` (`statvfs`, `renameat2`, `utimensat`), `user`
-  (`User::from_uid`) and `poll`, besides `inotify` ([nix]). `nix` has no xattr
-  calls; use `libc::{lgetxattr, lsetxattr, llistxattr}` ([getxattr]).
-- `flate2`, `crc32fast` and `quick-xml` are in Fushi's `Cargo.lock` already
-  (BK's tree). They need no new vetting.
-- No new crate is required. The one worth adding later is `xdg-mime`
-  (Apache-2.0, COSMIC uses it) if MIME magic sniffing is needed before Fushi
-  writes it ([xdg-mime], [C-mime-icon]).
+- Crates: only those of `AGENTS.md` owner rule 3, all already in BK's tree.
+  `nix` has no xattr calls; Fushi uses `libc::{lgetxattr, lsetxattr, llistxattr}`
+  ([nix], [getxattr]).
 - Malaysia facts used below: the session will export `XDG_CURRENT_DESKTOP=X-Malaysia`
   ([M-roadmap]); shell parts start as systemd user units by D-Bus name and
   call system services through `zbus` directly ([M-readme]); Malaysia writes its
   own portal ([M-readme]). Fushi's app id is `org.malaysia.Fushi` (`AGENTS.md`).
-- Owner rule 2 of `AGENTS.md` holds: a generic piece is written in Fushi first,
-  then moved into BK. A gap inside BK's own backends goes straight into BK.
+- Owner rule 2 of `AGENTS.md` holds. The pieces that move into BK are listed
+  once, in [barrierkit-gaps.md](barrierkit-gaps.md).
 
 ## Summary
 
-| # | Finder feature | Linux mechanism | Nautilus / Dolphin / COSMIC | Fushi | Into BK? |
-|---|---|---|---|---|---|
-| 1 | Sidebar: Favorites, Locations, Recents, Trash | `user-dirs.dirs`; GTK `bookmarks`; UDisks2; `/proc/self/mountinfo`; `recently-used.xbel` | GLib user dirs, GTK bookmarks, GIO volume monitor / KIO places in `user-places.xbel`, Solid / own config, GIO | Parse user dirs and GTK bookmarks; UDisks2 over `zbus`; mountinfo with GLib's display rule | Yes: user dirs, recents writer |
-| 2 | Trash, Put Back, Empty Trash | Trash spec 1.0 | GIO + GVfs `trash:///` / KIO trash worker / GIO only | Write the spec: home trash, `.Trash-$uid`, `O_EXCL` info, `rename` | Yes |
-| 3 | Kind and icons | shared-mime-info 0.21; Icon Theme 0.13; Icon Naming 0.8.90 | GIO content types / `QMimeDatabase` / `xdg-mime` crate | Read `globs2`, `aliases`, `subclasses`, `generic-icons`; theme lookup; BK symbols in the sidebar | MIME: yes. Icon lookup: no (ADR 0081) |
-| 4 | Thumbnails, Quick Look | Thumbnail spec 0.9.0; `.thumbnailer` files; `Thumbnailer1`; `NautilusPreviewer2` | gnome-desktop factory in bwrap, Sushi / Thunar: tumbler / runs `.thumbnailer` itself | Cache per spec; images through Skia; `.thumbnailer` under bwrap; own Quick Look panel | No (one `file_uri` fix) |
-| 5 | Open, Open With, defaults | Desktop Entry 1.5; mimeapps 1.0.1; xdg-activation; OpenURI portal | `GDesktopAppInfo` / – / `cosmic-mime-apps` + own `Exec` | Parse `.desktop` and `mimeapps.list`; launch by D-Bus or `Exec` with a token | Yes |
-| 6 | Reveal in Fushi | `org.freedesktop.FileManager1` | Served by Nautilus, Dolphin, Thunar; COSMIC spawns itself | Serve it on `zbus`; ship its D-Bus service file | Client yes, server no |
-| 7 | Copy, move, rename, duplicate, new folder, compress, undo, live updates | syscalls; clipboard MIME conventions; FileTransfer portal; inotify | GIO jobs, autoar, one undo step / KIO jobs, Ark, undo stack / own jobs, `zip`, notify | `std` + `renameat2` + xattr copy; ZIP with `flate2`; command undo; one inotify watch per open folder | Yes: clipboard types, FileTransfer, command undo |
-| 8 | Tags, comments | `user.xdg.tags` (KDE), `user.xdg.comment` | Stars in a TinySPARQL DB / KFileMetaData xattrs / none | Tags in `user.xdg.tags`; colors in Fushi's config | No |
-| 9 | Search | LocalSearch (`Tracker3.Endpoint`); Baloo (no D-Bus query) | LocalSearch + walk / Baloo / parallel walk | LocalSearch for names and contents, then a walk of names | No |
-| 10 | Get Info | `statx`, `chmod`, `chown`, POSIX ACL xattrs, `statvfs` | No ACLs / ACL editor | `std` + `nix`; ACL shown, not edited | No |
-| 11 | Connect to Server | GVfs, reachable only through GIO | GIO / KIO workers / GIO | v1: omit, show existing mounts; v2: `gio mount` | No |
-| 12 | AirDrop, iCloud, Share | none; Email portal | none | Omit AirDrop and iCloud; Share is Email + Copy | Yes: Email portal |
-| 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; omit burning and Services | No |
-| 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship 7 files; default through `x-malaysia-mimeapps.list` | Yes: service start, argv to `Open` |
+| # | Finder feature | Linux mechanism | Nautilus / Dolphin / COSMIC | Fushi |
+|---|---|---|---|---|
+| 1 | Sidebar: Favorites, Locations, Recents, Trash | `user-dirs.dirs`; GTK `bookmarks`; UDisks2; `/proc/self/mountinfo`; `recently-used.xbel` | GLib user dirs, GTK bookmarks, GIO volume monitor / KIO places in `user-places.xbel`, Solid / own config, GIO | Parse user dirs and GTK bookmarks; UDisks2 over `zbus`; mountinfo with GLib's display rule |
+| 2 | Trash, Put Back, Empty Trash | Trash spec 1.0 | GIO + GVfs `trash:///` / KIO trash worker / GIO only | Write the spec: home trash, `.Trash-$uid`, `O_EXCL` info, `rename` |
+| 3 | Kind and icons | shared-mime-info 0.21; Icon Theme 0.13; Icon Naming 0.8.90 | GIO content types / `QMimeDatabase` / `xdg-mime` crate | Read `globs2`, `aliases`, `subclasses`, `generic-icons`; theme lookup; BK symbols in the sidebar |
+| 4 | Thumbnails, Quick Look | Thumbnail spec 0.9.0; `.thumbnailer` files; `Thumbnailer1`; `NautilusPreviewer2` | gnome-desktop factory in bwrap, Sushi / Thunar: tumbler / runs `.thumbnailer` itself | Cache per spec; images through Skia; `.thumbnailer` under bwrap; own Quick Look panel |
+| 5 | Open, Open With, defaults | Desktop Entry 1.5; mimeapps 1.0.1; xdg-activation; OpenURI portal | `GDesktopAppInfo` / – / `cosmic-mime-apps` + own `Exec` | Parse `.desktop` and `mimeapps.list`; launch by D-Bus or `Exec` with a token |
+| 6 | Reveal in Fushi | `org.freedesktop.FileManager1` | Served by Nautilus, Dolphin, Thunar; COSMIC spawns itself | Serve it on `zbus`; ship its D-Bus service file |
+| 7 | Copy, move, rename, duplicate, new folder, compress, undo, live updates | syscalls; clipboard MIME conventions; FileTransfer portal; inotify | GIO jobs, autoar, one undo step / KIO jobs, Ark, undo stack / own jobs, `zip`, notify | `std` + `renameat2` + xattr copy; ZIP with `flate2`; command undo; one inotify watch per open folder |
+| 8 | Tags, comments | `user.xdg.tags` (KDE), `user.xdg.comment` | Stars in a TinySPARQL DB / KFileMetaData xattrs / none | Tags in `user.xdg.tags`; colors in Fushi's config |
+| 9 | Search | LocalSearch (`Tracker3.Endpoint`); Baloo (no D-Bus query) | LocalSearch + walk / Baloo / parallel walk | LocalSearch for names and contents, then a walk of names |
+| 10 | Get Info | `statx`, `chmod`, `chown`, POSIX ACL xattrs, `statvfs` | No ACLs / ACL editor | `std` + `libc`; ACLs not read |
+| 11 | Connect to Server | GVfs, reachable only through GIO | GIO / KIO workers / GIO | `gio mount`; shares from GVfs's FUSE folder |
+| 12 | AirDrop, iCloud, Share | none; Email portal | none | Omit AirDrop and iCloud; Share ▸ Mail through the Email portal |
+| 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; no burning; Services: Set Desktop Picture |
+| 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -78,7 +70,7 @@ specs.
   DOCUMENTS, MUSIC, PICTURES and VIDEOS ([user-dirs.5]). A folder set to
   `$HOME` is disabled ([xdg-user-dirs]). Nautilus also maps a Projects folder
   ([N-icons]), so read every `XDG_*_DIR` key, not a fixed list.
-- **Fushi today.** `src/xdg.rs` `user_dirs` parses the file;
+- **Fushi.** `src/platform/xdg.rs` `user_dirs` parses the file;
   `src/platform/linux.rs` `places` keeps Desktop, Documents and Downloads.
 
 **Applications.** Linux has no folder of apps, so Fushi lists them.
@@ -86,15 +78,12 @@ specs.
 - **Spec.** Each `applications/` dir of `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`
   holds desktop entries. The first file of a desktop file ID wins; `Hidden`
   deletes the entry and `NoDisplay` keeps it out of menus ([desktop-entry]).
-- **Fushi today.** `applications:///` is a place of its own, first in
+- **Fushi.** `applications:///` is a place of its own, first in
   Favorites and in Go ▸ Applications. `desktop_entry::listed` keeps each ID's
   first entry that is not `Hidden` or `NoDisplay`, by name, and
   `src/platform/linux.rs` `installed_apps` drops the ones that cannot launch.
   An entry shows its app's `Name` and `Icon`, and opening it launches the app,
   as Finder opens an app bundle.
-- **BK.** `ctappearance::xdg` already has `config_home`, `data_home` and
-  `data_dirs`. User dirs belong next to them (Foundation's
-  `FileManager.urls(for:)`).
 
 **Bookmarks.** Malaysia uses the GTK file.
 
@@ -107,8 +96,9 @@ specs.
 - **KDE.** KIO keeps its places in `$XDG_DATA_HOME/user-places.xbel`
   ([K-places]). Only Qt/KDE dialogs read it.
 - **COSMIC.** It keeps favorites in its own config ([C-config]).
-- **Why GTK's.** It has the most readers and the smallest format. Fushi writes
-  it with a temp file and `rename`, and watches its directory with inotify.
+- **Why GTK's.** It has the most readers and the smallest format.
+  `src/platform/bookmarks.rs` parses and rewrites it, and `src/sidebar.rs`
+  writes it through a temporary file.
 
 **Locations: volumes and drives.**
 
@@ -169,8 +159,7 @@ place is empty.
 - **COSMIC.** It reads it with the `recently-used-xbel` crate ([C-recents]).
 - **Fushi.** `src/platform/recents.rs` reads and rewrites it as GLib's
   GBookmarkFile does, with GTK's 1000-item and 30-day limits. `platform::open`
-  adds each file it opens; `platform::recents()` lists them. Adding the files
-  Fushi opens is a writer that every BK document app needs, so it belongs in BK.
+  adds each file it opens; `platform::recents()` lists them.
 
 **Trash item.** Count entries of every `info/` directory (section 2). The icon
 is `user-trash` or `user-trash-full` ([icon-naming]), as COSMIC does
@@ -207,7 +196,7 @@ is `user-trash` or `user-trash-full` ([icon-naming]), as COSMIC does
   trash call returns "not supported" ([C-trash-gvfs], [C-trash-fallback]).
 - The Trash portal is for sandboxed apps only ([P-trash]).
 
-**Fushi.** About 250 lines with tests, no crate:
+**Fushi.** `src/platform/trash.rs`, with tests, no crate:
 
 1. Find the trash: same `st_dev` as `$HOME` → home trash; else walk up the
    ancestors while `st_dev` stays the same to find `$topdir`. Try
@@ -217,25 +206,20 @@ is `user-trash` or `user-trash-full` ([icon-naming]), as COSMIC does
 3. `OpenOptions::create_new` the `info/<name>.trashinfo`, adding a counter to
    `name` on `EEXIST`. Then `rename(2)` the file into `files/<name>`. If that
    fails, remove the info file.
-4. `Path=` reuses the escaping of `ctappearance::file_uri` without its
+4. `Path=` reuses the escaping of BK's `portal::file_uri` without its
    `file://`. `DeletionDate` uses `libc::localtime_r`.
 5. **Put Back** reads `Path`, renames back with `renameat2(RENAME_NOREPLACE)`
    ([rename.2]), opens the conflict dialog on `EEXIST`, then removes the info
    file.
 6. **Empty Trash** removes `files/<name>` first and the info file last in each
    trash dir. A crash leaves only a stale info file, which listing skips.
-7. Write `directorysizes` only when Fushi computes a trash size anyway (Empty
-   Trash dialog, Get Info on the Trash). The spec says SHOULD.
-8. Watch every `info/` with inotify for the Trash window and the full or empty
-   icon.
-9. Delete Immediately takes Shift+Delete, the key of Nautilus and Dolphin
+7. Fushi does not write `directorysizes` (the spec says SHOULD); Empty Trash
+   removes a stale one.
+8. Delete Immediately takes Shift+Delete, the key of Nautilus and Dolphin
    (`platform::DELETE_IMMEDIATELY_SHORTCUT`). Finder's ⌥⌘⌫ would be
    Ctrl+Alt+Backspace, which Malaysia's compositor takes to end the session.
    macOS keeps ⌥⌘⌫. A focused text field keeps Backspace and Delete under any
    modifier (BK's Linux seat), so neither deletes a file while a name is edited.
-
-**BK.** Yes. It is `NSWorkspace.recycle` and `FileManager.trashItem`, which
-BK's gap list marks absent (`docs/research/appkit-gap.md`).
 
 ## 3. File type and icons
 
@@ -268,7 +252,6 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
   `quick-xml` in the user's language.
 - Magic runs only when the globs fail or conflict, in the spec's checking
   order. The `magic` file parser is short, so Fushi needs no `xdg-mime`.
-- **BK.** Yes: it is the `UTType` gap D13 of `docs/research/appkit-gap.md`.
 
 **Icon theme.** Icon Theme spec 0.13 and Icon Naming spec 0.8.90
 ([icon-theme], [icon-naming]).
@@ -287,8 +270,7 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
   `$XDG_DATA_HOME/icons` after `~/.icons`, as GTK does. XPM is skipped: BK decodes only PNG and SVG.
   BK's `use_artwork(path)` loads the chosen file off the main thread with a
   cache (`crates/bk/src/media.rs`).
-- **BK.** Not now: ADR 0081 says the kit does not read the theme. Moving this
-  into BK reopens ADR 0081 (gap D13 already notes it).
+- **BK.** Stays in Fushi: BK ADR 0081 says the kit does not read the theme.
 
 **Special folders.**
 
@@ -335,6 +317,16 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
 **Fushi.** `platform::thumbnail` on Linux (`src/platform/linux.rs`), with the
 pure rules in `src/platform/thumbnail.rs`, tested on every OS.
 
+Finder shows a document's own content as its icon while View Options'
+«Mostrar ícono de vista previa» is on (`icons::icon`); off, every file shows
+its kind's icon (`icons::kind_icon`). Finder's rules, from
+[icon-view.md](finder-behavior/icon-view.md#mostrar-ícono-de-vista-previa-show-icon-preview),
+apply on Linux too (`linux.rs` `unbadged`, `thumbnail_minimum`): pictures,
+video and audio show a thumbnail at any size, text types (`text/plain` and
+its subclasses in shared-mime-info) from 33 pt, every other type from 17 pt.
+A symlink shows its kind's icon with the alias badge, never its target's
+thumbnail.
+
 1. Look in the cache first, in the flavor at or above the pixels the grid needs
    at the window's scale. A thumbnail counts only when its `Thumb::URI` and
    `Thumb::MTime` both match the file (`thumbnail::is_current`).
@@ -347,20 +339,30 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
 4. Pictures Skia reads (PNG, JPEG, WebP, GIF, BMP, ICO, SVG): BK's
    `symbol::fit_png` decodes them and scales them down. `thumbnail::with_keys` writes `Thumb::URI` and
    `Thumb::MTime` as tEXt chunks right after the header.
-5. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
+5. Text with no thumbnailer: Finder's page, drawn here (`text_page`). The
+   first 4 KiB, cut to 21 lines of 36 characters (`thumbnail::page_text`),
+   in dark ink on a white page with a grey edge. BK's `symbol::overlay_text`
+   draws the lines in white, and `symbol::overlay_image` lays them on the
+   page as a mask in the ink colour.
+6. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
    `$XDG_DATA_HOME/thumbnailers`, then `$XDG_DATA_DIRS/thumbnailers` (a file
    name hides the same name later), whose `TryExec` is installed. It runs in
    `bwrap` with `--unshare-all` (no network), no environment but `PATH`, a
    private `/proc`, the system
    dirs and the program read-only, the file at `/tmp/input.<extension>` and an
-   output dir, and is killed after 30 s. A probe runs `true` in the same
+   output dir (made in `$XDG_CACHE_HOME`, never the shared `/tmp`), and is
+   killed after 30 s. A probe runs `true` in the same
    sandbox first, so a `bwrap` that cannot build it marks no file as failed. A thumbnailer parses untrusted files, so it never runs unsandboxed:
-   without a working `bwrap` the file keeps its type icon.
-6. Writes follow the spec: a temp file renamed in place, dirs 0700, files 0600.
+   without a working `bwrap` the file keeps its type icon. PDFs (Papers or
+   Evince), video (ffmpegthumbnailer, Totem) and office files (GNOME's
+   `gsf-office-thumbnailer`) get their thumbnails this way; a rootless
+   container that cannot mount `/proc` (the podman lab box) has no working
+   `bwrap`, so they keep their type icons there.
+7. Writes follow the spec: a temp file renamed in place, dirs 0700, files 0600.
    A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
-7. MD5: written from RFC 1321 in `src/platform/thumbnail.rs` and tested with the
+8. MD5: written from RFC 1321 in `src/platform/thumbnail.rs` and tested with the
    RFC's own vectors ([rfc1321]).
-8. The URI must match GLib's byte for byte, or GTK apps and Fushi keep two
+9. The URI must match GLib's byte for byte, or GTK apps and Fushi keep two
    thumbnails per file. GLib's file URIs escape `;` ([G-gconvert]), and so does
    `ctappearance::file_uri` since BK's fix.
 
@@ -427,7 +429,7 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
   `app-<launcher>-<id>@<random>.service` ([systemd-de]). That is a later step.
 - **Terminal apps.** `Terminal=true` needs a terminal. The Terminal Intent spec
   (draft 0.1) finds one through `Implements=org.freedesktop.Terminal1`
-  ([terminal-intent], [intent-apps]). v1 hides those apps from Open With.
+  ([terminal-intent], [intent-apps]). Fushi hides those apps from Open With.
 
 **Reference FMs.**
 
@@ -454,10 +456,6 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
   list only sets defaults. Terminal apps are hidden until the Terminal Intent
   spec settles.
 
-**BK.** Yes: desktop entries, `mimeapps.list`, launch with a token, and
-`open_file`. They are `NSWorkspace.open(_:withApplicationAt:)` and
-`urlForApplication(toOpen:)`, which the gap list marks missing.
-
 ## 6. org.freedesktop.FileManager1
 
 **Spec.** Bus name and interface `org.freedesktop.FileManager1`, path
@@ -480,20 +478,12 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
 - **COSMIC** serves it from its applet process and only spawns `cosmic-files`
   with the URIs, so nothing gets selected ([C-fm1]).
 
-**Fushi.**
-
-- Serve the interface with `zbus` on its own connection.
-- `ShowFolders` opens a window per folder (BK `WindowGroup::for_value`).
-  `ShowItems` opens the parent and selects. `ShowItemProperties` opens Get Info.
-- A non-empty `StartupId` is the activation token for the new window.
-- Ship the D-Bus service file of section 14, so a call starts Fushi.
-- **Today.** `src/main.rs` serves it before any window opens, and each call goes
-  through BK's `Instance::open` to the window's `on_open_url`, as a second
-  `fushi` does. `data/org.freedesktop.FileManager1.service` starts plain `fushi`
-  until the windowless start is checked on Linux.
-- **BK.** The server stays in Fushi. The client
-  (`NSWorkspace.activateFileViewerSelecting`, one `ShowItems` call) goes into
-  BK.
+**Fushi.** `src/main.rs` serves the interface on `zbus`
+(`src/platform/file_manager1.rs`) before any window opens. Each call goes
+through BK's `Instance::open` to the window's `on_open_url`, as a second
+`fushi` does. `data/org.freedesktop.FileManager1.service` starts
+`fushi --gapplication-service` (section 14), so a call starts Fushi. The
+server stays in Fushi.
 
 ## 7. File operations and live updates
 
@@ -523,12 +513,12 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
 - **Dolphin** gets Compress from Ark's file item action ([ark]).
 - **COSMIC** links `zip`, `tar`, `flate2`, `bzip2` and `lzma-rust2`
   ([C-cargo], [C-archive]).
-- **Fushi Compress** writes a ZIP as Finder does: local headers, `deflate`
-  from `flate2`, CRC-32 from `crc32fast`, the central directory, the UTF-8 name
-  flag and Unix modes ([appnote]). Skip ZIP64 at first and refuse inputs over
-  4 GiB; that limit gets a `shortcut:` comment.
-- **Fushi Extract** opens the archive with its default app (section 5) in v1.
-  In-process ZIP and `.tar.gz` use the same two crates later.
+- **Fushi Compress** (`src/zip.rs`) writes a ZIP as Finder does: local
+  headers, `deflate` from `flate2`, CRC-32 from `crc32fast`, the central
+  directory, the UTF-8 name flag and Unix modes ([appnote]). It has no ZIP64,
+  so it refuses inputs over 4 GiB (a `shortcut:` comment).
+- **Fushi Extract** (`ops.rs`) expands a ZIP in process (`zip::extract`) and
+  any other archive with `tar -xf`, into a staging folder first.
 
 **Undo.**
 
@@ -539,15 +529,13 @@ pure rules in `src/platform/thumbnail.rs`, tested on every OS.
 - COSMIC undoes only a trash, from a toast ([C-app]).
 - Finder undoes many steps. Fushi keeps a stack of inverse operations: copy →
   trash the copies; move and rename → move back; trash → put back; new folder
-  → trash it.
-- **BK.** BK's `UndoManager<T>` stores value snapshots
-  (`crates/bk/src/app/undo.rs`) and cannot undo a file system. Fushi reuses its
-  `UNDO` and `REDO` actions. Command undo (`NSUndoManager.registerUndo`) is a
-  BK piece.
+  → trash it (`src/ops.rs`). BK's `UndoManager<T>` stores value snapshots and
+  cannot undo a file system, so Fushi only reuses its `UNDO` and `REDO`
+  actions.
 
-**Progress and conflicts.** Run each job on a worker thread. Show BK's
-`ProgressView`, and ask Replace, Keep Both, Skip or Stop with "Apply to All" in
-BK's `Alert`.
+**Progress and conflicts.** Each job runs on a worker thread. The progress
+window (`src/progress.rs`) shows BK's `ProgressView`; a conflict asks Replace,
+Keep Both, Skip or Stop with "Apply to All".
 
 **Clipboard and drag.**
 
@@ -559,9 +547,9 @@ BK's `Alert`.
   from the FileTransfer portal: `StartTransfer`, `AddFiles(key, ah fds)`
   ([P-filetransfer]). KDE adds it in `KUrlMimeData::exportUrlsToPortal`
   ([K-urlmimedata]).
-- **BK.** BK's Linux pasteboard holds text only and its drag offers
-  `text/uri-list` ([BK-platform]). File clipboard types and the FileTransfer
-  key are BK backend work; they go straight into BK.
+- **BK.** BK's Linux clipboard and drag offer `text/uri-list` and
+  `x-special/gnome-copied-files` (`platform/linux/clipboard.rs`). The
+  FileTransfer key is not offered yet.
 
 **Live updates.**
 
@@ -570,16 +558,13 @@ BK's `Alert`.
   ([inotify.7]).
 - **Reference FMs.** Nautilus monitors each open folder through GIO
   ([N-monitor]). COSMIC uses `notify-debouncer-full` ([C-cargo], [C-app]).
-- **Fushi.** One `nix` inotify watch per open folder, as
-  `ctappearance/src/watch.rs` does for appearance files. Coalesce events for
-  about 100 ms and rescan on `IN_Q_OVERFLOW`. Also watch `user-dirs.dirs`, the
-  bookmarks file, `mimeapps.list`, every `Trash/info` and `recently-used.xbel`.
-  Mount changes come from `poll` on mountinfo (section 1).
-- **Today.** `platform::watch` (`src/platform/inotify.rs`; kqueue on macOS)
+- **Fushi.** `platform::watch` (`src/platform/inotify.rs`; kqueue on macOS)
   watches the folders a window shows: the current one, expanded list rows and
   open columns (`src/live.rs`). A burst of 100 ms (`src/platform/burst.rs`)
   lists them again. It also watches GTK's settings folders, so an icon theme
-  change shows at once. The other files above are not watched yet.
+  change shows at once. Mount changes come from `poll` on mountinfo
+  (section 1). `user-dirs.dirs`, the bookmarks file, `mimeapps.list`,
+  `Trash/info` and `recently-used.xbel` are not watched.
 
 ## 8. Tags and comments
 
@@ -635,13 +620,11 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 
 **Fushi.**
 
-- **v1.** A worker thread walks from the current folder (or home for "This
-  Mac"). It matches names case-insensitively, skips dot entries, stays on one
-  device, and streams results.
-- **Today.** `platform::search` (`src/platform/search.rs`) asks LocalSearch's
+- **Engines.** `platform::search` (`src/platform/search.rs`) asks LocalSearch's
   `Endpoint.Query` first when `org.freedesktop.Tracker3.Miner.Files` runs, then
   walks for what the index left out, as Nautilus pairs its LocalSearch and
-  simple engines. The query matches names, and contents through `fts:match`;
+  simple engines. The walk runs on a worker thread from the current folder (or
+  home for "This Mac") and streams its results. The query matches names, and contents through `fts:match`;
   `search::fts_terms` turns each typed word into a prefix term, so no FTS
   operator reaches the index. macOS asks Spotlight (`mdfind -onlyin`, names and
   contents). The window shows the results of the typed text for This Mac in
@@ -676,8 +659,7 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   ([acl.5], [xattr.7]); the binary layout is in the kernel header
   ([posix-acl-xattr]). Dolphin edits them with KIO's ACL widget
   ([K-acl]); Nautilus's properties window has no ACL code
-  ([N-properties]). Fushi shows "Custom access" when the attribute exists and
-  does not edit it.
+  ([N-properties]). Fushi does not read them yet.
 - **Kind** comes from section 3. **Tags and comments** from section 8.
 - **Free space** comes from `statvfs` (`src/folder.rs` `available_space`),
   read off the UI thread (`src/live.rs` `use_free_space`).
@@ -732,8 +714,9 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 7. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
    asks and mounts.
 
-**Not yet.** The favorite servers with + and −, a keyring for passwords, and the
-URI's path inside the share (the window opens the share's top).
+**Not yet.** A keyring for passwords, and the URI's path inside the share (the
+window opens the share's top). The sheet keeps recent and favorite servers in
+app storage (`recent_servers`, `favorite_servers`).
 
 ## 12. AirDrop, iCloud and Share
 
@@ -744,9 +727,8 @@ URI's path inside the share (the window opens the share's top).
   listed in [P-index]. The Email portal (version 4) takes
   `ComposeEmail(s parent_window, a{sv} options)` with `attachment_fds`
   ([P-email]).
-  - Fushi's Share menu has Email (through the portal) and Copy.
+  - Fushi's Share menu has Mail, through BK's `portal::compose_email`.
   - Malaysia's own portal needs an Email backend for it.
-  - **BK.** `portal::compose_email` belongs next to `portal::open_uri`.
 
 ## 13. Eject, burning and Services
 
@@ -759,7 +741,7 @@ URI's path inside the share (the window opens the share's top).
    `Drive.Eject` when `Ejectable` (an optical disc).
 3. COSMIC does the same through GIO's `eject_with_operation` and
    `unmount_with_operation` ([C-gvfs]).
-4. Locked LUKS drives (`Encrypted.Unlock`) come after v1 ([udisks]).
+4. Fushi does not unlock LUKS drives (`Encrypted.Unlock`) yet ([udisks]).
 
 **Burning.** Brasero and K3b are separate apps ([brasero], [k3b]). Fushi omits
 burning.
@@ -794,45 +776,30 @@ user unit, metainfo, and hicolor icons ([N-desktop], [N-fm1-service],
 D-Bus activation, metainfo, icons and a `.thumbnailer` ([C-desktop],
 [C-justfile]).
 
-Fushi ships these files:
+Fushi ships these files from `data/`; each one names its installed path in a
+comment, and the [README](../README.md#with-distro-packages) installs them into
+a home:
 
-1. `/usr/share/applications/org.malaysia.Fushi.desktop`:
-   ```ini
-   [Desktop Entry]
-   Type=Application
-   Name=Fushi
-   Exec=fushi %U
-   Icon=org.malaysia.Fushi
-   Terminal=false
-   StartupNotify=true
-   DBusActivatable=true
-   Categories=System;FileTools;FileManager;
-   MimeType=inode/directory;
-   Actions=new-window;
-
-   [Desktop Action new-window]
-   Name=New Window
-   Exec=fushi --new-window
-   ```
-   `FileManager` requires `System` or `FileTools` ([menu-categories]). The
-   file name is the app id, as D-Bus activation requires ([de-dbus]).
-2. `/usr/share/dbus-1/services/org.malaysia.Fushi.service`:
-   `[D-BUS Service]`, `Name=org.malaysia.Fushi`, `Exec=/usr/bin/fushi --gapplication-service`,
-   `SystemdService=fushi.service` ([dbus-activation], [dbus-daemon]).
-3. `/usr/share/dbus-1/services/org.freedesktop.FileManager1.service`: the
-   same with `Name=org.freedesktop.FileManager1`. Only one package can own that
-   path; Malaysia installs Fushi's instead of Nautilus's.
-4. `/usr/lib/systemd/user/fushi.service`: `Type=dbus`,
-   `BusName=org.malaysia.Fushi`, `ExecStart=/usr/bin/fushi --gapplication-service`,
-   `PartOf=graphical-session.target`, as Nautilus's unit does ([N-unit]), plus
-   `Restart=on-failure` and `WantedBy=graphical-session.target`. This
-   matches Malaysia's "systemd user units started by D-Bus name" ([M-readme]).
-5. `/usr/share/metainfo/org.malaysia.Fushi.metainfo.xml`: `component
-   type="desktop-application"` with `id`, `name`, `summary`, `description`,
-   `metadata_license` and `<launchable type="desktop-id">` ([appstream]).
-6. `/usr/share/icons/hicolor/scalable/apps/org.malaysia.Fushi.svg` and
-   `hicolor/symbolic/apps/org.malaysia.Fushi-symbolic.svg`, Nautilus's layout
-   ([N-data-meson], [icon-theme]).
+1. `org.malaysia.Fushi.desktop` → `/usr/share/applications/`: `Exec=fushi %U`,
+   `DBusActivatable=true`, `MimeType=inode/directory;`. `FileManager` requires
+   `System` or `FileTools` ([menu-categories]). The file name is the app id, as
+   D-Bus activation requires ([de-dbus]).
+2. `org.malaysia.Fushi.service` → `/usr/share/dbus-1/services/`:
+   `Exec=/usr/bin/fushi --gapplication-service`, `SystemdService=fushi.service`
+   ([dbus-activation], [dbus-daemon]).
+3. `org.freedesktop.FileManager1.service` → the same folder, the same with
+   `Name=org.freedesktop.FileManager1`. Only one package can own that path;
+   Malaysia installs Fushi's instead of Nautilus's.
+4. `fushi.service` → `/usr/lib/systemd/user/`: `Type=dbus`,
+   `BusName=org.malaysia.Fushi`, `PartOf=graphical-session.target`, as
+   Nautilus's unit does ([N-unit]), plus `Restart=on-failure` and
+   `WantedBy=graphical-session.target`. This matches Malaysia's "systemd user
+   units started by D-Bus name" ([M-readme]).
+5. `org.malaysia.Fushi.metainfo.xml` → `/usr/share/metainfo/`: a
+   `desktop-application` component with `<launchable type="desktop-id">`
+   ([appstream]).
+6. `icons/hicolor/{scalable,symbolic}/apps/` → `/usr/share/icons/hicolor/`,
+   Nautilus's layout ([N-data-meson], [icon-theme]).
 7. Malaysia, not Fushi, ships `/usr/share/applications/x-malaysia-mimeapps.list`
    with `[Default Applications]` and `inode/directory=org.malaysia.Fushi.desktop`.
    It is the distribution's desktop-specific default ([mimeapps-file]).
@@ -876,39 +843,6 @@ single instance) covers both start-up needs.
 `/org/freedesktop/portal/desktop` on its own name ([N-portal]). Malaysia's own
 portal can route FileChooser to Fushi the same way. Every BK `FileDialog` would
 then show Fushi.
-
-## Into BarrierKit
-
-Each piece starts in Fushi and moves after it settles (`AGENTS.md` rule 2),
-except the backend items, which go straight into BK. Each one gets its row in
-BK's "Who provides what" table ([BK-platform]).
-
-| Piece | BK place | Path |
-|---|---|---|
-| User dirs (`user-dirs.dirs`) | `ctappearance::xdg` | Fushi first (`src/xdg.rs` exists) |
-| Trash (put, list, put back, empty) | new `trash` module | Fushi first |
-| MIME type and comment from shared-mime-info | new module (`UTType`) | Fushi first |
-| Desktop entries, `mimeapps.list`, launch with a token | `portal` / `platform/linux` | Fushi first |
-| `portal::open_file` (OpenURI `OpenFile`) and `portal::compose_email` | `platform/linux/portal.rs` | Straight into BK |
-| FileManager1 client (`ShowItems`) | `portal` | Straight into BK |
-| File clipboard types and FileTransfer key in drags | `platform/linux/pasteboard.rs`, drag | Straight into BK |
-| Command undo (`registerUndo`) | `app/undo.rs` | Fushi first |
-| Recents writer (`recently-used.xbel`) | `document.rs` | Fushi first |
-| `file_uri` escapes `;` as GLib does | `ctappearance` | Straight into BK |
-| Second run forwards argv URIs; D-Bus-activated start without a window | `platform/linux/instance.rs`, app | Done (barrierkit 5dea78f7) |
-
-## Order of work
-
-1. Section 3 (kind and icons) and section 5 (Open, Open With) replace the three
-   shortcuts in `src/platform/linux.rs`.
-2. Section 1 adds bookmarks, UDisks2 volumes and mountinfo to the sidebar.
-3. Section 7 adds copy, move, rename and live updates. Then section 2 (Trash)
-   and its undo.
-4. Section 14 packages Fushi, with section 6 (FileManager1) and the two BK
-   start-up gaps.
-5. Section 4 (thumbnails, Quick Look) and section 10 (Get Info).
-6. Section 8 (tags), section 9 (search), Compress, and Eject.
-7. Each piece that settled moves into BK (table above).
 
 ## Sources
 

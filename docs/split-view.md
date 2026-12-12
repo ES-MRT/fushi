@@ -51,7 +51,7 @@ command that must act on the right pane.
    pane drives the title again (`Split::toggled`). The right pane keeps its
    folder for the next time.
 5. The active pane has an accent line under the toolbar, and the title's
-   subtitle names it («panel izquierdo», «panel derecho»). The other pane dims
+   subtitle names it ("left pane", "right pane"). The other pane dims
    its path and status bars and draws its selection gray, as a view without
    the focus does.
 

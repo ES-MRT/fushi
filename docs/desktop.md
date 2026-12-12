@@ -27,8 +27,8 @@ is measured before it is copied.
    | CDs, DVDs, and iPods | `ShowRemovableMediaOnDesktop` | on |
    | Connected servers | `ShowMountedServersOnDesktop` | off |
 
-   Fushi's General pane already draws these four, disabled, with these values
-   (`src/settings.rs`, `unavailable`).
+   Fushi's Settings ▸ General draws these four with these defaults
+   (`desktop_hard_disks` … `desktop_servers` in `src/settings.rs`).
 3. No Trash: it lives in the Dock (unverified as an Apple statement; true on
    every Mac).
 4. `CreateDesktop = false` removes the icons and the desktop takes no clicks
@@ -191,8 +191,7 @@ frontmost. They wait for one right click by the owner.
 
 ## 8. Plan
 
-Status: steps 1–3 landed (BK `75439a8`, this Fushi commit, Malaysia's next
-commit) and were checked together in the box: the grid, white names, focused
+Status: steps 1–3 landed (BK `75439a8`, Fushi `325ae05`, and Malaysia) and were checked together in the box: the grid, white names, focused
 and unfocused selection, both context menus, double-click opening a window,
 drag desktop → window and window → desktop, moving an icon (kept, anchored
 right), a click on the desktop taking focus and Fushi's menu, and ⇧⌘N making a

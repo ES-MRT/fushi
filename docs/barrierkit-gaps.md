@@ -1,17 +1,13 @@
 # BarrierKit gaps
 
-## Goal
+## Goal and scope
 
-This file lists what Finder needs and BarrierKit (BK) lacks, what BK already
-gained for Fushi, and the order in which each gap moves into BK.
-
-## Scope
-
-It starts at Fushi's code (`src/`) and BK's working tree, and ends at the BK
-name of each gap. The BK glossary rows and chapters of the done items are
-written in BK, not here. The Linux services are decided in
-[`linux-integration.md`](linux-integration.md); this file only names their BK
-side.
+This file lists what Finder needs and BarrierKit (BK) still lacks, and the
+order in which each gap moves into BK. It is the single list of pieces that
+move into BK. The Linux spec behind each piece is in
+[`linux-integration.md`](linux-integration.md); this file only names its BK
+side. A gap leaves the list in the commit that closes it; BK's glossary and
+chapters then describe it.
 
 ## Reader
 
@@ -19,76 +15,38 @@ The engineer who closes a gap in Fushi or in BK.
 
 ## Inputs and outputs
 
-- **Inputs:** `src/`, `git -C ../barrierkit diff` read on 2026-11-27,
-  [`finder-menus.md`](finder-menus.md), [`finder-window.md`](finder-window.md),
-  [`linux-integration.md`](linux-integration.md), and BK's naming rule
-  ([How names are chosen](https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/20-glossary.md#how-names-are-chosen)).
-- **Outputs:** the "Done in BK" table, the "Pending" table, and the order of
-  work.
-
-## Done in BK
-
-These changes are on `../barrierkit`'s local `main` (not pushed) on 2026-11-27. They went
-straight into BK under the exception of `AGENTS.md` owner rule 2. Fushi builds
-with them only through the local patch (`README.md`, "Local BK patch").
-Paths are relative to BK's root.
-
-| Item | SwiftUI / AppKit name | File | Why Finder needs it |
-|---|---|---|---|
-| The macOS app menu is built from the app's own app-menu items. AppKit's Services, Hide, Hide Others and Show All go before Quit, or last when the app has no Quit | SwiftUI `CommandGroup(after: .appSettings)`, `CommandGroup(replacing: .appTermination)`; AppKit `NSApplication.servicesMenu`, `hide(_:)`, `hideOtherApplications(_:)`, `unhideAllApplications(_:)` | `crates/bk/src/platform/macos/menu.rs` | Finder's app menu has Empty Trash… after Settings… and no Quit ([finder-menus.md §1](finder-menus.md#1-finder-finder)). Fushi adds it in `menus::commands`. |
-| Window tabs: `WindowOptions::tabbing_identifier`, `OpenWindowAction::open_value_in_tab`, `NEW_TAB`, `TOGGLE_TAB_BAR`, `SHOW_ALL_TABS`, `SHOW_PREVIOUS_TAB`, `SHOW_NEXT_TAB`, `MOVE_TAB_TO_NEW_WINDOW`, `MERGE_ALL_WINDOWS` | AppKit `NSWindow.tabbingIdentifier`, `NSWindowTabGroup.addWindow(_:)`, `newWindowForTab(_:)`, `toggleTabBar(_:)`, `toggleTabOverview(_:)`, `selectNextTab(_:)`, `moveTabToNewWindow(_:)`, `mergeAllWindows(_:)` | `crates/bk/src/app/windows.rs`, `app/commands.rs`, `platform/macos/` | Finder's tabs ([finder-menus.md](finder-menus.md) §2, §4, §6; [micro-animations.md §11](finder-behavior/micro-animations.md#11-window-tabs)). On Linux BK keeps the tabs and draws the bar (BK 822f5e13: `TabBar`, `ctdesign::TAB_BAR`); no overview or tab dragging there. |
-| `CommandGroupPlacement::Toolbar` | SwiftUI `CommandGroupPlacement.toolbar` | `crates/bk/src/app/commands.rs` | Finder's View menu holds as Icons … Show Preview Options above Enter Full Screen ([finder-menus.md §4](finder-menus.md#4-view-visualización)). |
-| `CollectionView::primary_action`, `Table::primary_action`: run on a double click with the selection | SwiftUI `contextMenu(forSelectionType:menu:primaryAction:)`; AppKit `NSTableView.doubleAction` | `crates/bk/src/views/collection.rs`, `crates/bk/src/views/table.rs` | A double click opens a folder in the window or a file in its app; icon items carry `AXOpen` ([finder-window.md, Icon view](finder-window.md#icon-view-grouped-by-kind)). Fushi passes `open_rows`. |
-| `MenuButton::menu_indicator(Visibility)`; toolbar metrics for `MenuButton`: `MenuButtonStyle::icon_size`, and height and ink from the toolbar | SwiftUI `menuIndicator(_:)`; AppKit `NSMenuToolbarItem.showsIndicator` | `crates/bk/src/buttons.rs`, `crates/bk/src/styles/menu_button.rs` | The View pop-up and the Group button show a glyph and a chevron in 36 pt capsules ([finder-window.md, Toolbar](finder-window.md#toolbar), items 2 and 3). |
-| `CollectionView` on Finder's icon grid: 112 pt tiles at 64 pt icons, names centered on two lines that break at spaces and hyphens and end in a middle truncation, Finder's icon backing and name pill, arrow keys, type-select, a rubber band, and its own scrolling | AppKit `NSCollectionView` in an `NSScrollView`; SwiftUI `truncationMode(.middle)` | `crates/bk/src/views/collection.rs`, `crates/bk/src/styles/collection_view.rs`, `COLLECTION` in `crates/ctdesign/tengen/components.json` | Finder's icon view ([finder-behavior/icon-view.md](finder-behavior/icon-view.md)). |
-| `CollectionView::context_menu` | SwiftUI `contextMenu(forSelectionType:menu:)` | `crates/bk/src/views/collection.rs` | Item and background menus ([finder-behavior/context-menus.md](finder-behavior/context-menus.md)); Fushi builds them in `src/views.rs`. |
-| `FieldEditor`, `.editing(..)` and `.rename_action(..)` on `CollectionView`, `Table` and `Browser`; `TextView::selection` | SwiftUI `renameAction(_:)`, `TextEditor(text:selection:)`; AppKit `NSWindow.fieldEditor(_:for:)`, `NSTextView.selectedRange` | `crates/bk/src/views/collection.rs`, `views/table.rs`, `views/tree.rs`, `views/text_view.rs` | Finder's inline rename with the name selected without its extension ([finder-behavior/item-flows.md](finder-behavior/item-flows.md#inline-rename-editor)). |
-| `Table::icons` takes `Image`s; `Table::column_width`; `Table::truncation_mode` | SwiftUI `Label` in a `TableColumn`, `TableColumn.width(ideal:)`, `truncationMode(_:)` | `crates/bk/src/views/table.rs` | List view rows with file icons, Finder's column widths and middle-truncated names ([finder-behavior/list-view.md](finder-behavior/list-view.md)). |
-| `TreeNode::icon` takes an `Image`; `TreeNode::expandable`; `Browser::preview`; middle-truncated column titles | AppKit `NSOutlineViewDataSource.outlineView(_:isItemExpandable:)` | `crates/bk/src/views/tree.rs` | Column view read one folder at a time, with the preview column ([finder-behavior/column-view.md](finder-behavior/column-view.md)). |
-| The macOS menu bar draws `MenuItem::Palette` as a row of `MenuIcon::Swatch` buttons in the item's view, at Finder's 24 pt pitch and a point taller than an item; a click fires the swatch's action and closes the menu | AppKit `NSMenuItem.view`, `NSButton`, `NSMenu.cancelTracking()` | `crates/bk/src/platform/macos/menu.rs` | The tag-dot row above Tags… in File ([finder-menus.md §2](finder-menus.md#2-file-archivo), item 39). |
-| `Symbol::RectangleSplit3x1`, `Symbol::SquareGrid3x1BelowLineGrid1x2` | SF Symbols `rectangle.split.3x1`, `square.grid.3x1.below.line.grid.1x2` | `crates/bk/src/symbol.rs` | as Columns and the Group button. |
+- **Inputs:** `src/`, BK's tree at the rev in `Cargo.lock`, and BK's naming
+  rule ([How names are chosen](https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/20-glossary.md#how-names-are-chosen)).
+- **Outputs:** the "Pending" table and the order of work.
 
 ## Pending
 
 Each proposed name follows BK's rule: the SwiftUI name first, then the AppKit
-name without `NS`, then plain English. "BK" in the notes means the gap is
-inside BK's internals or a backend and goes straight into BK. "Fushi first"
-means it is written in Fushi and moved later. A Finder fact marked "not
-captured" has no reference yet; capture it before you build it
-([finder-window.md, What could not be read](finder-window.md#what-could-not-be-read)).
+name without `NS`, then plain English. "BK" means the gap is inside BK's
+internals or a backend and goes straight into BK. "In Fushi" means Fushi
+already does it and the piece waits to move (step 5 below).
 
-| Gap | What Finder shows | Proposed BK name | Notes |
+| Gap | Where Fushi needs it | Proposed BK name | Status |
 |---|---|---|---|
-| Option-key alternate menu items | An item that replaces the one above it while a modifier is held: Empty Trash (⌥⇧⌘⌫) under Empty Trash…, Show Inspector under Get Info, and more ([finder-menus.md, Conventions](finder-menus.md#conventions)) | `MenuItem::modifier_key_alternate(Modifiers, MenuItem)` (SwiftUI `modifierKeyAlternate(_:_:)`; AppKit `NSMenuItem.isAlternate`) | BK. `MenuItem` has no alternate flag (`crates/bk/src/menu/model.rs`). dbusmenu has no alternate either: the Linux export keeps the primary. BK's own menus can swap the row while the modifier is held. |
-| Menu item icons in the macOS menu bar | Symbols on Settings… (gear), Empty Trash… (trash), as Icons … as Gallery, Eject, Full Screen Tile and the window list ([finder-menus.md](finder-menus.md) §1, §2, §4, §6) | Existing `MenuItem::with_icon` and `MenuIcon` (SwiftUI `Label`; AppKit `NSMenuItem.image`) | BK. `platform/macos/menu.rs` ignores the icon; it must set `NSMenuItem.image`. The dbusmenu export in `platform/linux/dbusmenu/` drops icons too. BK's own menus draw them. |
-| Symbols for Gallery and Applications | as Gallery's icon ([finder-menus.md §4](finder-menus.md#4-view-visualización)); the Applications row of the sidebar ([finder-window.md, Sidebar](finder-window.md#sidebar)) | A `Symbol` named after its SF Symbol, once the symbol is identified | BK. Fushi draws `Symbol::SquareGrid` for Applications (`place_symbol` in `src/main.rs`). |
-| Toolbar pop-up with the ⌃⌄ indicator | The View pop-up: a grid glyph and an up/down chevron, 47 pt wide ([finder-window.md, Toolbar](finder-window.md#toolbar), item 2) | `PopUpButton::system_image(label, Symbol, selection)` (SwiftUI `Picker` with `.pickerStyle(.menu)` and `.labelStyle(.iconOnly)` in `.toolbar`; AppKit `NSPopUpButton.imagePosition`) | BK (an option on an existing control). Fushi uses `MenuButton` with `menu_indicator(Visibility::Visible)`, which draws `Symbol::ChevronDown` (⌄). `Symbol::ChevronUpDown` exists and `PopUpButton` draws it, but `PopUpButton` has no icon-only label. |
-| `CollectionView`: drag and drop | Items drag to move or copy, and folders take drops (not captured) | `CollectionView::draggable`, `drop_destination` (SwiftUI `draggable(_:)`, `dropDestination(for:action:)`; AppKit `NSCollectionViewDelegate`) | BK. `drag::DragSource` and `pasteboard::Transferable` for `Vec<PathBuf>` exist; the view does not use them. |
-| `CollectionView`: group sections ("Use Groups") | Icon view grouped by Kind: a 32 pt header with a bold label, Show Less, and a hairline ([finder-window.md, Icon view](finder-window.md#icon-view-grouped-by-kind)) | `CollectionView::section(title)` (SwiftUI `Section(_:)` in a `LazyVGrid`; AppKit `NSCollectionView` section headers) | Fushi first: one `CollectionView` per group under a header, then into BK as `List::section` is. `USE_GROUPS` is disabled in `src/menus.rs`. |
-| Cycle Through Windows | Window ▸ Cycle Through Windows, ⌘` ([finder-menus.md §6](finder-menus.md#6-window-ventana)) | `CYCLE_THROUGH_WINDOWS`, an `Action` beside `BRING_ALL_TO_FRONT` (plain English from Finder's title) | BK. |
-| Trash | The Trash row of the sidebar, Move to Trash ⌘⌫, Empty Trash… ([finder-window.md, Sidebar](finder-window.md#sidebar); [finder-menus.md](finder-menus.md) §1, §2) | A `trash` module with `trash_item` (Foundation `FileManager.trashItem(at:resultingItemURL:)`) | Fushi first ([linux-integration.md §2](linux-integration.md#2-trash)). |
-| MIME detection | Each item's kind: View ▸ Group By ▸ Kind ([finder-menus.md §4](finder-menus.md#4-view-visualización)) and the Kind column of list view (not captured) | `UTType` (SwiftUI and Foundation `UTType`) | Fushi first ([§3](linux-integration.md#3-file-type-and-icons)). On Linux, Kind is only Folder or Document (`src/platform/linux.rs`). |
-| Desktop entries, `mimeapps.list` and launch | Open, Open With ▸ ([finder-menus.md §2](finder-menus.md#2-file-archivo)) | `urls_for_applications` and `open_with` (AppKit `NSWorkspace.urlsForApplications(toOpen:)`, `open(_:withApplicationAt:configuration:)`) | Fushi first ([§5](linux-integration.md#5-open-open-with-default-apps)). Linux opens with `xdg-open` today (`src/platform/linux.rs`). |
-| FileManager1 client | Other apps' "Show in Finder" | `activate_file_viewer_selecting` (AppKit `NSWorkspace.activateFileViewerSelecting(_:)`) | BK ([§6](linux-integration.md#6-orgfreedesktopfilemanager1)). The server stays in Fushi. |
-| File clipboard types | Copy and Paste of files ([finder-menus.md §3](finder-menus.md#3-edit-edición)) | No new name: `Pasteboard::copy` and `paste` of `Vec<PathBuf>` write and read the file types (AppKit `NSPasteboard.PasteboardType.fileURL`) | BK, `platform/linux/pasteboard.rs` ([§7](linux-integration.md#7-file-operations-and-live-updates)). |
-| User dirs | Desktop, Documents and Downloads in Favorites ([finder-window.md, Sidebar](finder-window.md#sidebar)) | `ctappearance::xdg::user_dirs` (Foundation `FileManager.url(for:in:appropriateFor:create:)`) | Fushi first; `src/xdg.rs` parses `user-dirs.dirs` and has its test ([§1](linux-integration.md#1-sidebar-favorites-locations-recents-trash)). |
-| Recents writer | Recents, the first sidebar row, and Go ▸ Recents ⇧⌘F ([finder-window.md, Sidebar](finder-window.md#sidebar)) | `note_new_recent_document_url` in `document.rs` (AppKit `NSDocumentController.noteNewRecentDocumentURL(_:)`) | Fushi first ([§1](linux-integration.md#1-sidebar-favorites-locations-recents-trash)). |
-
-The other BK pieces of the Linux side are in
-[linux-integration.md, Into BarrierKit](linux-integration.md#into-barrierkit).
+| FileManager1 client | Other apps' "Show in Finder" ([§6](linux-integration.md#6-orgfreedesktopfilemanager1)) | `activate_file_viewer_selecting` (AppKit `NSWorkspace.activateFileViewerSelecting(_:)`), one `ShowItems` call | BK. The server stays in Fushi. |
+| FileTransfer key in drags and the clipboard | Files handed to sandboxed apps ([§7](linux-integration.md#7-file-operations-and-live-updates)) | No new name: `application/vnd.portal.filetransfer` beside the file types in `platform/linux/clipboard.rs` | BK. |
+| Trash | Move to Trash, Put Back, Empty Trash ([§2](linux-integration.md#2-trash)) | A `trash` module with `trash_item` (Foundation `FileManager.trashItem(at:resultingItemURL:)`) | In Fushi: `src/platform/trash.rs`. |
+| MIME type and comment | Kind, Group By Kind, search `kind:` ([§3](linux-integration.md#3-file-type-and-icons)) | `UTType` (SwiftUI and Foundation `UTType`) | In Fushi: `src/platform/mime.rs`. |
+| Desktop entries, `mimeapps.list`, launch with a token | Open, Open With ▸, Change All… ([§5](linux-integration.md#5-open-open-with-default-apps)) | `urls_for_applications`, `open_with` (AppKit `NSWorkspace.urlsForApplications(toOpen:)`, `open(_:withApplicationAt:configuration:)`) | In Fushi: `src/platform/desktop_entry.rs`, `src/platform/mimeapps.rs`. |
+| User dirs | Desktop, Documents and Downloads in Favorites ([§1](linux-integration.md#1-sidebar-favorites-locations-recents-trash)) | `ctappearance::xdg::user_dirs` (Foundation `FileManager.url(for:in:appropriateFor:create:)`) | In Fushi: `src/platform/xdg.rs`. |
+| Recents writer | Recents and Go ▸ Recents ([§1](linux-integration.md#1-sidebar-favorites-locations-recents-trash)) | `note_new_recent_document_url` in `document.rs` (AppKit `NSDocumentController.noteNewRecentDocumentURL(_:)`) | In Fushi: `src/platform/recents.rs`. |
+| Command undo | Undo of file operations ([§7](linux-integration.md#7-file-operations-and-live-updates)) | `UndoManager::register_undo` (AppKit `NSUndoManager.registerUndo(withTarget:handler:)`) | In Fushi: `src/ops.rs`. |
 
 ## Order of work
 
 This is `AGENTS.md` owner rule 2, applied to one row of "Pending".
 
-1. Search BK's glossary and chapters for the concept. It may exist already,
-   as `MenuItem::palette` and `Symbol::ChevronUpDown` do.
-2. If the notes say "BK", go to step 5.
+1. Search BK's glossary and chapters for the concept. It may exist already.
+2. If the status says "BK", go to step 5.
 3. Implement it in Fushi.
 4. Clean and optimize it in Fushi.
 5. Move it into BK, or write it there, following BK's `AGENTS.md`: glossary
    row, chapter, recipe, `./dev.sh check`. Push BK to `main`.
 6. Run `cargo update -p bk` in Fushi and rewrite Fushi's part to call BK. The
    Fushi commit names the BK change.
-7. In the same commit, move the row from "Pending" to "Done in BK". Delete a
-   "Done in BK" row once BK has pushed it and its glossary row exists.
+7. In the same commit, delete the row from "Pending".
