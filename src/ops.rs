@@ -360,6 +360,9 @@ pub fn remove_item_until(path: &Path, keep_going: &dyn Fn() -> bool) -> io::Resu
     if !keep_going() {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    if is_mount_point(path) {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
     if fs::symlink_metadata(path)?.is_dir() {
         for entry in fs::read_dir(path)? {
             remove_item_until(&entry?.path(), keep_going)?;
@@ -370,7 +373,22 @@ pub fn remove_item_until(path: &Path, keep_going: &dyn Fn() -> bool) -> io::Resu
     }
 }
 
+/// Whether `path` is the root of a mounted file system (`/`, a disk, a share): deleting or trashing it would empty
+/// the whole volume, so the desktop's and Computer's disk items are never removed.
+pub fn is_mount_point(path: &Path) -> bool {
+    match (fs::symlink_metadata(path), path.parent()) {
+        (Ok(item), Some(parent)) => {
+            item.is_dir() && fs::metadata(parent).is_ok_and(|parent| parent.dev() != item.dev())
+        }
+        (Ok(_), None) => true,
+        _ => false,
+    }
+}
+
 pub fn remove_item(path: &Path) -> io::Result<()> {
+    if is_mount_point(path) {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)
     } else {
@@ -378,7 +396,6 @@ pub fn remove_item(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Moves `from` to the new path `to`; across devices it copies, then deletes `from` once the whole copy succeeded.
 /// Points the symbolic link `link` at `target`, replacing it in one rename so the link never goes missing.
 pub fn relink(link: &Path, target: &Path) -> io::Result<()> {
     let name = link.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -389,6 +406,7 @@ pub fn relink(link: &Path, target: &Path) -> io::Result<()> {
     })
 }
 
+/// Moves `from` to the new path `to`; across devices it copies, then deletes `from` once the whole copy succeeded.
 pub fn move_item(from: &Path, to: &Path) -> io::Result<()> {
     match rename_item(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
@@ -550,6 +568,15 @@ impl Step {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_volume_root_is_never_removed() {
+        assert!(is_mount_point(Path::new("/")));
+        assert!(remove_item(Path::new("/")).is_err());
+        let dir = scratch("mount");
+        assert!(!is_mount_point(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fushi-ops-{name}-{}", std::process::id()));

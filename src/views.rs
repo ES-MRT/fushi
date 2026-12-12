@@ -2189,17 +2189,17 @@ impl Component for Preview {
         let choices = preview_options::use_choices();
         let tokens = use_state({
             let paths = paths.clone();
-            move || common_tags(&paths)
+            move || tags::common(&paths)
         });
         use_side_effect({
             let paths = paths.clone();
             move || {
-                let (chosen, before) = (tokens.read().clone(), common_tags(&paths));
+                let (chosen, before) = (tokens.read().clone(), tags::common(&paths));
                 if chosen != before {
                     let saved: Vec<PathBuf> = paths
                         .iter()
                         .filter(|path| {
-                            let own = merged_tags(&tags::tags(path), &before, &chosen);
+                            let own = tags::merged(&tags::tags(path), &before, &chosen);
                             tags::set_tags(path, &own).is_ok()
                         })
                         .cloned()
@@ -2397,26 +2397,6 @@ impl Component for Preview {
     }
 }
 
-/// The tags every one of `paths` carries, in the first one's order.
-fn common_tags(paths: &[PathBuf]) -> Vec<String> {
-    let mut tagged = paths.iter().map(|path| tags::tags(path));
-    let first = tagged.next().unwrap_or_default();
-    let rest: Vec<Vec<String>> = tagged.collect();
-    first
-        .into_iter()
-        .filter(|tag| rest.iter().all(|other| other.contains(tag)))
-        .collect()
-}
-
-/// An item's `own` tags after the shared field went from `before` to `chosen`: removed tags go, added ones join.
-fn merged_tags(own: &[String], before: &[String], chosen: &[String]) -> Vec<String> {
-    let kept = own
-        .iter()
-        .filter(|tag| chosen.contains(tag) || !before.contains(tag));
-    let added = chosen.iter().filter(|tag| !own.contains(tag));
-    kept.chain(added).cloned().collect()
-}
-
 // Finder's picture of several items: the last three fanned, the newest upright in front (measured
 // with three; the tilts are read from the capture).
 fn stack(items: &[Item], side: f32) -> Element {
@@ -2465,11 +2445,15 @@ fn picture_bytes(item: &Item) -> Option<Vec<u8>> {
 // shortcut: plain text is guessed from the first 2 KB, and only that much shows, unscrolled; read the MIME type and
 // add a scroller when longer files matter.
 fn text_preview(item: &Item, (width, height): (f32, f32)) -> Option<Element> {
+    // A FIFO or device would block the UI thread until a writer comes.
+    fs::metadata(&item.path)
+        .ok()
+        .filter(fs::Metadata::is_file)?;
     let mut head = [0; 2048];
     let read = fs::File::open(&item.path)
         .and_then(|mut file| file.read(&mut head))
         .ok()
-        .filter(|&read| read > 0 && !item.is_dir)?;
+        .filter(|&read| read > 0)?;
     let text = match std::str::from_utf8(&head[..read]) {
         Ok(text) => text,
         Err(error) if error.error_len().is_none() => {
@@ -3115,20 +3099,6 @@ mod tests {
         let relisted = listed(&root, listing);
         assert_eq!(column_path_to(&relisted, &chosen, listing), vec![1, row]);
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_shared_tag_field_adds_and_removes_on_every_item_and_keeps_their_own() {
-        let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
-        let (before, chosen) = (tags(&["Rojo"]), tags(&["Azul"]));
-        assert_eq!(
-            merged_tags(&tags(&["Rojo", "Verde"]), &before, &chosen),
-            tags(&["Verde", "Azul"])
-        );
-        assert_eq!(
-            merged_tags(&tags(&["Azul"]), &before, &chosen),
-            tags(&["Azul"])
-        );
     }
 
     fn place(abilities: Abilities) -> MenuPlace {

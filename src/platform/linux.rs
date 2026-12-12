@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -510,7 +510,8 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             && entry.mime_types.contains(&mime)
             && entry.try_exec.as_deref().is_none_or(installed)
     });
-    if !picture && thumbnailer.is_none() {
+    let text = thumbnailer.is_none() && MIME.is_a(&mime, "text/plain");
+    if !picture && !text && thumbnailer.is_none() {
         return false;
     }
     let uri = bk::portal::file_uri(path);
@@ -534,6 +535,7 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
     let made = picture
         .then(|| bk::symbol::fit_png(&fs::read(path).ok()?, pixels))
         .flatten()
+        .or_else(|| text.then(|| text_page(path, pixels)).flatten())
         .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
         .and_then(|png| thumbnails::with_keys(&png, &uri, &mtime));
     match made {
@@ -547,6 +549,26 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             false
         }
     }
+}
+
+// Finder's text thumbnail: the file's first lines in small black type on a white page with a grey edge.
+const PAGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="14.5" y="2.5" width="71" height="95" fill="#fff" stroke="#c6c6c6" stroke-width="0.6"/></svg>"##;
+const BLANK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
+const PAGE_LINES: usize = 21;
+const PAGE_COLUMNS: usize = 36;
+
+fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    let text = thumbnails::page_text(&String::from_utf8_lossy(&head), PAGE_LINES, PAGE_COLUMNS);
+    // `overlay_text` paints in SkParagraph's default white, so its picture serves as a mask laid on the page in ink.
+    let mask = bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), 0.028)?;
+    let ink = bk::prelude::Rgba::rgba8(34, 34, 34, 1.0);
+    bk::symbol::overlay_image(PAGE.as_bytes(), pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
 }
 
 // A thumbnailer parses untrusted files, so it runs only in bubblewrap, with no network and no home: it sees the
@@ -603,7 +625,9 @@ const THUMBNAILER_TIMEOUT: Duration = Duration::from_secs(30);
 fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) -> Option<Vec<u8>> {
     let bwrap = SANDBOX.as_ref()?;
     let program = program_path(entry.exec.first()?)?;
-    let work = env::temp_dir().join(format!("fushi-thumbnail-{}", std::process::id()));
+    // In the user's own cache, not the shared /tmp, where another user could make the dir first and read or swap
+    // the thumbnail.
+    let work = cache_home().join(format!("fushi-thumbnail-{}", std::process::id()));
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -707,9 +731,16 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         .and_then(|_| {
             DesktopEntry::parse(String::new(), path.to_path_buf(), &read_text(path)?, &[])?.icon
         });
+    let scale = *bk::prelude::Platform::get()
+        .current_window()
+        .scale_factor
+        .read();
+    // A symlink shows its kind's icon with the alias badge, never its target's thumbnail, as Finder's.
     if previews
         && launcher.is_none()
+        && !path.is_symlink()
         && path.is_file()
+        && f64::from(size) >= thumbnail_minimum(&mime_type(path)) * scale
         && let Some(png) = thumbnail(path, size)
     {
         return Some(png);
@@ -728,6 +759,17 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         None => icon_names(path),
     };
     fs::read(lock(&ICONS).find(names, size)?).ok()
+}
+
+// The smallest size in points at which Finder shows a thumbnail, by the QuickLook extension that makes it
+// (icon-view.md «Mostrar ícono de vista previa»): pictures, video and audio at any size, text from 33, the rest from 17.
+fn thumbnail_minimum(mime: &str) -> f64 {
+    let top = mime.split('/').next().unwrap_or_default();
+    match () {
+        _ if ["image", "video", "audio"].contains(&top) => 0.0,
+        _ if MIME.is_a(mime, "text/plain") => 33.0,
+        _ => 17.0,
+    }
 }
 
 // Finder's alias badge: a white disc with a black arrow that rises and turns right, at the icon's lower left, 22 % of its
@@ -1074,11 +1116,15 @@ fn launch_focused(entry: DesktopEntry, path: Option<&Path>, mime: String) {
         bk::portal::activation_token(entry.id.strip_suffix(".desktop").unwrap_or(&entry.id));
     let files: Vec<PathBuf> = path.map(Path::to_path_buf).into_iter().collect();
     bk::prelude::spawn_global(async move {
-        if launch(&entry, &files, token.await).is_ok()
-            && let [path] = files.as_slice()
-        {
-            add_recent(path, &mime);
-        }
+        let token = token.await;
+        // D-Bus activation waits for the app to start, and the recent files are rewritten: off the UI loop.
+        std::thread::spawn(move || {
+            if launch(&entry, &files, token).is_ok()
+                && let [path] = files.as_slice()
+            {
+                add_recent(path, &mime);
+            }
+        });
     });
 }
 
@@ -1088,7 +1134,14 @@ fn app_entry(path: &Path) -> Option<DesktopEntry> {
     let launcher = path
         .extension()
         .is_some_and(|extension| extension == "desktop");
-    let text = launcher.then(|| read_text(path)).flatten()?;
+    let metadata = launcher.then(|| fs::metadata(path).ok()).flatten()?;
+    let dirs: Vec<PathBuf> = std::iter::once(data_home(&home()))
+        .chain(data_dirs())
+        .collect();
+    if !desktop_entry::is_authorized(path, metadata.mode(), metadata.uid(), &dirs) {
+        return None;
+    }
+    let text = read_text(path)?;
     let id = path.file_name()?.to_string_lossy().into_owned();
     DesktopEntry::parse(id, path.to_path_buf(), &text, &languages())
 }
@@ -1508,7 +1561,11 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
     let mut mountinfo = fs::File::open("/proc/self/mountinfo")?;
     let (stopped, stop) = io::pipe()?;
     let alive = Arc::new(());
-    lock(&DISK_LISTENERS).push((Arc::downgrade(&alive), changed.clone()));
+    let mut listeners = lock(&DISK_LISTENERS);
+    // Closed windows go here too: without disk events the follower never prunes them.
+    listeners.retain(|(alive, _)| alive.strong_count() > 0);
+    listeners.push((Arc::downgrade(&alive), changed.clone()));
+    drop(listeners);
     // One follower for the app: each window would otherwise mount a new disk again and keep a bus connection.
     static FOLLOWING: std::sync::Once = std::sync::Once::new();
     FOLLOWING.call_once(|| {

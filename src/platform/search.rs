@@ -36,10 +36,12 @@ pub fn walk(
             if matches(&entry.path()) {
                 batch.push(entry.path());
             }
-            let on_device = entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.dev() == device);
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && on_device {
+            // The type comes with the entry; only a folder needs a stat for its device.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.dev() == device)
+            {
                 folders.push_back(entry.path());
             }
         }

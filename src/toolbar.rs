@@ -473,10 +473,8 @@ fn view_menu(mode: ViewMode, on_action: Callback<String, ()>) -> MenuButton {
         .on_activate(on_action)
 }
 
-// Finder's Group menu (docs/finder-window.md, "Group menu"); Fushi does not group yet, so None stays checked.
+// Finder's Group menu (docs/finder-window.md, "Group menu").
 pub const GROUP_NONE: &str = "group-none";
-pub const GROUP_KIND: &str = GROUP_BY_KIND.id;
-pub const GROUP_TAGS: &str = GROUP_BY_TAGS.id;
 
 /// The Group By items; `keyed` (the menu bar's View ▸ Group By) shows Finder's shortcuts.
 pub fn group_items(grouping: Option<GroupBy>, keyed: bool) -> Vec<MenuItem> {

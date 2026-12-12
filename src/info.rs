@@ -418,9 +418,10 @@ fn preview(path: &Path) -> Element {
             )
             .into_element();
     }
-    let picture = fs::read(path)
-        .ok()
-        .filter(|bytes| file && bk::symbol::pixel_size(bytes).is_some())
+    let picture = file
+        .then(|| fs::read(path).ok())
+        .flatten()
+        .filter(|bytes| bk::symbol::pixel_size(bytes).is_some())
         .or_else(|| platform::thumbnail(path, (PREVIEW_WIDTH * 2.0) as u32).filter(|_| file));
     match picture {
         Some(bytes) => Image::data(bytes).size(PREVIEW_WIDTH).into_element(),

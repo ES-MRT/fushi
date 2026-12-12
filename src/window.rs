@@ -220,7 +220,9 @@ impl Component for FinderWindow {
         let status_bar_shown = use_app_storage("show_status_bar", false);
         // Finder's status bar grows or shrinks the window by its height, top edge fixed (micro-animations.md §9).
         let status_bar_was = use_hook(|| Rc::new(Cell::new(*status_bar_shown.peek())));
-        if status_bar_was.get() != *status_bar_shown.read() {
+        let desktop = opened.as_ref().is_some_and(|open| open.desktop);
+        // The desktop shows no status bar, so it never grows for one.
+        if status_bar_was.get() != *status_bar_shown.read() && !desktop {
             status_bar_was.set(*status_bar_shown.peek());
             let height = match *status_bar_shown.peek() {
                 true => bars::STATUS_BAR_HEIGHT,
@@ -233,7 +235,6 @@ impl Component for FinderWindow {
         let sidebar_width = use_app_storage("sidebar_width", 229.0f32);
         let search = use_state(String::new);
         let smart_start = opened.as_ref().is_some_and(|open| open.smart_folder);
-        let desktop = opened.as_ref().is_some_and(|open| open.desktop);
         let search_presented = use_state(|| smart_start);
         // The criteria rows under the scope bar (search.md): their keywords join the typed text.
         let criteria = use_state(|| match smart_start {
@@ -1410,14 +1411,14 @@ impl Component for FinderWindow {
                 _ if id == AS_COLUMNS.id => mode.set(ViewMode::Columns),
                 _ if id == AS_GALLERY.id => mode.set(ViewMode::Gallery),
                 _ if id == USE_GROUPS.id
-                    || id == toolbar::GROUP_KIND
-                    || id == toolbar::GROUP_TAGS
+                    || id == GROUP_BY_KIND.id
+                    || id == GROUP_BY_TAGS.id
                     || id == toolbar::GROUP_NONE =>
                 {
                     let mut grouping = grouping;
                     let by = match id {
-                        _ if id == toolbar::GROUP_KIND => Some(views::GroupBy::Kind),
-                        _ if id == toolbar::GROUP_TAGS => Some(views::GroupBy::Tags),
+                        _ if id == GROUP_BY_KIND.id => Some(views::GroupBy::Kind),
+                        _ if id == GROUP_BY_TAGS.id => Some(views::GroupBy::Tags),
                         _ if id == toolbar::GROUP_NONE => None,
                         _ => grouping.peek().xor(Some(views::GroupBy::Kind)),
                     };
@@ -3719,6 +3720,7 @@ fn offer_resumable(transfer: &Transfer, partial: PathBuf, open_window: &OpenWind
         partial: partial.clone(),
         folder: transfer.folder.clone(),
         left: transfer.left.clone(),
+        identity: None,
     };
     progress::ask(progress::Question {
         message: tr!("keep-resumable-message").to_owned(),
@@ -3913,7 +3915,6 @@ impl Files {
         self.queued.write().push(prompt);
     }
 
-    // shortcut: the unmount runs on the UI thread, as the sidebar's did; move it to a worker if a slow flush shows.
     /// File ▸ Eject and the sidebar's eject button: a volume that shares its disk asks Eject or Eject All first.
     fn eject_asking(self, volume: platform::Volume) {
         match platform::disk_volumes(&volume) {
@@ -4909,7 +4910,8 @@ impl Files {
     }
 
     /// Move to Trash on a thread listed in the progress window (MT8), which Stop ends between items; one undo step.
-    fn trash_items(self, paths: Vec<PathBuf>) {
+    fn trash_items(self, mut paths: Vec<PathBuf>) {
+        paths.retain(|path| !ops::is_mount_point(path));
         let Some(first) = paths.first().cloned() else {
             return;
         };

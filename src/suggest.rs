@@ -41,6 +41,10 @@ pub fn names(path: &Path, is_dir: bool, siblings: &[String]) -> Vec<String> {
 }
 
 fn head(path: &Path) -> Option<String> {
+    // A FIFO or device would block the UI thread until a writer comes.
+    std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
     let mut bytes = Vec::new();
     File::open(path)
         .ok()?

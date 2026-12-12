@@ -348,9 +348,34 @@ pub fn mime_matches(patterns: &[String], mime: &str) -> bool {
     })
 }
 
+/// Whether a `.desktop` file outside a menu may launch, as KIO's `isAuthorizedDesktopFile`: one in an
+/// `applications` dir of `data_dirs`, one with an execute bit in `mode`, or one root owns. Any other launcher, as a
+/// downloaded `invoice.pdf.desktop`, is a plain file (CVE-2017-14604).
+pub fn is_authorized(path: &Path, mode: u32, owner: u32, data_dirs: &[PathBuf]) -> bool {
+    mode & 0o111 != 0
+        || owner == 0
+        || data_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir.join("applications")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_downloaded_launcher_is_not_authorized() {
+        let dirs = [
+            PathBuf::from("/usr/share"),
+            PathBuf::from("/home/a/.local/share"),
+        ];
+        let menu = Path::new("/home/a/.local/share/applications/x.desktop");
+        let download = Path::new("/home/a/Descargas/factura.pdf.desktop");
+        assert!(is_authorized(menu, 0o644, 1000, &dirs));
+        assert!(!is_authorized(download, 0o644, 1000, &dirs));
+        assert!(is_authorized(download, 0o755, 1000, &dirs));
+        assert!(is_authorized(download, 0o644, 0, &dirs));
+    }
 
     #[test]
     fn a_launcher_lists_each_id_once_from_its_highest_dir_without_hidden_or_nodisplay_ones_by_name()

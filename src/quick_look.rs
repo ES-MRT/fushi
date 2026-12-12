@@ -984,6 +984,8 @@ fn index_sheet(
 }
 
 fn head(path: &Path) -> Option<Vec<u8>> {
+    // A FIFO or device would block the UI thread until a writer comes.
+    fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let mut bytes = Vec::new();
     fs::File::open(path)
         .ok()?
@@ -995,9 +997,21 @@ fn head(path: &Path) -> Option<Vec<u8>> {
 
 /// A file read as UTF-8 text, as far as `TEXT_BYTES`; `None` for anything else.
 pub fn text(path: &Path) -> Option<String> {
-    String::from_utf8(head(path)?)
-        .ok()
-        .filter(|text| !text.contains('\0'))
+    utf8_head(head(path)?).filter(|text| !text.contains('\0'))
+}
+
+// The cut at `TEXT_BYTES` may fall inside a character: what comes before it is still the text.
+fn utf8_head(bytes: Vec<u8>) -> Option<String> {
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) if error.utf8_error().error_len().is_none() => {
+            let end = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(end);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 // docs/finder-behavior/quick-look.md, "Generic icon layout": the icon, then the name and gray lines.
@@ -1066,6 +1080,13 @@ fn generic_lines(item: &Item, ink: ShapeStyle, secondary: ShapeStyle) -> VStack 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_cut_inside_a_character_keeps_what_comes_before() {
+        let cut = "año".as_bytes()[..2].to_vec();
+        assert_eq!(utf8_head(cut).as_deref(), Some("a"));
+        assert_eq!(utf8_head(vec![b'a', 0xff, b'b']), None);
+    }
 
     fn types(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()

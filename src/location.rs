@@ -277,6 +277,8 @@ fn decode(text: &str) -> String {
         let escaped = (bytes[at] == b'%')
             .then(|| bytes.get(at + 1..at + 3))
             .flatten()
+            // `from_str_radix` takes a sign too: «%+1» is no escape.
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
             .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
         match escaped {
             Some(byte) => {
@@ -408,7 +410,7 @@ mod tests {
     fn percent_coding_keeps_odd_escapes() {
         assert_eq!(encode("a b/ñ%"), "a%20b%2F%C3%B1%25");
         assert_eq!(decode("a%20b%2F%C3%B1"), "a b/ñ");
-        assert_eq!(decode("100%zz%2"), "100%zz%2");
+        assert_eq!(decode("100%zz%2%+1"), "100%zz%2%+1");
     }
 
     #[test]

@@ -21,6 +21,20 @@ pub fn flavor(pixels: u32) -> (&'static str, u32) {
         .unwrap_or(FLAVORS[FLAVORS.len() - 1])
 }
 
+/// The first `lines` lines of `text`, each cut to `columns` characters, as a text thumbnail draws them.
+/// shortcut: BK's `overlay_text` centres its block, so blank lines and a last line of figure spaces as wide as
+/// `columns` keep the text at the page's top left; give `overlay_text` an alignment if the edge drifts.
+pub fn page_text(text: &str, lines: usize, columns: usize) -> String {
+    let mut page: Vec<String> = text
+        .lines()
+        .take(lines)
+        .map(|line| line.replace('\t', "    ").chars().take(columns).collect())
+        .collect();
+    page.resize(lines, String::new());
+    page.push("\u{2007}".repeat(columns));
+    page.join("\n")
+}
+
 /// The file name the spec gives `uri`'s thumbnail in every flavor and in `fail/`: the MD5 of the URI.
 pub fn name(uri: &str) -> String {
     let hex: String = md5(uri.as_bytes())
@@ -207,6 +221,15 @@ fn md5(message: &[u8]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_keeps_its_lines_at_the_top_left() {
+        let page = page_text("año\tuno\ndos dos dos\n", 3, 6);
+        assert_eq!(
+            page,
+            "año   \ndos do\n\n\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}"
+        );
+    }
 
     fn hex(message: &str) -> String {
         md5(message.as_bytes())
