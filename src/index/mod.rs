@@ -82,6 +82,8 @@ struct Root {
     full: AtomicBool,
     /// Its folder went away (an unmounted disk).
     gone: AtomicBool,
+    /// Bumped when compaction renumbers the entries, so a search between batches knows its ids went stale.
+    epoch: AtomicU64,
 }
 
 #[derive(Default)]
@@ -138,14 +140,21 @@ struct Work {
 
 enum Outcome {
     Same,
-    Listed(i64, Vec<Child>),
+    /// The folder's stamp, its entries, and its own tags (they change its ctime, so its stamp, not its parent's).
+    Listed(i64, Vec<Child>, Vec<String>),
     Gone,
 }
 
 enum Message {
+    /// A root and its file system as a test gives them.
+    #[cfg(test)]
     Add(PathBuf, Fs),
-    /// A live mark's token, or None when events were lost.
-    Watch(Option<u64>),
+    /// A folder the user opened: its volume is classified and added.
+    Open(PathBuf),
+    /// A folder whose entries Fushi itself changed: read again now.
+    Refresh(PathBuf),
+    /// A live mark's token and whether the folder itself changed, or None when events were lost.
+    Watch(Option<(u64, bool)>),
     Done(Work, io::Result<Outcome>),
     Flush(Sender<()>),
     Stop,
@@ -164,6 +173,8 @@ pub struct Index {
     counters: Arc<Counters>,
     idle: Arc<Idle>,
     adds: AtomicU64,
+    /// The last folder `add_root` sent, so a window that renders often sends it once.
+    last_opened: Mutex<PathBuf>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -239,12 +250,18 @@ fn list(dir: &Path, device: u64) -> io::Result<Vec<Child>> {
         } else {
             Kind::Other
         };
+        let mount = kind == Kind::Folder && metadata.dev() != device;
         children.push(Child {
-            tags: platform::tags(&entry.path()),
+            // The attribute calls follow links and enter mounts, which may lead to a dead network share.
+            tags: match kind == Kind::Link || mount {
+                true => Vec::new(),
+                false => platform::tags(&entry.path()),
+            },
             name: name.into_vec(),
             kind,
-            mount: kind == Kind::Folder && metadata.dev() != device,
+            mount,
             size: metadata.len(),
+            blocks: metadata.blocks(),
             stamp: stamp(&metadata),
         });
     }
@@ -270,7 +287,8 @@ fn visit(work: &Work) -> io::Result<Outcome> {
     if work.check == Some(stamp) {
         return Ok(Outcome::Same);
     }
-    Ok(Outcome::Listed(stamp, list(&work.path, work.device)?))
+    let children = list(&work.path, work.device)?;
+    Ok(Outcome::Listed(stamp, children, platform::tags(&work.path)))
 }
 
 fn worker(jobs: Arc<Mutex<Receiver<Work>>>, engine: Sender<Message>) {
@@ -336,11 +354,12 @@ fn prune(dir: &Path) {
     }
 }
 
-/// The folder the index crawls for a volume: the home folder on the home's volume (never other users' homes),
-/// else the volume's mount point.
-fn crawl_root(fs: &Fs, home: Option<&Path>) -> PathBuf {
+/// The folder the index crawls for a volume: the home folder on the home's file system (never other users'
+/// homes, nor the rest of a system volume), else the volume's mount point. `home` is the home folder and its
+/// file system's id; the id, not the path, decides, as macOS mounts the home under /System/Volumes/Data.
+fn crawl_root(fs: &Fs, home: Option<&(PathBuf, (u64, u64))>) -> PathBuf {
     match home {
-        Some(home) if home.starts_with(&fs.mount) => home.to_path_buf(),
+        Some((home, id)) if *id == fs.id => home.clone(),
         _ => fs.mount.clone(),
     }
 }
@@ -383,6 +402,8 @@ impl Index {
             battery: (false, None),
             rescan_at: Instant::now() + config.rescan,
             added: 0,
+            home: None,
+            opened: HashSet::new(),
         };
         Self {
             roots,
@@ -390,24 +411,81 @@ impl Index {
             counters,
             idle,
             adds: AtomicU64::new(0),
+            last_opened: Mutex::default(),
             thread: Some(std::thread::spawn(move || state.run(inbox))),
         }
     }
 
+    #[cfg(test)]
     fn add(&self, root: PathBuf, fs: Fs) {
         self.adds.fetch_add(1, Ordering::SeqCst);
         let _ = self.engine.send(Message::Add(root, fs));
     }
 
     /// Indexes the volume that holds `path` (docs/indexing.md, «What is indexed»), once; a network, FUSE, kernel or
-    /// snapshot file system is left out.
+    /// snapshot file system is left out. It only sends `path` to the engine, so a window may call it on each render.
     pub fn add_root(&self, path: &Path) {
-        let Some(fs) = platform::index_volume(path) else {
-            return;
-        };
-        if matches!(fs.class, FsClass::Local | FsClass::Volatile) {
-            self.add(crawl_root(&fs, home().as_deref()), fs);
+        let mut last = lock(&self.last_opened);
+        if *last != path {
+            path.clone_into(&mut last);
+            self.adds.fetch_add(1, Ordering::SeqCst);
+            let _ = self.engine.send(Message::Open(path.to_path_buf()));
         }
+    }
+
+    /// Reads the folder that holds `path` again now, after Fushi changed `path` (its tags, say), without waiting
+    /// for a live event or a periodic check.
+    pub fn refresh(&self, path: &Path) {
+        let _ = self.engine.send(Message::Refresh(path.to_path_buf()));
+    }
+
+    /// The ready root that covers `path` and the entry `path` is in it; None when the index cannot answer for it.
+    fn covering(&self, path: &Path) -> Option<(Arc<Root>, u32)> {
+        let roots = read(&self.roots);
+        roots.iter().find_map(|root| {
+            let relative = path.strip_prefix(&root.path).ok()?;
+            let usable = root.ready.load(Ordering::Relaxed)
+                && !root.full.load(Ordering::Relaxed)
+                && !root.gone.load(Ordering::Relaxed);
+            let id = usable
+                .then(|| read(&root.volume).lookup(relative))
+                .flatten()?;
+            Some((root.clone(), id))
+        })
+    }
+
+    /// Bytes, bytes on disk and items of the indexed `path` and all it holds (`Volume::measure`). Hidden items are
+    /// not indexed and a file's size is that of its folder's last read, so Get Info shows this first and the
+    /// walk's exact count after it.
+    pub fn measure(&self, path: &Path) -> Option<(u64, u64, u64)> {
+        let (root, id) = self.covering(path)?;
+        Some(read(&root.volume).measure(id))
+    }
+
+    /// The tags of the items inside `scope`, or None when the index does not cover it.
+    pub fn tags_within(&self, scope: &Path) -> Option<Vec<String>> {
+        let (root, id) = self.covering(scope)?;
+        let volume = read(&root.volume);
+        Some(
+            volume
+                .tags_within(id)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    /// The roots the index answers for completely, which a walk may skip.
+    pub fn covered(&self) -> Vec<PathBuf> {
+        read(&self.roots)
+            .iter()
+            .filter(|root| {
+                root.ready.load(Ordering::Relaxed)
+                    && !root.full.load(Ordering::Relaxed)
+                    && !root.gone.load(Ordering::Relaxed)
+            })
+            .map(|root| root.path.clone())
+            .collect()
     }
 
     /// Blocks until every root added so far has been crawled or checked, or the crawl waits for mains power.
@@ -432,8 +510,8 @@ impl Index {
     }
 
     /// Streams the items that match `query` to `found` in batches (100 first, then 2,000), shallow ones first,
-    /// until `found` returns false. `found` runs under the volume's read lock: hand the batch on, do not block.
-    /// Returns whether the index covers all of `query.scope`; when false the caller walks the disk as well.
+    /// until `found` returns false; `found` runs with no lock held. Returns whether the index covers all of
+    /// `query.scope`; when false the caller walks the disk as well.
     pub fn search(&self, query: &Query, mut found: impl FnMut(Vec<Hit>) -> bool) -> bool {
         let prepared = Prepared::new(query);
         let roots: Vec<Arc<Root>> = read(&self.roots)
@@ -445,6 +523,7 @@ impl Index {
         let mut batch = FIRST_BATCH;
         for root in roots {
             let volume = read(&root.volume);
+            let epoch = root.epoch.load(Ordering::Relaxed);
             let scope = match &query.scope {
                 None => Some(ROOT),
                 Some(scope) => match scope.strip_prefix(&root.path) {
@@ -460,11 +539,23 @@ impl Index {
             };
             let Some(scope) = scope else { continue };
             let ids = volume.find(&prepared, scope, SEARCH_THREADS);
+            drop(volume);
             let mut rest = &ids[..];
             while !rest.is_empty() {
                 let (now, later) = rest.split_at(batch.min(rest.len()));
                 batch = BATCH;
-                if !found(now.iter().map(|&id| volume.hit(&root.path, id)).collect()) {
+                let hits: Vec<Hit> = {
+                    let volume = read(&root.volume);
+                    if root.epoch.load(Ordering::Relaxed) != epoch {
+                        // Compacted meanwhile: what is left comes from the caller's walk.
+                        return false;
+                    }
+                    now.iter()
+                        .filter(|&&id| volume.alive(id))
+                        .map(|&id| volume.hit(&root.path, id))
+                        .collect()
+                };
+                if !found(hits) {
                     return complete;
                 }
                 rest = later;
@@ -524,6 +615,10 @@ struct Engine {
     battery: (bool, Option<Instant>),
     rescan_at: Instant,
     added: u64,
+    /// The folders `Open` classified; cleared when a volume goes, so opening it again adds it back.
+    opened: HashSet<PathBuf>,
+    /// The home folder and its file system's id, read on the first `Open`.
+    home: Option<Option<(PathBuf, (u64, u64))>>,
 }
 
 // A token packs the root (8 bits), its generation (24 bits) and the folder id.
@@ -541,10 +636,27 @@ impl Engine {
                 None => Duration::from_secs(1),
             };
             match inbox.recv_timeout(wait) {
+                #[cfg(test)]
                 Ok(Message::Add(path, fs)) => {
                     self.add(path, fs);
                     self.added += 1;
                 }
+                Ok(Message::Open(path)) => {
+                    if self.opened.insert(path.clone())
+                        && let Some(fs) = platform::index_volume(&path)
+                        && matches!(fs.class, FsClass::Local | FsClass::Volatile)
+                    {
+                        let home = self.home.get_or_insert_with(|| {
+                            let home = home()?;
+                            let id = platform::index_volume(&home)?.id;
+                            Some((home, id))
+                        });
+                        let root = crawl_root(&fs, home.as_ref());
+                        self.add(root, fs);
+                    }
+                    self.added += 1;
+                }
+                Ok(Message::Refresh(path)) => self.refresh(&path),
                 Ok(Message::Watch(token)) => self.changed(token),
                 Ok(Message::Done(work, outcome)) => self.done(work, outcome),
                 Ok(Message::Flush(done)) => {
@@ -681,12 +793,18 @@ impl Engine {
                     }
                 }
             }
-            Ok(Outcome::Listed(stamp, children)) => {
+            Ok(Outcome::Listed(stamp, children, own_tags)) => {
                 if work.check.is_some() {
                     self.counters.checked.fetch_add(1, Ordering::Relaxed);
                 }
                 self.counters.read.fetch_add(1, Ordering::Relaxed);
-                let applied = write(&root.volume).apply(work.folder, stamp, children);
+                let applied = {
+                    let mut volume = write(&root.volume);
+                    if work.folder != ROOT {
+                        volume.set_tags(work.folder, &own_tags);
+                    }
+                    volume.apply(work.folder, stamp, children)
+                };
                 if applied.truncated {
                     root.full.store(true, Ordering::Relaxed);
                 }
@@ -714,6 +832,7 @@ impl Engine {
         root.ready.store(false, Ordering::Relaxed);
         *write(&root.volume) = Volume::default();
         self.forget_marks(index);
+        self.opened.clear();
     }
 
     fn touch(&mut self, root: usize) {
@@ -760,8 +879,22 @@ impl Engine {
         self.unwatched.retain(|&(index, _)| index != root);
     }
 
-    fn changed(&mut self, token: Option<u64>) {
-        let Some(token) = token else {
+    fn refresh(&mut self, path: &Path) {
+        let Some(folder) = path.parent() else { return };
+        let roots: Vec<Arc<Root>> = read(&self.roots).clone();
+        for (index, root) in roots.iter().enumerate() {
+            let Ok(relative) = folder.strip_prefix(&root.path) else {
+                continue;
+            };
+            let found = read(&root.volume).lookup(relative);
+            if let Some(id) = found.filter(|_| !root.gone.load(Ordering::Relaxed)) {
+                self.queue(index, id, Job::Read { verify: false }, true);
+            }
+        }
+    }
+
+    fn changed(&mut self, token: Option<(u64, bool)>) {
+        let Some((token, own)) = token else {
             // Events were lost: every folder's stamp is checked again.
             for root in 0..self.pending.len() {
                 self.queue(root, ROOT, Job::Check { descend: true }, true);
@@ -781,6 +914,11 @@ impl Engine {
             return;
         }
         self.gathered.insert((root, folder));
+        if own && folder != ROOT {
+            // Its own attributes (tags) or place changed: the entry lives in its parent's listing.
+            let parent = read(&read(&self.roots)[root].volume).parent[folder as usize];
+            self.gathered.insert((root, parent));
+        }
         self.gathered_since.get_or_insert_with(Instant::now);
     }
 
@@ -848,6 +986,7 @@ impl Engine {
             device: metadata.dev(),
             full: AtomicBool::new(false),
             gone: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
         });
         let index = match existing {
             Some(index) => {
@@ -901,7 +1040,11 @@ impl Engine {
             let Some(saved) = format::decode(&bytes) else {
                 return;
             };
-            *write(&root.volume) = saved.volume;
+            {
+                let mut volume = write(&root.volume);
+                *volume = saved.volume;
+                root.epoch.fetch_add(1, Ordering::Relaxed);
+            }
             self.forget_marks(index);
             self.generation[index] = self.generation[index].wrapping_add(1);
             let folders: Vec<(u32, PathBuf)> = {
@@ -967,6 +1110,28 @@ pub fn search(query: &Query, found: impl FnMut(Vec<Hit>) -> bool) -> bool {
 /// See `Index::known_tags`.
 pub fn known_tags() -> Vec<String> {
     INDEX.get().map_or_else(Vec::new, Index::known_tags)
+}
+
+/// See `Index::refresh`.
+pub fn refresh(path: &Path) {
+    if let Some(index) = INDEX.get() {
+        index.refresh(path);
+    }
+}
+
+/// See `Index::measure`.
+pub fn measure(path: &Path) -> Option<(u64, u64, u64)> {
+    INDEX.get()?.measure(path)
+}
+
+/// See `Index::tags_within`.
+pub fn tags_within(scope: &Path) -> Option<Vec<String>> {
+    INDEX.get()?.tags_within(scope)
+}
+
+/// See `Index::covered`.
+pub fn covered() -> Vec<PathBuf> {
+    INDEX.get().map_or_else(Vec::new, Index::covered)
 }
 
 /// Saves every changed volume now, as before the app quits.
@@ -1246,6 +1411,14 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(5), "no live update");
             std::thread::sleep(Duration::from_millis(20));
         }
+        // A tag on a watched folder changes its parent's listing (fanotify reports it on the folder itself).
+        if platform::set_tags(&root.join("Docs/Deep"), &["Green".into()]).is_ok() {
+            let begun = Instant::now();
+            while index.tags_within(&root) != Some(vec!["Green".into()]) {
+                assert!(begun.elapsed() < Duration::from_secs(5), "no live tag");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]
@@ -1295,6 +1468,46 @@ mod tests {
     }
 
     #[test]
+    fn measure_tags_and_refresh_answer_for_covered_folders() {
+        let scratch = Scratch::new("measure");
+        let root = scratch.0.join("root");
+        tree(&root);
+        let index = index(&scratch.0.join("cache"));
+        index.add(root.clone(), local(&root));
+        index.wait_idle();
+        let bytes = ("Docs/Ünïcode.txt".len() + "Docs/Deep/report.pdf".len()) as u64;
+        let (counted, disk, items) = index.measure(&root.join("Docs")).unwrap();
+        assert_eq!(
+            (counted, items),
+            (bytes, 4),
+            "hidden Secret.txt is not counted"
+        );
+        assert!(disk >= bytes || disk == 0);
+        assert_eq!(index.measure(&root.join(".git")), None);
+        assert_eq!(index.measure(Path::new("/elsewhere")), None);
+        assert_eq!(index.tags_within(&root), Some(Vec::new()));
+        // Fushi's own change shows without a live event, as on macOS.
+        let tagged =
+            platform::set_tags(&root.join("Docs/Deep/report.pdf"), &["Blue".into()]).is_ok();
+        fs::write(root.join("Docs/added.txt"), "").unwrap();
+        index.refresh(&root.join("Docs/added.txt"));
+        index.refresh(&root.join("Docs/Deep/report.pdf"));
+        let begun = Instant::now();
+        while names(&index, text("added")).is_empty()
+            || (tagged && index.tags_within(&root.join("Docs")) != Some(vec!["Blue".into()]))
+        {
+            assert!(begun.elapsed() < Duration::from_secs(5), "no refresh");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            index
+                .tags_within(&root.join("Docs/Deep/report.pdf"))
+                .map(|tags| tags.len()),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn a_folder_on_another_device_is_listed_but_not_entered() {
         let scratch = Scratch::new("mount");
         tree(&scratch.0);
@@ -1314,17 +1527,15 @@ mod tests {
             class: FsClass::Local,
             mount: mount.into(),
         };
-        let home = Path::new("/home/ana");
-        assert_eq!(crawl_root(&fs("/"), Some(home)), home);
-        assert_eq!(crawl_root(&fs("/home"), Some(home)), home);
-        assert_eq!(
-            crawl_root(&fs("/run/media/ana/USB"), Some(home)),
-            Path::new("/run/media/ana/USB")
-        );
-        assert_eq!(
-            crawl_root(&fs("/home/ana/mnt"), Some(home)),
-            Path::new("/home/ana/mnt")
-        );
+        let home = (PathBuf::from("/home/ana"), (1, 0));
+        assert_eq!(crawl_root(&fs("/"), Some(&home)), home.0);
+        assert_eq!(crawl_root(&fs("/System/Volumes/Data"), Some(&home)), home.0);
+        let usb = Fs {
+            id: (2, 0),
+            ..fs("/run/media/ana/USB")
+        };
+        assert_eq!(crawl_root(&usb, Some(&home)), usb.mount);
+        assert_eq!(crawl_root(&fs("/"), None), Path::new("/"));
     }
 
     #[test]

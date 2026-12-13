@@ -231,11 +231,14 @@ fn main() -> Result<(), RunError> {
             .into_iter()
             .filter(|id| *id != menus::NETWORK.id || platform::BROWSES_NETWORK),
         );
-    match platform::OWNS_DESKTOP {
+    let ran = match platform::OWNS_DESKTOP {
         true => app.scene(desktop_scene()),
         false => app,
     }
-    .run()
+    .run();
+    // The last window closed or Quit: what the index learned since its last save goes to disk.
+    index::flush();
+    ran
 }
 
 /// Finder's desktop: `~/Desktop` and the volumes on a grid above the wallpaper, one per screen (docs/desktop.md).

@@ -13,10 +13,12 @@ use crate::search::{self, Comparison, Criterion, DateField, Kind};
 const BATCH: Duration = Duration::from_millis(100);
 
 /// The entries under `scope` that `matches` takes, shallow ones first. The walk skips hidden entries, follows no
-/// links and stays on `scope`'s device; it stops between folders once `cancelled` holds.
+/// links, stays on `scope`'s device and does not enter the folders in `skip` (those the name index answers for);
+/// it stops between folders once `cancelled` holds.
 pub fn walk(
     scope: &Path,
     cancelled: &AtomicBool,
+    skip: &[PathBuf],
     matches: impl Fn(&Path) -> bool,
     mut found: impl FnMut(Vec<PathBuf>),
 ) {
@@ -38,6 +40,7 @@ pub fn walk(
             }
             // The type comes with the entry; only a folder needs a stat for its device.
             if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !skip.contains(&entry.path())
                 && entry
                     .metadata()
                     .is_ok_and(|metadata| metadata.dev() == device)
@@ -52,6 +55,36 @@ pub fn walk(
     }
     if !batch.is_empty() {
         found(batch);
+    }
+}
+
+/// The name index's query for a search under `scope`: its words, and the criteria the index can narrow by itself
+/// (`kind:folder`, and a tag when `known` spells it one way only, as a tag criterion ignores case). The criteria
+/// are still checked on each hit.
+pub fn index_query(query: &search::Query, scope: &Path, known: &[String]) -> crate::index::Query {
+    let folders = query.criteria.contains(&Criterion::Kind(Kind::Folder));
+    let tag = query.criteria.iter().find_map(|criterion| match criterion {
+        Criterion::Tag(tag) => {
+            let mut spelled = known
+                .iter()
+                .filter(|known| known.to_lowercase() == tag.to_lowercase());
+            match (spelled.next(), spelled.next()) {
+                (Some(only), None) => Some(only.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    });
+    crate::index::Query {
+        text: query.words.join(" "),
+        kinds: if folders {
+            crate::index::Kind::Folder.bit()
+        } else {
+            0
+        },
+        tag,
+        scope: Some(scope.to_path_buf()),
+        ..crate::index::Query::default()
     }
 }
 
@@ -268,6 +301,7 @@ mod tests {
         walk(
             &root,
             &AtomicBool::new(false),
+            &[],
             |path| name_has_words(path, &words),
             |batch| results.extend(batch),
         );
@@ -284,11 +318,65 @@ mod tests {
         walk(
             &root,
             &AtomicBool::new(true),
+            &[],
             |_| true,
             |batch| nothing.extend(batch),
         );
         assert!(nothing.is_empty());
+        let mut outside = Vec::new();
+        walk(
+            &root,
+            &AtomicBool::new(false),
+            &[root.join("Notes")],
+            |path| name_has_words(path, &words),
+            |batch| outside.extend(batch),
+        );
+        assert_eq!(
+            outside.len(),
+            2,
+            "Notes itself matches; what it holds is left to the index"
+        );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_index_query_carries_words_folders_and_a_known_tag() {
+        let query = |words: &[&str], criteria: Vec<Criterion>| search::Query {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+            criteria,
+        };
+        let known = ["Work".to_owned(), "red".to_owned(), "Red".to_owned()];
+        let asked = index_query(
+            &query(
+                &["tax", "2024"],
+                vec![Criterion::Kind(Kind::Folder), Criterion::Tag("WORK".into())],
+            ),
+            Path::new("/home/ana"),
+            &known,
+        );
+        assert_eq!(asked.text, "tax 2024");
+        assert_eq!(asked.kinds, crate::index::Kind::Folder.bit());
+        assert_eq!(asked.tag.as_deref(), Some("Work"));
+        assert_eq!(asked.scope.as_deref(), Some(Path::new("/home/ana")));
+        let unsure = index_query(
+            &query(&[], vec![Criterion::Tag("red".into())]),
+            Path::new("/"),
+            &known,
+        );
+        assert_eq!(
+            (unsure.tag, unsure.kinds),
+            (None, 0),
+            "two spellings: each hit's tags decide"
+        );
+        let negated = index_query(
+            &query(
+                &[],
+                vec![Criterion::Not(Box::new(Criterion::Kind(Kind::Folder)))],
+            ),
+            Path::new("/"),
+            &known,
+        );
+        assert_eq!(negated.kinds, 0);
     }
 
     #[test]

@@ -11,12 +11,12 @@ use super::volume::{KIND, Kind, MAX_ENTRIES, MOUNT, ROOT, Volume};
 
 const MAGIC: &[u8; 8] = b"FUSHIIDX";
 /// Bumped whenever the layout changes; a file of another version is rebuilt.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 // Magic, version, file system id and subvolume, body length, CRC-32 of the body.
 const HEADER: usize = 8 + 4 + 8 + 8 + 8 + 4;
 // The shortest entry: parent, flags, shared prefix, suffix length (one byte each, an empty suffix only for the
-// root), size and stamp.
-const SMALLEST_ENTRY: usize = 6;
+// root), size, blocks and stamp.
+const SMALLEST_ENTRY: usize = 7;
 
 /// A saved volume: the file system it indexes, the folder its root stands for, and its entries.
 #[derive(Debug)]
@@ -95,6 +95,7 @@ pub fn encode(id: (u64, u64), root: &Path, volume: &Volume) -> Vec<u8> {
         put(&mut body, (name.len() - shared) as u64);
         body.extend_from_slice(&name[shared..]);
         put(&mut body, volume.size[id as usize]);
+        put(&mut body, u64::from(volume.blocks[id as usize]));
         let stamp = volume.stamp[id as usize];
         put(&mut body, zigzag(stamp.wrapping_sub(previous_stamp)));
         (previous, previous_stamp) = (name, stamp);
@@ -221,13 +222,19 @@ pub fn decode(file: &[u8]) -> Option<Saved> {
         name.extend_from_slice(&previous[..shared]);
         name.extend_from_slice(reader.take(suffix)?);
         let size = reader.varint()?;
+        let blocks = u32::try_from(reader.varint()?).ok()?;
         stamp = stamp.wrapping_add(unzigzag(reader.varint()?));
         let kind = Kind::of(flags);
         if flags & !(KIND | MOUNT) != 0 || (flags & MOUNT != 0 && kind != Kind::Folder) {
             return None;
         }
         if at == ROOT {
-            if delta != 0 || flags != Kind::Folder as u8 || !name.is_empty() || size != 0 {
+            if delta != 0
+                || flags != Kind::Folder as u8
+                || !name.is_empty()
+                || size != 0
+                || blocks != 0
+            {
                 return None;
             }
             volume.stamp[0] = stamp;
@@ -249,7 +256,7 @@ pub fn decode(file: &[u8]) -> Option<Saved> {
             return None;
         }
         last_parent = parent;
-        volume.push(parent, &name, flags, size, stamp);
+        volume.push(parent, &name, flags, (size, u64::from(blocks)), stamp);
         volume.kids.entry(parent).or_default().push(at);
     }
     let pairs = reader.count(2)?;
@@ -338,7 +345,7 @@ mod tests {
             assert!(decode(&file[..length]).is_none());
         }
         let mut wrong = file.clone();
-        wrong[8] = 2;
+        wrong[8] ^= 0xff;
         assert!(decode(&wrong).is_none(), "another version");
         // Garbled bodies with a matching checksum reach every bounds check.
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;

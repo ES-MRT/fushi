@@ -22,16 +22,19 @@ and tag code that calls the index.
   table (`/proc/self/mountinfo`), power supplies (`/sys/class/power_supply`).
 - **Outputs:** one file per volume in `$XDG_CACHE_HOME/fushi/index/`
   (`~/.cache/fushi/index/` by default, per the XDG Base Directory spec), and
-  the API in `src/index/mod.rs`: `start`, `add_root`, `search`, `known_tags`,
-  `flush`.
+  the API in `src/index/mod.rs`: `start`, `add_root`, `refresh`, `search`,
+  `tags_within`, `known_tags`, `measure`, `covered`, `flush`.
 
 ## What is indexed
 
 1. `index::start()` runs once at app start (`src/main.rs`). It adds the volume
    that holds `$HOME`.
-2. `index::add_root(path)` adds the volume that holds `path`. On the home's
-   volume the crawl starts at `$HOME`, so other users' homes are never read.
-   Elsewhere it starts at the mount point.
+2. Each folder a window shows calls `index::add_root(folder)`
+   (`src/window.rs`), which adds the volume that holds it. The call only sends
+   the folder to the engine, once per folder. On the home's file system (same
+   `f_fsid` and subvolume) the crawl starts at `$HOME`, so other users' homes
+   and the rest of a system volume are never read. Elsewhere it starts at the
+   mount point.
 3. The volume's class comes from the mount table, by file system type
    (`src/platform/index_rules.rs`, `class`). Reading the table never touches
    the mount, so a hung network share cannot block the index.
@@ -80,6 +83,11 @@ A file's size and mtime are those of the last read of its folder. Writing a
 file does not change its folder's stamp, so a caller that shows them should
 stat the hits it draws.
 
+Tags follow the same rule. A folder's own tags change its ctime, so a resume
+reads them again. A file's tags set by another app while Fushi was closed show
+once its folder is read again; while Fushi runs, live updates and
+`tags::set_tags` keep them current.
+
 ## Live updates
 
 1. Each folder gets a mark when it is read or checked.
@@ -101,7 +109,7 @@ stat the hits it draws.
 
 ## File format
 
-`src/index/format.rs`, version 1. All integers are little-endian; "varint" is
+`src/index/format.rs`, version 2 (version 1 had no blocks). All integers are little-endian; "varint" is
 LEB128.
 
 | Part | Layout |
@@ -109,7 +117,7 @@ LEB128.
 | Header, 40 bytes | `FUSHIIDX`, version u32, `f_fsid` u64, Btrfs subvolume u64 (0 elsewhere), body length u64, CRC-32 of the body u32 |
 | Root | varint length, the crawl root's path |
 | Tags | varint count; each a varint length and UTF-8 bytes |
-| Entries | varint count; each: varint distance back to its parent, flags byte (kind in bits 0–1, mount point in bit 2), varint bytes shared with the previous name, varint suffix length, suffix, varint size, zigzag varint of the stamp minus the previous stamp |
+| Entries | varint count; each: varint distance back to its parent, flags byte (kind in bits 0–1, mount point in bit 2), varint bytes shared with the previous name, varint suffix length, suffix, varint size, varint 512-byte blocks on disk, zigzag varint of the stamp minus the previous stamp |
 | Tagged | varint count; each: varint entry delta, varint tag index |
 
 1. Entries run breadth-first from the root, each folder's entries sorted by
@@ -160,6 +168,26 @@ the caller walks the disk as well.
 3. `kinds` keeps only some kinds (`Kind::bit`), `tag` only items with a tag,
    `scope` only items inside a folder (not the folder itself).
 4. The scan runs on up to 4 threads over one buffer of folded names.
+
+## Who asks it
+
+1. **Search** (`platform::search` on Linux): the index streams the name
+   matches first, each checked against the search's criteria
+   (`walk::meets`); `kind:folder` and a tag the index spells one way narrow
+   the scan itself (`walk::index_query`). LocalSearch then adds content
+   matches. The walk runs only when the index does not cover the scope, and
+   it skips the folders the index covers (`index::covered`). This Mac is the
+   home folder on Linux, which the index covers. macOS keeps Spotlight
+   (`mdfind`).
+2. **Tags** (`tags::tagged`, `tags::known`): the sidebar's tag places, All
+   Tags and Settings ▸ Tags read the index; a walk answers where it does not
+   reach. `tags::set_tags` calls `index::refresh`, so Fushi's own tag changes
+   show at once, without a live event.
+3. **Get Info** (`info::measure`): `index::measure` sums the folder's subtree
+   at once; the walk then replaces it with the exact count, which includes
+   hidden items and sizes written since the folder was last read.
+4. **Quit**: `index::flush()` saves after the app's run loop ends. Between
+   saves at most 10 seconds of changes wait, and a resume repairs them.
 
 ## Privacy
 

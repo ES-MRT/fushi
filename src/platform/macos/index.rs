@@ -69,7 +69,7 @@ pub fn on_battery() -> bool {
 pub enum IndexWatch {}
 
 impl IndexWatch {
-    pub fn new(_changed: impl Fn(Option<u64>) + Send + 'static) -> io::Result<Self> {
+    pub fn new(_changed: impl Fn(Option<(u64, bool)>) + Send + 'static) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

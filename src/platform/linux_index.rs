@@ -294,7 +294,7 @@ fn open_source(fanotify: bool) -> Option<Source> {
 
 impl Shared {
     /// Reads `source` until it is empty and reports what changed.
-    fn drain(&self, index: usize, buffer: &mut [u8], changed: &impl Fn(Option<u64>)) {
+    fn drain(&self, index: usize, buffer: &mut [u8], changed: &impl Fn(Option<(u64, bool)>)) {
         let source = &self.sources[index];
         loop {
             // SAFETY: `buffer` is writable for its length.
@@ -323,10 +323,13 @@ impl Shared {
                     keys.counts[index] -= 1;
                 }
             }
-            let mut tokens: Vec<u64> = events
+            let own = events.own.into_iter().map(|key| (key, true));
+            let mut tokens: Vec<(u64, bool)> = events
                 .changed
                 .into_iter()
-                .filter_map(|key| keys.tokens.get(&tagged(key)).copied())
+                .map(|key| (key, false))
+                .chain(own)
+                .filter_map(|(key, own)| Some((*keys.tokens.get(&tagged(key))?, own)))
                 .collect();
             drop(keys);
             tokens.sort_unstable();
@@ -370,8 +373,9 @@ impl Shared {
 }
 
 impl IndexWatch {
-    /// Calls `changed` on its own thread with each changed folder's token, or None when events were lost.
-    pub fn new(changed: impl Fn(Option<u64>) + Send + 'static) -> io::Result<Self> {
+    /// Calls `changed` on its own thread with each changed folder's token, and whether the folder itself changed
+    /// (its attributes or its place, so its parent's listing too), or None when events were lost.
+    pub fn new(changed: impl Fn(Option<(u64, bool)>) + Send + 'static) -> io::Result<Self> {
         let sources: Vec<Source> = [true, false].into_iter().filter_map(open_source).collect();
         if sources.is_empty() {
             return Err(io::Error::last_os_error());

@@ -49,6 +49,8 @@ pub struct Child {
     pub kind: Kind,
     pub mount: bool,
     pub size: u64,
+    /// The 512-byte blocks it takes on disk (`st_blocks`).
+    pub blocks: u64,
     /// For a file its mtime; for a folder `max(mtime, ctime)`, both in nanoseconds since the epoch.
     pub stamp: i64,
     pub tags: Vec<String>,
@@ -138,6 +140,8 @@ pub struct Volume {
     pub(super) parent: Vec<u32>,
     pub(super) flags: Vec<u8>,
     pub(super) size: Vec<u64>,
+    // 512-byte blocks on disk, up to 2 TiB per file.
+    pub(super) blocks: Vec<u32>,
     pub(super) stamp: Vec<i64>,
     // Where each raw name starts in `names`, or SAME.
     name_at: Vec<u32>,
@@ -159,6 +163,7 @@ impl Default for Volume {
             parent: Vec::new(),
             flags: Vec::new(),
             size: Vec::new(),
+            blocks: Vec::new(),
             stamp: Vec::new(),
             name_at: Vec::new(),
             folded_at: Vec::new(),
@@ -169,7 +174,7 @@ impl Default for Volume {
             tagged: BTreeSet::new(),
             dead: 0,
         };
-        volume.push(ROOT, b"", Kind::Folder as u8, 0, 0);
+        volume.push(ROOT, b"", Kind::Folder as u8, (0, 0), 0);
         volume
     }
 }
@@ -190,7 +195,7 @@ impl Volume {
 
     /// The bytes the table takes in RAM, without the allocator's slack.
     pub fn bytes(&self) -> usize {
-        self.slots() * (4 + 1 + 8 + 8 + 4 + 4)
+        self.slots() * (4 + 1 + 8 + 4 + 8 + 4 + 4)
             + self.names.len()
             + self.folded.len()
             + self.kids.len() * 48
@@ -203,7 +208,7 @@ impl Volume {
         parent: u32,
         name: &[u8],
         flags: u8,
-        size: u64,
+        (size, blocks): (u64, u64),
         stamp: i64,
     ) -> u32 {
         let id = self.parent.len() as u32;
@@ -211,6 +216,7 @@ impl Volume {
         self.parent.push(parent);
         self.flags.push(flags);
         self.size.push(size);
+        self.blocks.push(u32::try_from(blocks).unwrap_or(u32::MAX));
         self.stamp.push(stamp);
         self.folded_at.push(self.folded.len() as u32);
         match folded.as_bytes() == name {
@@ -329,12 +335,13 @@ impl Volume {
         for child in listing {
             let flags = child.kind as u8 | if child.mount { MOUNT } else { 0 };
             let (size, kept) = match child.kind {
-                Kind::Folder => (0, 0),
-                _ => (child.size, child.stamp),
+                Kind::Folder => ((0, 0), 0),
+                _ => ((child.size, child.blocks), child.stamp),
             };
             let id = match by_name.remove(&child.name) {
                 Some(id) if self.flags[id as usize] == flags => {
-                    self.size[id as usize] = size;
+                    self.size[id as usize] = size.0;
+                    self.blocks[id as usize] = u32::try_from(size.1).unwrap_or(u32::MAX);
                     if child.kind != Kind::Folder {
                         self.stamp[id as usize] = kept;
                     }
@@ -397,7 +404,7 @@ impl Volume {
         }
     }
 
-    fn set_tags(&mut self, id: u32, tags: &[String]) {
+    pub fn set_tags(&mut self, id: u32, tags: &[String]) {
         let old: Vec<(u32, u16)> = self
             .tagged
             .range((id, 0)..=(id, u16::MAX))
@@ -433,6 +440,42 @@ impl Volume {
         used.into_iter()
             .map(|tag| self.tag_names[usize::from(tag)].as_str())
             .collect()
+    }
+
+    /// The tags of the items inside `scope`, in the order of their first item (shallow ones first after a load).
+    pub fn tags_within(&self, scope: u32) -> Vec<&str> {
+        let mut found: Vec<(u32, u16)> = self
+            .tagged
+            .iter()
+            .copied()
+            .filter(|&(id, _)| id != scope && self.within(id, scope))
+            .collect();
+        found.sort_unstable();
+        let mut tags: Vec<&str> = Vec::new();
+        for (_, tag) in found {
+            let name = self.tag_names[usize::from(tag)].as_str();
+            if !tags.contains(&name) {
+                tags.push(name);
+            }
+        }
+        tags
+    }
+
+    /// Bytes, bytes on disk and items of `id` and all it holds, the folder included, as Get Info counts them.
+    pub fn measure(&self, id: u32) -> (u64, u64, u64) {
+        let (mut bytes, mut disk, mut items) = (0u64, 0u64, 0u64);
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            items += 1;
+            if self.kind(at) != Kind::Folder {
+                bytes += self.size[at as usize];
+                disk += u64::from(self.blocks[at as usize]) * 512;
+            }
+            if let Some(kids) = self.kids.get(&at) {
+                stack.extend(kids.iter().copied().filter(|&kid| self.alive(kid)));
+            }
+        }
+        (bytes, disk, items)
     }
 
     pub fn hit(&self, root: &Path, id: u32) -> Hit {
@@ -559,6 +602,7 @@ pub(super) mod tests {
             kind,
             mount: false,
             size: name.len() as u64,
+            blocks: 8,
             stamp,
             tags: Vec::new(),
         }
@@ -664,6 +708,20 @@ pub(super) mod tests {
         assert_eq!(removed, [docs]);
         assert_eq!(volume.lookup(Path::new("Docs")), None);
         assert_eq!(volume.live(), 3);
+    }
+
+    #[test]
+    fn measure_and_tags_within_sum_a_subtree() {
+        let volume = sample();
+        let docs = volume.lookup(Path::new("Docs")).unwrap();
+        // Docs, Café.txt (9 bytes), Notes.md (8), Deep, report.pdf (10).
+        assert_eq!(volume.measure(docs), (27, 3 * 8 * 512, 5));
+        assert_eq!(volume.measure(ROOT).2, 8);
+        assert_eq!(volume.tags_within(ROOT), ["Red", "Work"]);
+        assert_eq!(
+            volume.tags_within(volume.lookup(Path::new("Docs/Deep")).unwrap()),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

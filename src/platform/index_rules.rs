@@ -128,6 +128,9 @@ pub fn on_battery(supplies: &[Supply]) -> bool {
 #[derive(Debug, Default, PartialEq)]
 pub struct Events {
     pub changed: Vec<Vec<u8>>,
+    /// Folders whose own attributes or place changed (fanotify's name "." or a record without a name): their
+    /// parent's listing changed too.
+    pub own: Vec<Vec<u8>>,
     pub ignored: Vec<Vec<u8>>,
     pub overflow: bool,
 }
@@ -174,7 +177,18 @@ pub fn fanotify_events(buffer: &[u8]) -> Events {
                     .get(info + 20..info + 20 + bytes)
                     .filter(|_| info + 20 + bytes <= info + length)
             {
-                events.changed.push(handle_key(kind, handle));
+                // DFID_NAME carries the entry's name after the handle; "." names the folder itself.
+                let name = buffer
+                    .get(info + 20 + bytes..info + length)
+                    .unwrap_or_default();
+                let name = &name[..name
+                    .iter()
+                    .position(|&byte| byte == 0)
+                    .unwrap_or(name.len())];
+                match header[0] == 3 || name == b"." {
+                    true => events.own.push(handle_key(kind, handle)),
+                    false => events.changed.push(handle_key(kind, handle)),
+                }
             }
             info += length;
         }
@@ -315,6 +329,10 @@ mod tests {
     #[test]
     fn fanotify_records_give_folder_handles() {
         let mut buffer = fanotify_event(0x100, &[(2, 1, &[1, 2, 3, 4, 5, 6, 7, 8])]);
+        let mut own = fanotify_event(0x4, &[(2, 1, &[7; 8])]);
+        let at = own.len() - 4;
+        own[at..].copy_from_slice(b".\0\0\0");
+        buffer.extend(own);
         buffer.extend(fanotify_event(
             0x1000_0000,
             &[(10, 1, &[9; 8]), (12, 1, &[10; 8])],
@@ -329,6 +347,7 @@ mod tests {
                 handle_key(1, &[10; 8])
             ]
         );
+        assert_eq!(events.own, [handle_key(1, &[7; 8])]);
         assert!(events.overflow);
         for length in 0..buffer.len() {
             let parsed = fanotify_events(&buffer[..length]);

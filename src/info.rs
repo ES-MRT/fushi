@@ -463,7 +463,13 @@ impl Component for InfoWindow {
         let measured = use_published(None, {
             let path = path.clone();
             move |publisher| {
-                std::thread::spawn(move || publisher.send(Some(measure(&path))));
+                std::thread::spawn(move || {
+                    // The name index answers at once; the walk then gives the exact count, hidden items included.
+                    if let Some(quick) = crate::index::measure(&path) {
+                        publisher.send(Some(quick));
+                    }
+                    publisher.send(Some(measure(&path)));
+                });
             }
         });
         let comment = use_state({
@@ -1086,13 +1092,20 @@ impl Component for SummaryWindow {
             let paths = paths.clone();
             move |publisher| {
                 std::thread::spawn(move || {
-                    let total = paths
-                        .iter()
-                        .map(|path| measure(path))
-                        .fold((0, 0, 0), |total, item| {
+                    let sum = |measured: Vec<(u64, u64, u64)>| {
+                        measured.into_iter().fold((0, 0, 0), |total, item| {
                             (total.0 + item.0, total.1 + item.1, total.2 + item.2)
-                        });
-                    publisher.send(Some(total));
+                        })
+                    };
+                    // As for one item: the index first when it covers every item, then the walk.
+                    let quick: Option<Vec<_>> = paths
+                        .iter()
+                        .map(|path| crate::index::measure(path))
+                        .collect();
+                    if let Some(quick) = quick {
+                        publisher.send(Some(sum(quick)));
+                    }
+                    publisher.send(Some(sum(paths.iter().map(|path| measure(path)).collect())));
                 });
             }
         });

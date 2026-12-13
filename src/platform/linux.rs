@@ -1807,30 +1807,48 @@ pub fn search(
     let stop = cancelled.clone();
     std::thread::spawn(move || {
         let meets = |path: &Path| walk::meets(path, &query.criteria, mime_type, tags);
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        // Fushi's name index answers first, from RAM (docs/indexing.md); the walk covers only what it does not.
+        let names = walk::index_query(&query, &scope, &crate::index::known_tags());
+        let covered = crate::index::search(&names, |hits| {
+            let fresh: Vec<PathBuf> = hits
+                .into_iter()
+                .map(|hit| hit.path)
+                .filter(|path| meets(path))
+                .collect();
+            seen.extend(fresh.iter().cloned());
+            if !fresh.is_empty() {
+                found(fresh, false);
+            }
+            !stop.load(Ordering::Relaxed)
+        });
+        // LocalSearch adds what only contents match.
         // shortcut: LocalSearch gets the words only and its rows are checked against the criteria here; push the
         // criteria into the SPARQL when a criteria-only search over a big index shows the cost.
-        let indexed: Vec<PathBuf> = match query.words.is_empty() {
+        let indexed: Vec<PathBuf> = match query.words.is_empty() || stop.load(Ordering::Relaxed) {
             true => Vec::new(),
             false => localsearch(&query.words.join(" "), &scope)
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|path| meets(path))
+                .filter(|path| !seen.contains(path) && meets(path))
                 .collect(),
         };
-        let mut seen: HashSet<PathBuf> = indexed.iter().cloned().collect();
+        seen.extend(indexed.iter().cloned());
         if !indexed.is_empty() {
             found(indexed, false);
         }
-        let matches = |path: &Path| walk::name_has_words(path, &query.words) && meets(path);
-        walk::walk(&scope, &stop, matches, |batch| {
-            let fresh: Vec<PathBuf> = batch
-                .into_iter()
-                .filter(|path| seen.insert(path.clone()))
-                .collect();
-            if !fresh.is_empty() {
-                found(fresh, false);
-            }
-        });
+        if !covered {
+            let matches = |path: &Path| walk::name_has_words(path, &query.words) && meets(path);
+            walk::walk(&scope, &stop, &crate::index::covered(), matches, |batch| {
+                let fresh: Vec<PathBuf> = batch
+                    .into_iter()
+                    .filter(|path| seen.insert(path.clone()))
+                    .collect();
+                if !fresh.is_empty() {
+                    found(fresh, false);
+                }
+            });
+        }
         if !stop.load(Ordering::Relaxed) {
             found(Vec::new(), true);
         }
