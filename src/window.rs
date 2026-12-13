@@ -156,13 +156,14 @@ impl Component for FinderWindow {
         let recent_tags = use_app_storage("recent_tags", Vec::<String>::new());
         let opened = self.0.clone();
         let start = use_hook(|| {
-            let first = !FIRST_WINDOW_OPENED.swap(true, Ordering::Relaxed);
             opened
                 .as_ref()
                 .map(|open| open.folder.clone())
                 .or_else(|| {
                     launch_argument()
-                        .filter(|path| first && path.is_dir())
+                        .filter(|path| {
+                            !FIRST_WINDOW_OPENED.swap(true, Ordering::Relaxed) && path.is_dir()
+                        })
                         .map(Location::Local)
                 })
                 .or_else(|| preferences.peek().new_window_folder(&places))
@@ -2984,7 +2985,8 @@ impl Component for FinderWindow {
                     )
                     .into_element(),
             })
-            .on_open_url(opened)
+            // The opened files wait in one queue; the desktop only ever shows ~/Desktop, so it leaves them to a window.
+            .maybe(!desktop, |content| content.on_open_url(opened))
             .sheet(rename_shown, move || {
                 batch_rename::RenamePanel {
                     items: rename_items.read().clone(),

@@ -2,6 +2,8 @@
 //! the next column to the left. A stored cell counts its column from the right edge, so icons stay anchored there
 //! when the screen's width changes; `on_screen` turns it into the view's cell, counted from the left.
 
+use std::collections::HashSet;
+
 use bk::views::collection::COLLECTION;
 
 use crate::settings::Preferences;
@@ -39,21 +41,18 @@ pub fn on_screen((column, row): (f32, f32), columns: usize) -> (f32, f32) {
 /// column.
 pub fn fill(positions: &Positions, names: &[String], rows: usize) -> Positions {
     let rows = rows.max(1);
-    let taken = |cells: &Positions, at: (f32, f32)| {
-        cells
-            .values()
-            .any(|cell| cell.0.round() == at.0 && cell.1.round() == at.1)
-    };
+    let grid_cell = |(column, row): (f32, f32)| (column.round() as i64, row.round() as i64);
     let mut filled: Positions = names
         .iter()
         .filter_map(|name| Some((name.clone(), *positions.get(name)?)))
         .collect();
+    let mut taken: HashSet<_> = filled.values().copied().map(grid_cell).collect();
     let mut next = 0;
     for name in names {
         if filled.contains_key(name) {
             continue;
         }
-        while taken(&filled, cell(next, rows)) {
+        while !taken.insert(grid_cell(cell(next, rows))) {
             next += 1;
         }
         filled.insert(name.clone(), cell(next, rows));
