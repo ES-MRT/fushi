@@ -314,7 +314,7 @@ impl Component for FinderWindow {
             crate::index::add_root(folder);
         }
         let listed_revision = *revision.read();
-        let recents = crate::live::use_answer(
+        let recents = use_task(
             (shown_place == Location::Recent).then_some(listed_revision),
             Vec::new(),
             |asked| {
@@ -323,7 +323,7 @@ impl Component for FinderWindow {
                     .unwrap_or_default()
             },
         );
-        let known_tags = crate::live::use_answer(
+        let known_tags = use_task(
             (shown_place == Location::AllTags).then(|| (home.clone(), listed_revision)),
             Vec::new(),
             |asked| {
@@ -332,7 +332,7 @@ impl Component for FinderWindow {
                     .unwrap_or_default()
             },
         );
-        let tagged = crate::live::use_answer(
+        let tagged = use_task(
             match &shown_place {
                 Location::Tag(tag) => Some((home.clone(), tag.clone(), listed_revision)),
                 _ => None,
@@ -1066,7 +1066,7 @@ impl Component for FinderWindow {
             let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
             parent.filter(|_| *mode.read() == ViewMode::Columns)
         });
-        let deeper_count = crate::live::use_answer(
+        let deeper_count = use_task(
             (deeper_folder.read().clone(), *show_hidden.read()),
             None,
             |(folder, hidden)| Some(folder::names(&folder?, hidden).ok()?.len()),
@@ -1169,7 +1169,7 @@ impl Component for FinderWindow {
                 std::thread::spawn(move || trash::purge_trash(&files, month_ago));
             }
         });
-        let open_with = crate::live::use_answer(
+        let open_with = use_task(
             open_with_target(&items.read(), &selection.read()),
             None,
             |path| path.map(|path| (path.clone(), platform::open_with_apps(&path))),

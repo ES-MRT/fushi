@@ -61,7 +61,7 @@ pub fn use_silent_volumes(volumes: &[Volume]) -> State<Vec<PathBuf>> {
         .iter()
         .filter_map(|volume| volume.path.clone())
         .collect();
-    let silent = use_answer(paths, Vec::new(), |paths| {
+    let silent = use_task(paths, Vec::new(), |paths| {
         silent_among(paths, VOLUME_WAIT, |path| {
             folder::available_space(path);
         })
@@ -73,7 +73,7 @@ pub fn use_silent_volumes(volumes: &[Volume]) -> State<Vec<PathBuf>> {
 /// The bytes free on `folder`'s file system, read off the UI thread when `folder` or `count` changes; none while it
 /// does not answer within `VOLUME_WAIT`.
 pub fn use_free_space(folder: Option<PathBuf>, count: usize) -> State<Option<u64>> {
-    use_answer((folder, count), None, |(folder, _)| {
+    use_task((folder, count), None, |(folder, _)| {
         let folder = folder?;
         answer_within(VOLUME_WAIT, move || folder::available_space(&folder)).flatten()
     })
@@ -82,7 +82,7 @@ pub fn use_free_space(folder: Option<PathBuf>, count: usize) -> State<Option<u64
 /// The places GVfs finds on the network, listed off the UI thread when `shown` turns on and each time `revision`
 /// changes while it is; nothing while the window shows another place.
 pub fn use_network_items(shown: bool, revision: u64) -> State<Vec<(String, String)>> {
-    use_answer((shown, revision), Vec::new(), |(shown, _)| match shown {
+    use_task((shown, revision), Vec::new(), |(shown, _)| match shown {
         true => platform::network_items(),
         false => Vec::new(),
     })
@@ -91,7 +91,7 @@ pub fn use_network_items(shown: bool, revision: u64) -> State<Vec<(String, Strin
 /// The installed apps' desktop entries, listed off the UI thread when `shown` turns on and each time `revision` changes
 /// while it is, so a new app shows; nothing while the window shows another place.
 pub fn use_applications(shown: bool, revision: u64) -> State<Vec<PathBuf>> {
-    use_answer((shown, revision), Vec::new(), |(shown, _)| match shown {
+    use_task((shown, revision), Vec::new(), |(shown, _)| match shown {
         true => platform::installed_apps(),
         false => Vec::new(),
     })
@@ -164,17 +164,6 @@ where
         );
     }
     answered
-}
-
-/// `answer(key)` on a thread of its own each time `key` changes; the answer to a key that changed since is dropped.
-pub fn use_answer<K, T>(key: K, initial: T, answer: fn(K) -> T) -> State<T>
-where
-    K: Clone + PartialEq + Send + 'static,
-    T: Clone + PartialEq + Send + 'static,
-{
-    use_requests(key, initial, move |key, sent| {
-        std::thread::spawn(move || sent.publish(answer(key)));
-    })
 }
 
 /// A folder and whether it shows hidden items, with its items.
