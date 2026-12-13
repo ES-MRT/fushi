@@ -2,7 +2,7 @@ pub mod index;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ use objc2_foundation::{
     NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSRect, NSSize, NSString, NSURL,
     NSURLHasHiddenExtensionKey, NSURLLocalizedTypeDescriptionKey,
 };
+use simple::thumbnailing::sandbox;
 
 use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
@@ -321,24 +322,25 @@ pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     }
     let run = RUNS.fetch_add(1, Ordering::Relaxed);
     let output = std::env::temp_dir().join(format!("fushi-page-{}-{run}.png", std::process::id()));
-    // shortcut: no timeout on macOS, a test platform without bwrap; add one if Fushi ships there.
-    let rendered = Command::new(std::env::current_exe().ok()?)
-        .arg(simple::thumbnailing::sandbox::RENDER_PDF)
+    let mut child = Command::new(std::env::current_exe().ok()?)
+        .arg(sandbox::RENDER_PDF)
         .arg(path)
         .args([index.to_string(), pixels.to_string()])
         .arg(&output)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|rendered| rendered.status.success());
+        .spawn()
+        .ok()?;
+    let rendered = sandbox::finished(&mut child);
+    let mut pages = String::new();
+    let counted = child
+        .stdout
+        .take()
+        .is_some_and(|mut out| out.read_to_string(&mut pages).is_ok());
     let png = fs::read(&output).ok();
     let _ = fs::remove_file(&output);
-    let pages = String::from_utf8(rendered?.stdout)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    let pages = pages.trim().parse().ok().filter(|_| rendered && counted)?;
     Some((bk::symbol::icon_mode(&png?, pixels)?, pages))
 }
 
