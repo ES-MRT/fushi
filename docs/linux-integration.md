@@ -341,7 +341,8 @@ thumbnail.
    `Thumb::MTime` as tEXt chunks right after the header.
 5. Text with no thumbnailer: Finder's page, drawn here (`text_page`). The
    first 4 KiB, cut to 21 lines of 36 characters (`thumbnail::page_text`),
-   in dark ink on a white page with a grey edge. BK's `symbol::overlay_text`
+   in dark ink on a blank 3:4 page that BK's `symbol::icon_mode` draws; the
+   lines under the folded corner stop short of it. BK's `symbol::overlay_text`
    draws the lines in white, and `symbol::overlay_image` lays them on the
    page as a mask in the ink colour.
 6. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
@@ -369,8 +370,8 @@ thumbnail.
    on `application/pdf` only. Like every document thumbnail, the page is drawn
    as Finder's page ([icon-view.md](finder-behavior/icon-view.md#document-thumbnails-as-pages)):
    `unbadged` passes thumbnails of types other than pictures, video, audio
-   and text through BK's `symbol::icon_mode`, and `text_page` folds its own
-   page's corner with the same `THUMBNAIL_PAGE` token. Without poppler or `bwrap` it returns None, and
+   and text through BK's `symbol::icon_mode`; `text_page` draws its page
+   with it too. Without poppler or `bwrap` it returns None, and
    the icon shows no arrows. `icons::page` renders off the UI thread and keeps
    the pages in memory only, never in the thumbnail cache. On macOS,
    AppKit's `NSPDFImageRep` draws the page.

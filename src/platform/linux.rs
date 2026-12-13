@@ -576,54 +576,39 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
     }
 }
 
-// Finder's text thumbnail: the file's first lines in small black type on a white page with a grey edge, its corners
-// rounded and its top-right corner folded as QuickLook's icon mode draws a page (`THUMBNAIL_PAGE`).
-const PAGE_BOX: (f32, f32, f32, f32) = (14.5, 2.5, 71.0, 95.0);
+// Finder's text thumbnail: the file's first lines in small black type on a 3:4 white page, drawn as QuickLook's icon
+// mode draws a page (`symbol::icon_mode`); the lines under the folded corner stop short of it.
 const BLANK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
 const PAGE_LINES: usize = 21;
 const PAGE_COLUMNS: usize = 36;
-// The fold's parts in its own square, each laid on in its colour: back, front, edge and crease.
-const FOLD_BACK: &str =
-    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0H1V1Z"/></svg>"#;
-const FOLD_FRONT: &str =
-    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0V1H1Z"/></svg>"#;
-const FOLD_EDGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0V1H1" fill="none" stroke="#000" stroke-width="0.09"/></svg>"##;
-const FOLD_CREASE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0L1 1" fill="none" stroke="#000" stroke-width="0.045"/></svg>"##;
+const PAGE_ASPECT: (u32, u32) = (3, 4);
+const PAGE_TEXT_SIZE: f32 = 0.026;
 
 fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
-    use bk::styles::THUMBNAIL_PAGE;
+    let fold = bk::styles::THUMBNAIL_PAGE.fold;
+    let (across, down) = PAGE_ASPECT;
+    let folded = (
+        (fold * PAGE_LINES as f32).ceil() as usize,
+        (fold * (down as f32 / across as f32) * PAGE_COLUMNS as f32).ceil() as usize,
+    );
     let mut head = Vec::new();
     fs::File::open(path)
         .ok()?
         .take(4096)
         .read_to_end(&mut head)
         .ok()?;
-    let text = thumbnails::page_text(&String::from_utf8_lossy(&head), PAGE_LINES, PAGE_COLUMNS);
-    let (left, top, width, height) = PAGE_BOX;
-    let radius = THUMBNAIL_PAGE.radius * height;
-    let page = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="{left}" y="{top}" width="{width}" height="{height}" rx="{radius}" fill="#fff" stroke="#c6c6c6" stroke-width="0.6"/></svg>"##
+    let text = thumbnails::page_text(
+        &String::from_utf8_lossy(&head),
+        PAGE_LINES,
+        PAGE_COLUMNS,
+        folded,
     );
+    let page = bk::symbol::icon_mode(&thumbnails::blank_page(across, down), pixels)?;
     // `overlay_text` paints in SkParagraph's default white, so its picture serves as a mask laid on the page in ink.
-    let mask = bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), 0.028)?;
+    let mask =
+        bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), PAGE_TEXT_SIZE)?;
     let ink = bk::prelude::Rgba::rgba8(34, 34, 34, 1.0);
-    let written =
-        bk::symbol::overlay_image(page.as_bytes(), pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)?;
-    let fold = THUMBNAIL_PAGE.fold * height / 100.0;
-    let center = (
-        (left + width) / 100.0 - fold / 2.0,
-        top / 100.0 + fold / 2.0,
-    );
-    [
-        (FOLD_BACK, THUMBNAIL_PAGE.flap_back),
-        (FOLD_FRONT, THUMBNAIL_PAGE.flap_front),
-        (FOLD_EDGE, THUMBNAIL_PAGE.flap_edge),
-        (FOLD_CREASE, THUMBNAIL_PAGE.crease),
-    ]
-    .into_iter()
-    .try_fold(written, |page, (part, color)| {
-        bk::symbol::overlay_image(&page, pixels, part.as_bytes(), center, (fold, fold), color)
-    })
+    bk::symbol::overlay_image(&page, pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
 }
 
 // A thumbnailer parses untrusted files, so it runs only in bubblewrap, with no network and no home: it sees the

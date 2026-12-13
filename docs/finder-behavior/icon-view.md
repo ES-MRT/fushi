@@ -230,7 +230,14 @@ On, a thumbnail shows only from the size its QuickLook extension declares as `QL
 
 ## Document thumbnails as pages
 
-[icon-view-page-arrows.png](../reference/finder-behavior/icon-view-page-arrows.png) and [icon-view-no-preview.png](../reference/finder-behavior/icon-view-no-preview.png) (Dark mode). Finder draws a document's thumbnail (PDF, text) as QuickLook's icon mode: the page on white, its corners rounded by 0.05 of its longer side, and its top-right corner folded in a square 0.23 of that side. In the PDF capture the fold's back is sRGB 242, its front white with a crease of 236 along the diagonal, and its left and bottom edges 211. No edge or shadow shows around the page on the dark background. Pictures and video show as they are, and Gallery view's strip shows plain pictures. Fushi draws it with BK's `symbol::icon_mode` (token `THUMBNAIL_PAGE`); the page in Light mode was not measured.
+Finder draws a document's thumbnail (PDF, text) as QuickLook's icon mode. Measured on `QLThumbnailGenerator` output with `iconMode` on, from a script in our own process at 64, 128 and 256 px (`fushi-lab/scratch/night6/ql.swift`, `ql-*.png`, macOS 27). The light and dark appearances give the same pixels.
+
+- **Page.** White, fitted so its longer side is 0.89 of the square and centered. Corners are rounded by about 0.05 of that side. There is no outline.
+- **Shadow.** Black under the page, alpha 0.27, Gaussian sigma 0.026 of the longer side, dropped 0.014 of it.
+- **Fold (PDF).** A square 0.24 of the longer side at the top-right corner. Its back is sRGB 242; its front shades from white to 234 at the diagonal crease; its edges are about 239.
+- **Text.** QuickLook's own text page is 3:4 and has no fold, but Finder's icon view shows text pages with the fold ([icon-view-no-preview.png](../reference/finder-behavior/icon-view-no-preview.png)); Fushi follows Finder.
+
+Pictures and video show as they are, and Gallery view's strip shows plain pictures. Fushi draws the page with BK's `symbol::icon_mode` (token `THUMBNAIL_PAGE`).
 
 ## Label wrapping and truncation
 

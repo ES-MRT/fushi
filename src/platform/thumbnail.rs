@@ -21,18 +21,47 @@ pub fn flavor(pixels: u32) -> (&'static str, u32) {
         .unwrap_or(FLAVORS[FLAVORS.len() - 1])
 }
 
-/// The first `lines` lines of `text`, each cut to `columns` characters, as a text thumbnail draws them.
+/// The first `lines` lines of `text`, each cut to `columns` characters, as a text thumbnail draws them; the first
+/// `folded.0` lines lose their last `folded.1` columns, which the page's folded corner covers.
 /// shortcut: BK's `overlay_text` centres its block, so blank lines and a last line of figure spaces as wide as
 /// `columns` keep the text at the page's top left; give `overlay_text` an alignment if the edge drifts.
-pub fn page_text(text: &str, lines: usize, columns: usize) -> String {
+pub fn page_text(text: &str, lines: usize, columns: usize, folded: (usize, usize)) -> String {
     let mut page: Vec<String> = text
         .lines()
         .take(lines)
-        .map(|line| line.replace('\t', "    ").chars().take(columns).collect())
+        .enumerate()
+        .map(|(index, line)| {
+            let room = match index < folded.0 {
+                true => columns.saturating_sub(folded.1),
+                false => columns,
+            };
+            line.replace('\t', "    ").chars().take(room).collect()
+        })
         .collect();
     page.resize(lines, String::new());
     page.push("\u{2007}".repeat(columns));
     page.join("\n")
+}
+
+/// An opaque white PNG `width` × `height` pixels: a blank page of those proportions.
+pub fn blank_page(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    // Each scanline: filter type 0, then its RGB pixels.
+    let row = [&[0u8][..], &vec![255; 3 * width as usize]].concat();
+    let _ = pixels.write_all(&row.repeat(height as usize));
+    let header = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 2, 0, 0, 0],
+    ]
+    .concat();
+    [
+        SIGNATURE,
+        &chunk(b"IHDR", &header),
+        &chunk(b"IDAT", &pixels.finish().unwrap_or_default()),
+        &chunk(b"IEND", &[]),
+    ]
+    .concat()
 }
 
 /// The file name the spec gives `uri`'s thumbnail in every flavor and in `fail/`: the MD5 of the URI.
@@ -232,6 +261,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blank_page_has_its_size() {
+        assert_eq!(bk::symbol::pixel_size(&blank_page(3, 4)), Some((3, 4)));
+    }
+
+    #[test]
     fn pdfinfo_gives_the_page_count() {
         let info =
             "Producer:        GPL Ghostscript 10.05\nPages:           4\nEncrypted:       no\n";
@@ -244,10 +278,10 @@ mod tests {
 
     #[test]
     fn a_page_keeps_its_lines_at_the_top_left() {
-        let page = page_text("año\tuno\ndos dos dos\n", 3, 6);
+        let page = page_text("año\tuno\ndos dos dos\n", 3, 6, (1, 2));
         assert_eq!(
             page,
-            "año   \ndos do\n\n\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}"
+            "año \ndos do\n\n\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}"
         );
     }
 
