@@ -228,6 +228,10 @@ On, a thumbnail shows only from the size its QuickLook extension declares as `QL
 [community]: https://discussions.apple.com/thread/255500199
 [osxdaily]: https://osxdaily.com/2010/11/04/flip-through-a-pdf-in-the-finder-of-os-x/
 
+## Document thumbnails as pages
+
+[icon-view-page-arrows.png](../reference/finder-behavior/icon-view-page-arrows.png) and [icon-view-no-preview.png](../reference/finder-behavior/icon-view-no-preview.png) (Dark mode). Finder draws a document's thumbnail (PDF, text) as QuickLook's icon mode: the page on white, its corners rounded by 0.05 of its longer side, and its top-right corner folded in a square 0.23 of that side. In the PDF capture the fold's back is sRGB 242, its front white with a crease of 236 along the diagonal, and its left and bottom edges 211. No edge or shadow shows around the page on the dark background. Pictures and video show as they are, and Gallery view's strip shows plain pictures. Fushi draws it with BK's `symbol::icon_mode` (token `THUMBNAIL_PAGE`); the page in Light mode was not measured.
+
 ## Label wrapping and truncation
 
 Default 104 pt icons, 12 pt text ([icon-view-default-inactive.png](../reference/finder-behavior/icon-view-default-inactive.png); full names from AX).

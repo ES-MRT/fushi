@@ -576,13 +576,22 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
     }
 }
 
-// Finder's text thumbnail: the file's first lines in small black type on a white page with a grey edge.
-const PAGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="14.5" y="2.5" width="71" height="95" fill="#fff" stroke="#c6c6c6" stroke-width="0.6"/></svg>"##;
+// Finder's text thumbnail: the file's first lines in small black type on a white page with a grey edge, its corners
+// rounded and its top-right corner folded as QuickLook's icon mode draws a page (`THUMBNAIL_PAGE`).
+const PAGE_BOX: (f32, f32, f32, f32) = (14.5, 2.5, 71.0, 95.0);
 const BLANK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
 const PAGE_LINES: usize = 21;
 const PAGE_COLUMNS: usize = 36;
+// The fold's parts in its own square, each laid on in its colour: back, front, edge and crease.
+const FOLD_BACK: &str =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0H1V1Z"/></svg>"#;
+const FOLD_FRONT: &str =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0V1H1Z"/></svg>"#;
+const FOLD_EDGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0V1H1" fill="none" stroke="#000" stroke-width="0.09"/></svg>"##;
+const FOLD_CREASE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0L1 1" fill="none" stroke="#000" stroke-width="0.045"/></svg>"##;
 
 fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
+    use bk::styles::THUMBNAIL_PAGE;
     let mut head = Vec::new();
     fs::File::open(path)
         .ok()?
@@ -590,10 +599,31 @@ fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
         .read_to_end(&mut head)
         .ok()?;
     let text = thumbnails::page_text(&String::from_utf8_lossy(&head), PAGE_LINES, PAGE_COLUMNS);
+    let (left, top, width, height) = PAGE_BOX;
+    let radius = THUMBNAIL_PAGE.radius * height;
+    let page = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="{left}" y="{top}" width="{width}" height="{height}" rx="{radius}" fill="#fff" stroke="#c6c6c6" stroke-width="0.6"/></svg>"##
+    );
     // `overlay_text` paints in SkParagraph's default white, so its picture serves as a mask laid on the page in ink.
     let mask = bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), 0.028)?;
     let ink = bk::prelude::Rgba::rgba8(34, 34, 34, 1.0);
-    bk::symbol::overlay_image(PAGE.as_bytes(), pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
+    let written =
+        bk::symbol::overlay_image(page.as_bytes(), pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)?;
+    let fold = THUMBNAIL_PAGE.fold * height / 100.0;
+    let center = (
+        (left + width) / 100.0 - fold / 2.0,
+        top / 100.0 + fold / 2.0,
+    );
+    [
+        (FOLD_BACK, THUMBNAIL_PAGE.flap_back),
+        (FOLD_FRONT, THUMBNAIL_PAGE.flap_front),
+        (FOLD_EDGE, THUMBNAIL_PAGE.flap_edge),
+        (FOLD_CREASE, THUMBNAIL_PAGE.crease),
+    ]
+    .into_iter()
+    .try_fold(written, |page, (part, color)| {
+        bk::symbol::overlay_image(&page, pixels, part.as_bytes(), center, (fold, fold), color)
+    })
 }
 
 // A thumbnailer parses untrusted files, so it runs only in bubblewrap, with no network and no home: it sees the
@@ -757,7 +787,8 @@ pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     ];
     let png = pages
         .filter(|_| run_sandboxed(&render, &arguments, path, input, &work, Stdio::null()))
-        .and_then(|_| fs::read(work.join("page.png")).ok());
+        .and_then(|_| fs::read(work.join("page.png")).ok())
+        .and_then(|png| bk::symbol::icon_mode(&png, pixels));
     let _ = fs::remove_dir_all(&work);
     Some((png?, pages?))
 }
@@ -836,7 +867,10 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         && f64::from(size) >= thumbnail_minimum(&mime_type(path)) * scale
         && let Some(png) = thumbnail(path, size)
     {
-        return Some(png);
+        return Some(match is_document(&mime_type(path)) {
+            true => bk::symbol::icon_mode(&png, size).unwrap_or(png),
+            false => png,
+        });
     }
     // The app's own icon wins over its file type's, which the theme may have at a closer size.
     if let Some(found) = launcher
@@ -852,6 +886,13 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         None => icon_names(path),
     };
     fs::read(lock(&ICONS).find(names, size)?).ok()
+}
+
+// A type whose thumbnail Finder draws as a page (QuickLook's icon mode): not pictures, video or audio, which show
+// as they are, nor text, whose page `text_page` draws itself.
+fn is_document(mime: &str) -> bool {
+    let top = mime.split('/').next().unwrap_or_default();
+    !["image", "video", "audio"].contains(&top) && !MIME.is_a(mime, "text/plain")
 }
 
 // The smallest size in points at which Finder shows a thumbnail, by the QuickLook extension that makes it

@@ -366,7 +366,11 @@ thumbnail.
    need page N, which the spec has no parameter for. `platform::page` runs
    poppler's `pdfinfo` (the page count) and
    `pdftoppm -png -singlefile -f N -l N -scale-to <px>` in the same sandbox,
-   on `application/pdf` only. Without poppler or `bwrap` it returns None, and
+   on `application/pdf` only. Like every document thumbnail, the page is drawn
+   as Finder's page ([icon-view.md](finder-behavior/icon-view.md#document-thumbnails-as-pages)):
+   `unbadged` passes thumbnails of types other than pictures, video, audio
+   and text through BK's `symbol::icon_mode`, and `text_page` folds its own
+   page's corner with the same `THUMBNAIL_PAGE` token. Without poppler or `bwrap` it returns None, and
    the icon shows no arrows. `icons::page` renders off the UI thread and keeps
    the pages in memory only, never in the thumbnail cache. On macOS,
    AppKit's `NSPDFImageRep` draws the page.

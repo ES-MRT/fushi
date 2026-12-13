@@ -10,11 +10,11 @@ use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColor, NSColorSpace,
-    NSFont, NSGraphicsContext, NSImage, NSPDFImageRep, NSRectFill, NSWorkspace,
+    NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColorSpace, NSFont,
+    NSGraphicsContext, NSImage, NSPDFImageRep, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDictionary, NSFileManager, NSMetadataItem,
@@ -320,16 +320,13 @@ pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
         .ok()
         .filter(|pages| index < *pages)?;
     pdf.setCurrentPage(index as isize);
-    let size = pdf.bounds().size;
-    // On white paper, as pdftoppm and QuickLook draw a page: a PDF leaves what it does not paint transparent.
-    let paper = RcBlock::new(move |rect: NSRect| {
-        NSColor::whiteColor().setFill();
-        NSRectFill(rect);
-        pdf.drawInRect(rect);
-        Bool::YES
-    });
-    let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &paper);
-    Some((natural_png(&image, pixels)?, pages))
+    let image = NSImage::initWithSize(NSImage::alloc(), pdf.bounds().size);
+    image.addRepresentation(&pdf);
+    // As QuickLook's icon mode draws the first page, on white paper: a PDF leaves what it does not paint transparent.
+    Some((
+        bk::symbol::icon_mode(&natural_png(&image, pixels)?, pixels)?,
+        pages,
+    ))
 }
 
 // Asks QLThumbnailGenerator for a thumbnail off the UI thread: in icon mode as Finder's icon preview, landing in
