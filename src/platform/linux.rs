@@ -68,6 +68,9 @@ static MIME: LazyLock<Database> = LazyLock::new(|| Database::load(&mime_dirs()))
 // `watch` forgets the types of a folder's files when the folder goes on screen and each time it changes.
 static TYPES: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
 
+// Targets of the menu entries `installed_apps` listed from an `applications` dir: a NixOS entry links into its package.
+static APP_TARGETS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
 /// The MIME type of `path`, following links: `inode/*` for non-regular files, else shared-mime-info's checking order.
 fn mime_type(path: &Path) -> String {
     if let Some(known) = lock(&TYPES).get(path) {
@@ -1098,7 +1101,9 @@ fn app_entry(path: &Path) -> Option<DesktopEntry> {
     let dirs: Vec<PathBuf> = std::iter::once(data_home())
         .chain(ctappearance::xdg::data_dirs())
         .collect();
-    if !ctappearance::desktop_entry::is_authorized(path, &dirs) {
+    if !ctappearance::desktop_entry::is_authorized(path, &dirs)
+        && !lock(&APP_TARGETS).contains(path)
+    {
         return None;
     }
     let text = read_text(path)?;
@@ -1121,10 +1126,12 @@ pub fn installed_apps() -> Vec<PathBuf> {
     apps.into_iter()
         .filter(|entry| usable(entry))
         .map(|entry| {
-            entry
+            let target = entry
                 .path
                 .canonicalize()
-                .unwrap_or_else(|_| entry.path.clone())
+                .unwrap_or_else(|_| entry.path.clone());
+            lock(&APP_TARGETS).insert(target.clone());
+            target
         })
         .collect()
 }
