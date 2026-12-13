@@ -10,6 +10,7 @@ mod folder_style;
 mod format;
 mod go_to;
 mod icons;
+mod index;
 mod info;
 mod live;
 mod localize;
@@ -73,6 +74,9 @@ fn main() -> Result<(), RunError> {
     if arguments.get(1).map(String::as_str) == Some(platform::pdf_page::RENDER_PDF) {
         std::process::exit(platform::pdf_page::render(&arguments[2..]));
     }
+    if arguments.get(1).map(String::as_str) == Some(index::LOCATE) {
+        std::process::exit(index::locate(&arguments[2..]));
+    }
     bk::i18n::use_app_language(ID);
     match launch(ID) {
         Ok(Launch::Forwarded) => return Ok(()),
@@ -88,6 +92,8 @@ fn main() -> Result<(), RunError> {
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
     }
+    // Crawls at idle priority and keeps up with changes; search and tags read it (docs/indexing.md).
+    index::start();
     let app = Application::new(ID)
         .window("Fushi", || FinderWindow(None))
         .options(|window| {

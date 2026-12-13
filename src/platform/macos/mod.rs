@@ -1,3 +1,5 @@
+pub mod index;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};

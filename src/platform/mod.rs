@@ -6,6 +6,8 @@ mod file_manager1;
 mod inotify;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_index;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod pdf_page;
@@ -19,6 +21,8 @@ mod desktop_entry;
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
 mod icon_theme;
+#[cfg(any(target_os = "linux", test))]
+mod index_rules;
 #[cfg(any(target_os = "linux", test))]
 mod mime;
 #[cfg(any(target_os = "linux", test))]
@@ -40,8 +44,12 @@ pub mod trash;
 
 #[cfg(target_os = "linux")]
 use linux as sys;
+#[cfg(target_os = "linux")]
+use linux_index as index_sys;
 #[cfg(target_os = "macos")]
 use macos as sys;
+#[cfg(target_os = "macos")]
+use macos::index as index_sys;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
@@ -58,6 +66,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
+pub use index_sys::{IndexWatch, idle_priority, index_volume, on_battery};
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{
