@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak, mpsc};
 
 use bk::platform::{Timers, WakeHandle};
 use bk::prelude::{Bytes, Platform, State, WritableUtils, use_drop, use_hook, use_state};
@@ -26,6 +27,8 @@ thread_local! {
     static RESTYLES: Cell<u64> = const { Cell::new(0) };
     // The tags that tint a folder, by name; none while Settings ▸ Tags turns folder tints off.
     static TINTS: RefCell<Vec<(String, TagColor)>> = const { RefCell::new(Vec::new()) };
+    // The page each document's icon shows after its page arrows turned it, while Fushi runs.
+    static SHOWN_PAGES: RefCell<HashMap<PathBuf, u32>> = RefCell::new(HashMap::new());
 }
 
 // Each listed item's last status-change time: writing its tags, records or image changes it. A folder lists on a
@@ -128,6 +131,56 @@ pub fn picture(path: &Path, size: f32, filled: bool) -> Option<Bytes> {
             .or_insert_with(|| platform::picture(path, pixels, filled).map(Bytes::from))
             .clone()
     })
+}
+
+type PageKey = (PathBuf, u32, u32);
+// A page's picture and its document's page count.
+type Page = (Bytes, u32);
+
+// Documents' pages by file, page and pixels, with their page counts: None while one renders or for a file without
+// pages. Memory only, as Finder keeps none on disk.
+// shortcut: emptied whole at PAGE_CACHE entries and blind to a file's changes; key it by mtime if that matters.
+static PAGES: LazyLock<Mutex<HashMap<PageKey, Option<Page>>>> = LazyLock::new(Mutex::default);
+const PAGE_CACHE: usize = 64;
+static PAGE_MADE: AtomicBool = AtomicBool::new(false);
+// One worker renders pages in the order the views ask, apart from the thumbnails' queue.
+static PAGER: LazyLock<mpsc::Sender<PageKey>> = LazyLock::new(|| {
+    let (sender, asked) = mpsc::channel::<PageKey>();
+    std::thread::spawn(move || {
+        for key in asked {
+            let page =
+                platform::page(&key.0, key.1, key.2).map(|(png, count)| (Bytes::from(png), count));
+            lock(&PAGES).insert(key, page);
+            PAGE_MADE.store(true, Ordering::Relaxed);
+            lock(&WAKERS).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+        }
+    });
+    sender
+});
+
+/// Page `index` (from 0) of the document at `path` drawn at `size`, and its page count, once the platform rendered
+/// it; the first call asks for it. None for a file without pages.
+pub fn page(path: &Path, index: u32, size: f32) -> Option<Page> {
+    let key = (path.to_path_buf(), index, pixels(size));
+    let mut pages = lock(&PAGES);
+    if let Some(found) = pages.get(&key) {
+        return found.clone();
+    }
+    if pages.len() >= PAGE_CACHE {
+        pages.clear();
+    }
+    pages.insert(key.clone(), None);
+    let _ = PAGER.send(key);
+    None
+}
+
+/// The page the icon of `path` shows: 0, its first, until its page arrows turn it.
+pub fn shown_page(path: &Path) -> u32 {
+    SHOWN_PAGES.with(|shown| shown.borrow().get(path).copied().unwrap_or(0))
+}
+
+pub fn show_page(path: &Path, index: u32) {
+    SHOWN_PAGES.with(|shown| shown.borrow_mut().insert(path.to_path_buf(), index));
 }
 
 /// The platform's symbol `name`, black for a template, as Customize Folder's grid shows it; None when the platform
@@ -256,6 +309,9 @@ pub fn use_icon_updates() -> State<u64> {
 }
 
 fn forget_changed_icons() {
+    if PAGE_MADE.swap(false, Ordering::Relaxed) {
+        THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+    }
     let changed = platform::changed_icons();
     let restyled = std::mem::take(&mut *lock(&RESTYLED));
     if changed.is_empty() && restyled.is_empty() {

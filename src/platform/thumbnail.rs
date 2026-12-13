@@ -97,6 +97,15 @@ pub fn with_keys(png: &[u8], uri: &str, mtime: &str) -> Option<Vec<u8>> {
     )
 }
 
+/// A PDF's page count from poppler's `pdfinfo` output (its `Pages:` line).
+pub fn pdf_pages(info: &str) -> Option<u32> {
+    info.lines()
+        .find_map(|line| line.strip_prefix("Pages:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// The spec's failure record for `uri`: a 1×1 transparent PNG with its keys, kept under `fail/<app>/`.
 pub fn failure(uri: &str, mtime: &str) -> Vec<u8> {
     let mut pixel = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -221,6 +230,17 @@ fn md5(message: &[u8]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdfinfo_gives_the_page_count() {
+        let info =
+            "Producer:        GPL Ghostscript 10.05\nPages:           4\nEncrypted:       no\n";
+        assert_eq!(pdf_pages(info), Some(4));
+        assert_eq!(
+            pdf_pages("Syntax Error: Couldn't find trailer dictionary\n"),
+            None
+        );
+    }
 
     #[test]
     fn a_page_keeps_its_lines_at_the_top_left() {

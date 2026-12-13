@@ -362,7 +362,15 @@ thumbnail.
    A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
 8. MD5: written from RFC 1321 in `src/platform/thumbnail.rs` and tested with the
    RFC's own vectors ([rfc1321]).
-9. The URI must match GLib's byte for byte, or GTK apps and Fushi keep two
+9. Finder's page arrows ([icon-view.md](finder-behavior/icon-view.md#page-arrows))
+   need page N, which the spec has no parameter for. `platform::page` runs
+   poppler's `pdfinfo` (the page count) and
+   `pdftoppm -png -singlefile -f N -l N -scale-to <px>` in the same sandbox,
+   on `application/pdf` only. Without poppler or `bwrap` it returns None, and
+   the icon shows no arrows. `icons::page` renders off the UI thread and keeps
+   the pages in memory only, never in the thumbnail cache. On macOS,
+   AppKit's `NSPDFImageRep` draws the page.
+10. The URI must match GLib's byte for byte, or GTK apps and Fushi keep two
    thumbnails per file. GLib's file URIs escape `;` ([G-gconvert]), and so does
    `ctappearance::file_uri` since BK's fix.
 

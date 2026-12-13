@@ -51,7 +51,7 @@ pub use sys::{
     attribute, bookmarks_file, can_connect, changed_icons, computer_name, connect, copy_attributes,
     disk_volumes, display_name, eject, folder_adornment, has_custom_icon, hidden_flag, icon,
     icon_revision, icon_theme_dirs, is_package, kind, last_opened, named_icon, network_items, open,
-    open_with, open_with_apps, open_with_other, picture, places, recents, rename_new, search,
+    open_with, open_with_apps, open_with_other, page, picture, places, recents, rename_new, search,
     serve_file_manager, set_attribute, set_custom_icon, set_default_app, set_folder_adornment,
     set_folder_icon_name, set_tags, show_character_picker, symbol_image, tags, thumbnail, trash,
     utilities, watch, watch_volumes,

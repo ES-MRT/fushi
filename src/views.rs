@@ -911,6 +911,119 @@ fn listed_image(item: &Item, size: f32, previews: bool) -> Image {
     }
 }
 
+// Finder's page arrows over a multi-page document's icon, measured against the icon's square
+// (docs/finder-behavior/icon-view.md "Page arrows"): discs a third of it wide, centered 30 % in from its sides and
+// 80 % down, in an all but opaque grey; white arrows 0.13 of it long (a symbol box of 0.20), at half strength on the
+// first or last page.
+const PAGE_DISC: f32 = 0.33;
+const PAGE_DISC_X: f32 = 0.30;
+const PAGE_DISC_Y: f32 = 0.80;
+const PAGE_ARROW: f32 = 0.20;
+const PAGE_DISC_FILL: Rgba = Rgba {
+    r: 0.33,
+    g: 0.33,
+    b: 0.33,
+    a: 0.93,
+};
+const PAGE_ARROW_INK: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+const PAGE_ARROW_DIMMED: Rgba = Rgba {
+    a: 0.5,
+    ..PAGE_ARROW_INK
+};
+
+/// A document's icon in icon view and on the desktop: under the pointer a document of several pages shows Finder's
+/// page arrows, which turn the page the icon shows in place, without opening or selecting it; the page stays when
+/// the pointer leaves.
+#[derive(PartialEq)]
+struct PageArrows {
+    path: PathBuf,
+    size: f32,
+    image: Element,
+    // Draws again when a page arrives.
+    shown: (u64, u64),
+}
+
+impl Component for PageArrows {
+    fn render(&self) -> impl IntoElement {
+        let mut hovered = use_state(|| false);
+        let turned = use_state(|| 0u32);
+        turned.read();
+        let size = self.size;
+        let page = icons::shown_page(&self.path);
+        let image = (page > 0)
+            .then(|| icons::page(&self.path, page, size))
+            .flatten()
+            .map_or_else(
+                || self.image.clone(),
+                |(png, _)| Image::data(png).size(size).into_element(),
+            );
+        let pages = match *hovered.read() {
+            true => icons::page(&self.path, 0, size).map(|(_, pages)| pages),
+            false => None,
+        };
+        let disc = size * PAGE_DISC;
+        let arrow = |symbol: Symbol, label, to: Option<u32>, center: f32| {
+            let path = self.path.clone();
+            let mut turned = turned;
+            rect()
+                .position(
+                    Position::new_absolute()
+                        .left(center - disc / 2.0)
+                        .top(size * PAGE_DISC_Y - disc / 2.0),
+                )
+                // The press turns the page only: the icon under it is not selected, dragged or opened.
+                .on_mouse_down(|event: Event<MouseEventData>| event.stop_propagation())
+                .child(
+                    IconButton::new(symbol, label)
+                        .disabled(to.is_none())
+                        .style(move |style| IconButtonStyle {
+                            size: (disc, disc),
+                            icon_size: size * PAGE_ARROW,
+                            stroke: style.stroke * size * PAGE_ARROW / style.icon_size,
+                            shape: Shape::Capsule,
+                            background: StateValue::new(ShapeStyle::Color(PAGE_DISC_FILL)),
+                            icon: StateValue::new(ShapeStyle::Color(PAGE_ARROW_INK))
+                                .disabled(ShapeStyle::Color(PAGE_ARROW_DIMMED)),
+                            ..style
+                        })
+                        .on_press(move |_| {
+                            if let Some(to) = to {
+                                icons::show_page(&path, to);
+                                turned.set(to);
+                            }
+                        }),
+                )
+        };
+        rect()
+            .width(Size::px(size))
+            .height(Size::px(size))
+            .center()
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
+            .child(image)
+            .maybe(pages.is_some_and(|pages| pages > 1), |icon| {
+                let last = pages.unwrap_or(1) - 1;
+                icon.child(arrow(
+                    Symbol::ArrowLeft,
+                    tr!("previous-page"),
+                    page.checked_sub(1),
+                    size * PAGE_DISC_X,
+                ))
+                .child(arrow(
+                    Symbol::ArrowRight,
+                    tr!("next-page"),
+                    (page < last).then_some(page + 1),
+                    size * (1.0 - PAGE_DISC_X),
+                ))
+            })
+    }
+}
+
 fn view_bytes(path: &Path, size: f32, previews: bool) -> Option<Bytes> {
     match previews {
         true => item_bytes(path, size),
@@ -1659,10 +1772,19 @@ fn icon_view(
                     }
                     _ => view,
                 };
-                view.item(
-                    listed_image(item, icon_size, options.icon_preview),
-                    item.display.clone(),
-                )
+                let image = listed_image(item, icon_size, options.icon_preview);
+                match options.icon_preview && !item.is_dir {
+                    true => view.item(
+                        PageArrows {
+                            path: item.path.clone(),
+                            size: icon_size,
+                            image: image.into_element(),
+                            shown: icons::generation(),
+                        },
+                        item.display.clone(),
+                    ),
+                    false => view.item(image, item.display.clone()),
+                }
             },
         )
         .tag_dots(items.iter().map(|item| tags::dots(&item.tags)).collect())

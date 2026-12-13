@@ -216,6 +216,18 @@ Source: AX frames after each slider change. Finder AppleScript has no grid spaci
 
 On, a thumbnail shows only from the size its QuickLook extension declares as `QLThumbnailMinimumDimension`, in points, and the type icon shows below it, in every view: TextThumbnailExtension and FontThumbnailExtension 33, the Office, Web, Calendar, Contacts and Clippings extensions 17, PDF 17 (`QLThumbnailMinimumSize` of `/System/Library/QuickLook/PDF.qlgenerator`), Image and Audiovisual none (macOS 27.2, `/System/Library/ExtensionKit/Extensions/*ThumbnailExtension.appex/Contents/Info.plist`). QuickLook itself makes a thumbnail at any size. So the list and column views' 16 pt icons of text, CSV and PDF files are type icons with the folded corner, and pictures show their content. A symlink shows its kind's icon with the alias arrow at the bottom left, never its target's thumbnail. Measured on a scratch folder at 16, 64 and 104 pt (2026-11-30).
 
+## Page arrows
+
+[icon-view-page-arrows.png](../reference/finder-behavior/icon-view-page-arrows.png) (owner's capture, Dark mode, macOS 27). In icon view, with the pointer over a multi-page document's thumbnail, two buttons cover its lower part: ← at the bottom left and → at the bottom right. Clicking one redraws the icon with the previous or next page in place; the file does not open.
+
+- **Look, measured against the icon's square.** Discs 0.33 of it wide, centered 0.30 in from its left and right sides and 0.80 down from its top; they nearly touch. The disc is grey, all but opaque (sRGB 95 over the white page, 91 over a dark picture: about 84 grey at 0.93). The arrows are white, 0.13 of the square long (`arrow.left`, `arrow.right`). On the first page the ← arrow is dimmed to white at half strength (sRGB 176 on the disc); the disc does not change.
+- **Where.** Icon view and the desktop: an Apple Community thread names the arrows on desktop PDF icons and in icon view (macOS 14.7) ([community]); OS X Daily describes them in the Finder and on the desktop since 2010 ([osxdaily]). No source shows them in list, column or Gallery view, so Fushi draws them only in icon view and on the desktop.
+- **After the pointer leaves.** The page stays: a macOS Tahoe report in the same thread says clicking the arrows can leave a thumbnail on a page other than the first ([community]).
+- **Not measured.** The → arrow on the last page; Fushi dims it as Finder dims ← on the first. Finder's selection after a click on an arrow (no pointer events are posted on the test Mac); Fushi keeps the selection, as the arrows only turn the page. The Mac User Guide does not describe the arrows.
+
+[community]: https://discussions.apple.com/thread/255500199
+[osxdaily]: https://osxdaily.com/2010/11/04/flip-through-a-pdf-in-the-finder-of-os-x/
+
 ## Label wrapping and truncation
 
 Default 104 pt icons, 12 pt text ([icon-view-default-inactive.png](../reference/finder-behavior/icon-view-default-inactive.png); full names from AX).

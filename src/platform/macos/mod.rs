@@ -14,7 +14,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColorSpace, NSFont,
-    NSGraphicsContext, NSImage, NSWorkspace,
+    NSGraphicsContext, NSImage, NSPDFImageRep, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDictionary, NSFileManager, NSMetadataItem,
@@ -302,6 +302,27 @@ pub fn picture(path: &Path, size: u32, filled: bool) -> Option<Vec<u8>> {
         request_thumbnail((key.0, size), Some(filled));
     }
     None
+}
+
+/// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
+/// arrows show them: QLThumbnailGenerator has no page, so AppKit's NSPDFImageRep draws it. None for another type.
+/// Blocks: call it off the UI thread.
+pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+    {
+        return None;
+    }
+    let data = NSData::dataWithContentsOfFile(&NSString::from_str(path.to_str()?))?;
+    let pdf = NSPDFImageRep::imageRepWithData(&data)?;
+    let pages = u32::try_from(pdf.pageCount())
+        .ok()
+        .filter(|pages| index < *pages)?;
+    pdf.setCurrentPage(index as isize);
+    let image = NSImage::initWithSize(NSImage::alloc(), pdf.bounds().size);
+    image.addRepresentation(&pdf);
+    Some((natural_png(&image, pixels)?, pages))
 }
 
 // Asks QLThumbnailGenerator for a thumbnail off the UI thread: in icon mode as Finder's icon preview, landing in

@@ -648,16 +648,7 @@ fn sandbox(bwrap: &Path, program: &Path) -> Command {
 const THUMBNAILER_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) -> Option<Vec<u8>> {
-    let bwrap = SANDBOX.as_ref()?;
     let program = program_path(entry.exec.first()?)?;
-    // In the user's own cache, not the shared /tmp, where another user could make the dir first and read or swap
-    // the thumbnail.
-    let work = cache_home().join(format!("fushi-thumbnail-{}", std::process::id()));
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&work)
-        .ok()?;
     // Some thumbnailers read the type from the extension.
     let input = match path.extension() {
         Some(extension) => PathBuf::from("/tmp/input").with_extension(extension),
@@ -665,33 +656,110 @@ fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) ->
     };
     let output = Path::new("/tmp/out/thumbnail.png");
     let arguments = entry.arguments(pixels, &bk::portal::file_uri(&input), &input, output);
-    let mut child = sandbox(bwrap, &program)
-        .arg("--ro-bind")
-        .args([path, input.as_path()])
-        .arg("--bind")
-        .args([work.as_path(), output.parent()?])
-        .arg("--")
-        .arg(&program)
-        .args(arguments.get(1..)?)
-        .spawn()
+    let work = work_dir("thumbnail")?;
+    let png = run_sandboxed(
+        &program,
+        arguments.get(1..)?,
+        path,
+        &input,
+        &work,
+        Stdio::null(),
+    )
+    .then(|| fs::read(work.join("thumbnail.png")).ok())
+    .flatten();
+    let _ = fs::remove_dir_all(&work);
+    png
+}
+
+// A private dir for one sandboxed run's output, in the user's own cache, not the shared /tmp, where another user
+// could make the dir first and read or swap what it holds.
+fn work_dir(name: &str) -> Option<PathBuf> {
+    let work = cache_home().join(format!("fushi-{name}-{}", std::process::id()));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&work)
         .ok()?;
+    Some(work)
+}
+
+/// Runs `program` in the sandbox on `path`, bound read-only at `input`, with `work` writable at `/tmp/out` and its
+/// standard output sent to `stdout`. True when it exits successfully within `THUMBNAILER_TIMEOUT`.
+fn run_sandboxed(
+    program: &Path,
+    arguments: &[impl AsRef<std::ffi::OsStr>],
+    path: &Path,
+    input: &Path,
+    work: &Path,
+    stdout: Stdio,
+) -> bool {
+    let Some(bwrap) = SANDBOX.as_ref() else {
+        return false;
+    };
+    let spawned = sandbox(bwrap, program)
+        .arg("--ro-bind")
+        .args([path, input])
+        .arg("--bind")
+        .args([work, Path::new("/tmp/out")])
+        .arg("--")
+        .arg(program)
+        .args(arguments)
+        .stdout(stdout)
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return false;
+    };
     let deadline = Instant::now() + THUMBNAILER_TIMEOUT;
-    let succeeded = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
+            Ok(Some(status)) => return status.success(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return false;
             }
         }
-    };
-    let png = succeeded
-        .then(|| fs::read(work.join("thumbnail.png")).ok())
-        .flatten();
+    }
+}
+
+/// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
+/// arrows show them: the Thumbnail Managing Standard has no page, so poppler's `pdfinfo` and `pdftoppm` run in the
+/// thumbnailers' sandbox (docs/linux-integration.md §4). None for another type, or without poppler or bwrap.
+/// Blocks: call it off the UI thread.
+pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
+    if mime_type(path) != "application/pdf" {
+        return None;
+    }
+    let (info, render) = (program_path("pdfinfo")?, program_path("pdftoppm")?);
+    let document = "/tmp/input.pdf";
+    let input = Path::new(document);
+    let work = work_dir("page")?;
+    let counted = fs::File::create(work.join("info"))
+        .is_ok_and(|out| run_sandboxed(&info, &[document], path, input, &work, out.into()));
+    let pages = counted
+        .then(|| fs::read_to_string(work.join("info")).ok())
+        .flatten()
+        .and_then(|text| thumbnails::pdf_pages(&text))
+        .filter(|pages| index < *pages);
+    let (number, side) = ((index + 1).to_string(), pixels.to_string());
+    let arguments = [
+        "-png",
+        "-singlefile",
+        "-f",
+        &number,
+        "-l",
+        &number,
+        "-scale-to",
+        &side,
+        document,
+        "/tmp/out/page",
+    ];
+    let png = pages
+        .filter(|_| run_sandboxed(&render, &arguments, path, input, &work, Stdio::null()))
+        .and_then(|_| fs::read(work.join("page.png")).ok());
     let _ = fs::remove_dir_all(&work);
-    png
+    Some((png?, pages?))
 }
 
 // The spec's 0700 dirs and 0600 files, written then renamed so a reader never sees half a PNG.
