@@ -348,13 +348,14 @@ pub fn mime_matches(patterns: &[String], mime: &str) -> bool {
     })
 }
 
-/// Whether a `.desktop` file outside a menu may launch, as KIO's `isAuthorizedDesktopFile`: one in an
-/// `applications` dir of `data_dirs`, one with an execute bit in `mode`, or one root owns. Any other launcher, as a
-/// downloaded `invoice.pdf.desktop`, is a plain file (CVE-2017-14604).
-pub fn is_authorized(path: &Path, mode: u32, owner: u32, data_dirs: &[PathBuf]) -> bool {
-    mode & 0o111 != 0
-        || owner == 0
-        || data_dirs
+/// Whether a `.desktop` file may launch: only one in an `applications` dir of `data_dirs`. Any other launcher, as an
+/// extracted `invoice.pdf.desktop` with mode 0755, is a plain file (CVE-2017-14604).
+pub fn is_authorized(path: &Path, data_dirs: &[PathBuf]) -> bool {
+    // `starts_with` does not resolve `..`; canonicalizing would break NixOS, whose menu entries link into the store.
+    !path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+        && data_dirs
             .iter()
             .any(|dir| path.starts_with(dir.join("applications")))
 }
@@ -371,10 +372,11 @@ mod tests {
         ];
         let menu = Path::new("/home/a/.local/share/applications/x.desktop");
         let download = Path::new("/home/a/Descargas/factura.pdf.desktop");
-        assert!(is_authorized(menu, 0o644, 1000, &dirs));
-        assert!(!is_authorized(download, 0o644, 1000, &dirs));
-        assert!(is_authorized(download, 0o755, 1000, &dirs));
-        assert!(is_authorized(download, 0o644, 0, &dirs));
+        let escape =
+            Path::new("/usr/share/applications/../../../home/a/Descargas/factura.pdf.desktop");
+        assert!(is_authorized(menu, &dirs));
+        assert!(!is_authorized(download, &dirs));
+        assert!(!is_authorized(escape, &dirs));
     }
 
     #[test]

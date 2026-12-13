@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -562,7 +562,7 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
         return false;
     }
     let made = picture
-        .then(|| bk::symbol::fit_png(&fs::read(path).ok()?, pixels))
+        .then(|| fit_picture(path, &mime, pixels))
         .flatten()
         .or_else(|| text.then(|| text_page(path, pixels)).flatten())
         .or_else(|| {
@@ -583,6 +583,23 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             false
         }
     }
+}
+
+// A picture decodes in Fushi's own process, at full size: past these a header of 40000×40000 would need gigabytes.
+const PICTURE_BYTES: u64 = 64 << 20;
+const PICTURE_PIXELS: u64 = 64 << 20;
+
+fn fit_picture(path: &Path, mime: &str, pixels: u32) -> Option<Vec<u8>> {
+    if fs::metadata(path).ok()?.len() > PICTURE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    // An icon file holds at most 256×256 pixels, and an SVG renders at the thumbnail's own size.
+    let small = matches!(mime, "image/svg+xml" | "image/vnd.microsoft.icon");
+    if !small && thumbnails::declared_pixels(&bytes)? > PICTURE_PIXELS {
+        return None;
+    }
+    bk::symbol::fit_png(&bytes, pixels)
 }
 
 // Finder's text thumbnail: the file's first lines in small black type on a 3:4 white page, drawn as QuickLook's icon
@@ -699,7 +716,10 @@ fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) ->
 // A private dir for one sandboxed run's output, in the user's own cache, not the shared /tmp, where another user
 // could make the dir first and read or swap what it holds.
 fn work_dir(name: &str) -> Option<PathBuf> {
-    let work = cache_home().join(format!("fushi-{name}-{}", std::process::id()));
+    // The pager and the thumbnail worker run at once: each run needs a dir of its own.
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let work = cache_home().join(format!("fushi-{name}-{}-{run}", std::process::id()));
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1250,14 +1270,16 @@ fn launch_focused(entry: DesktopEntry, path: Option<&Path>, mime: String) {
 /// The desktop entry `path` is when it launches an app: what Applications lists and what opening it starts, as an app
 /// bundle on macOS.
 fn app_entry(path: &Path) -> Option<DesktopEntry> {
-    let launcher = path
+    if path
         .extension()
-        .is_some_and(|extension| extension == "desktop");
-    let metadata = launcher.then(|| fs::metadata(path).ok()).flatten()?;
+        .is_none_or(|extension| extension != "desktop")
+    {
+        return None;
+    }
     let dirs: Vec<PathBuf> = std::iter::once(data_home(&home()))
         .chain(data_dirs())
         .collect();
-    if !desktop_entry::is_authorized(path, metadata.mode(), metadata.uid(), &dirs) {
+    if !desktop_entry::is_authorized(path, &dirs) {
         return None;
     }
     let text = read_text(path)?;

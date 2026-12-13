@@ -10,12 +10,21 @@ use simple::thumbnailing::pdf::Document;
 pub const RENDER_PDF: &str = "--render-pdf";
 // A child that hangs is killed, so the queue moves on.
 const TIMEOUT: Duration = Duration::from_secs(30);
+// A hostile file that asks for gigabytes fails in the child, not in the desktop's memory.
+const MEMORY: libc::rlim_t = 1 << 30;
 
 /// The child's side of `RENDER_PDF`: its exit code.
 pub fn render(arguments: &[String]) -> i32 {
     let [input, index, pixels, output] = arguments else {
         return 2;
     };
+    let limit = libc::rlimit {
+        rlim_cur: MEMORY,
+        rlim_max: MEMORY,
+    };
+    // macOS refuses a cap below the address space it already maps, so there only the timeout bounds the child.
+    // SAFETY: `limit` is a valid rlimit that outlives the call.
+    let _ = unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) };
     let (Ok(index), Ok(pixels)) = (index.parse::<usize>(), pixels.parse::<u32>()) else {
         return 2;
     };

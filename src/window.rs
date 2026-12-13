@@ -3686,7 +3686,7 @@ fn place(
     let (moving, exact) = (transfer.moving, transfer.exact);
     let stopped_at = RefCell::new(None);
     let put = |to: &Path| match moving {
-        true => ops::move_item(from, to),
+        true => ops::move_item(from, to, keep_going),
         false => ops::copy_tree(from, to, keep_going)
             .inspect_err(|error| {
                 if ops::is_stopped(error) {
@@ -4318,7 +4318,7 @@ impl Files {
         let mut error = None;
         let moved = selected.iter().map_while(|from| {
             let to = folder.join(from.file_name()?);
-            ops::move_item(from, &to)
+            ops::move_item(from, &to, &|_| true)
                 .map(|()| Change::Moved(from.clone(), to))
                 .map_err(|failed| error = Some((tr!("operation-failed").to_owned(), failed)))
                 .ok()

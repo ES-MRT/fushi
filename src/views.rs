@@ -2106,11 +2106,12 @@ pub fn disclose(items: Vec<Item>, expanded: &HashSet<PathBuf>, listing: Listing)
         .collect()
 }
 
-// Every folder inside `folder`, at any depth: what an Option-click on its triangle opens or closes.
+// Every folder inside `folder`, at any depth: what an Option-click on its triangle opens or closes. A link is not
+// followed, as `z -> /` would walk the whole disk, or a loop forever.
 fn nested_folders(folder: &Path, listing: Listing) -> Vec<PathBuf> {
     listed(folder, listing)
         .into_iter()
-        .filter(is_folder)
+        .filter(|item| is_folder(item) && !item.path.is_symlink())
         .flat_map(|item| {
             let deeper = nested_folders(&item.path, listing);
             std::iter::once(item.path).chain(deeper)
@@ -3241,6 +3242,16 @@ mod tests {
         assert_eq!(name(&[b, 0]).as_deref(), Some("deep"));
         assert_eq!(column_root(&chain), Some(root.clone()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_option_click_opens_nested_folders_but_not_through_links() {
+        let root = std::env::temp_dir().join(format!("fushi-nested-{}", std::process::id()));
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("a/loop")).unwrap();
+        let nested = nested_folders(&root, (None, false));
+        assert_eq!(nested, vec![root.join("a"), root.join("a/b")]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

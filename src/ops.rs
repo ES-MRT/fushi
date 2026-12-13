@@ -71,12 +71,6 @@ pub fn inside(folder: &Path, item: &Path) -> bool {
     }
 }
 
-/// Copies `from` to the new path `to`: a folder with its contents, a symlink as a link; it never replaces an item.
-/// Only a taken `to` fails with `AlreadyExists`, so `create_free` never loops on a clash deeper inside.
-pub fn copy_item(from: &Path, to: &Path) -> io::Result<()> {
-    copy_item_counted(from, to, &|_| true)
-}
-
 /// What a counted copy or archive ends with when its `keep_going` answers false: Stop was pressed.
 #[derive(Debug)]
 pub struct Stopped;
@@ -97,8 +91,10 @@ pub fn is_stopped(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<Stopped>())
 }
 
-/// `copy_item` that hands `keep_going` the size of each file it copies; when that answers false the copy stops with
-/// `Stopped` and what it made of `to` is removed.
+/// Copies `from` to the new path `to`: a folder with its contents, a symlink as a link; it never replaces an item.
+/// Only a taken `to` fails with `AlreadyExists`, so `create_free` never loops on a clash deeper inside. It hands
+/// `keep_going` the size of each file it copies; when that answers false the copy stops with `Stopped` and what it
+/// made of `to` is removed.
 pub fn copy_item_counted(
     from: &Path,
     to: &Path,
@@ -406,15 +402,31 @@ pub fn relink(link: &Path, target: &Path) -> io::Result<()> {
     })
 }
 
-/// Moves `from` to the new path `to`; across devices it copies, then deletes `from` once the whole copy succeeded.
-pub fn move_item(from: &Path, to: &Path) -> io::Result<()> {
+/// Moves `from` to the new path `to`; across devices it copies, telling `keep_going` as `copy_item_counted` does,
+/// then deletes from `from` only what the copy holds.
+pub fn move_item(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Result<()> {
     match rename_item(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            copy_item(from, to)?;
-            remove_item(from)
+            copy_item_counted(from, to, keep_going)?;
+            remove_moved(from, to)
         }
         result => result,
     }
+}
+
+// A file made in `from` during the copy, or a disk mounted inside it, is not in `to`: it stays, and so does its folder.
+fn remove_moved(from: &Path, to: &Path) -> io::Result<()> {
+    if is_mount_point(from) {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    if !fs::symlink_metadata(to)?.is_dir() {
+        return fs::remove_file(from);
+    }
+    for entry in fs::read_dir(to)? {
+        let name = entry?.file_name();
+        remove_moved(&from.join(&name), &to.join(&name))?;
+    }
+    fs::remove_dir(from)
 }
 
 /// Renames `from` to `to` in place; only a change of case of the same item may reuse its taken name.
@@ -447,7 +459,7 @@ pub fn put_back(trashed: &Path, original: &Path) -> io::Result<()> {
     if let Some(parent) = original.parent() {
         fs::create_dir_all(parent)?;
     }
-    move_item(trashed, original)?;
+    move_item(trashed, original, &|_| true)?;
     // The item is back; a stale `.trashinfo` without its file is skipped by readers.
     let _ = platform::trash::forget(trashed);
     Ok(())
@@ -488,7 +500,7 @@ impl Change {
                 Change::Created(original.clone())
             }
             Change::Moved(from, to) => {
-                move_item(to, from)?;
+                move_item(to, from, &|_| true)?;
                 Change::Moved(to.clone(), from.clone())
             }
             Change::Rotated { path, clockwise } => {
@@ -634,7 +646,7 @@ mod tests {
         fs::create_dir_all(source.join("inner")).unwrap();
         fs::write(source.join("inner/a.txt"), "a").unwrap();
         symlink("inner/a.txt", source.join("link")).unwrap();
-        copy_item(&source, &dir.join("dst")).unwrap();
+        copy_item_counted(&source, &dir.join("dst"), &|_| true).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join("dst/inner/a.txt")).unwrap(),
             "a"
@@ -643,17 +655,19 @@ mod tests {
             fs::read_link(dir.join("dst/link")).unwrap(),
             Path::new("inner/a.txt")
         );
-        assert!(copy_item(&source, &source.join("inner/again")).is_err());
+        assert!(copy_item_counted(&source, &source.join("inner/again"), &|_| true).is_err());
         symlink(&source, dir.join("alias")).unwrap();
-        assert!(copy_item(&source, &dir.join("alias/again")).is_err());
+        assert!(copy_item_counted(&source, &dir.join("alias/again"), &|_| true).is_err());
         fs::set_permissions(
             source.join("inner/a.txt"),
             fs::Permissions::from_mode(0o444),
         )
         .unwrap();
-        copy_item(&source.join("inner"), &dir.join("read-only")).unwrap();
+        copy_item_counted(&source.join("inner"), &dir.join("read-only"), &|_| true).unwrap();
         fs::write(dir.join("taken"), "keep").unwrap();
-        assert!(copy_item(&source.join("inner/a.txt"), &dir.join("taken")).is_err());
+        assert!(
+            copy_item_counted(&source.join("inner/a.txt"), &dir.join("taken"), &|_| true).is_err()
+        );
         assert_eq!(fs::read_to_string(dir.join("taken")).unwrap(), "keep");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -796,11 +810,24 @@ mod tests {
     }
 
     #[test]
+    fn a_move_across_devices_removes_only_what_it_copied() {
+        let dir = scratch("moved");
+        fs::create_dir_all(dir.join("from/sub")).unwrap();
+        fs::write(dir.join("from/sub/a"), "a").unwrap();
+        copy_item_counted(&dir.join("from"), &dir.join("to"), &|_| true).unwrap();
+        fs::write(dir.join("from/sub/new"), "made during the copy").unwrap();
+        assert!(remove_moved(&dir.join("from"), &dir.join("to")).is_err());
+        assert!(dir.join("from/sub/new").exists());
+        assert!(!dir.join("from/sub/a").exists());
+        assert!(dir.join("to/sub/a").exists());
+    }
+
+    #[test]
     fn a_moved_step_reverts_and_redoes() {
         let dir = scratch("undo");
         fs::write(dir.join("a"), "a").unwrap();
         fs::create_dir(dir.join("box")).unwrap();
-        move_item(&dir.join("a"), &dir.join("box/a")).unwrap();
+        move_item(&dir.join("a"), &dir.join("box/a"), &|_| true).unwrap();
         let step = Step {
             action: "move",
             name: "a".into(),
@@ -844,7 +871,12 @@ mod tests {
         fs::create_dir_all(dir.join("into/sub")).unwrap();
         fs::write(dir.join("from/sub/new.txt"), "n").unwrap();
         fs::write(dir.join("from/same.txt"), "s").unwrap();
-        copy_item(&dir.join("from/same.txt"), &dir.join("into/same.txt")).unwrap();
+        copy_item_counted(
+            &dir.join("from/same.txt"),
+            &dir.join("into/same.txt"),
+            &|_| true,
+        )
+        .unwrap();
         assert_eq!(
             merge_plan(&dir.join("from"), &dir.join("into")).unwrap(),
             vec![(dir.join("from/sub/new.txt"), dir.join("into/sub/new.txt"))]
@@ -930,7 +962,7 @@ mod tests {
         let dir = scratch("case");
         fs::write(dir.join("a"), "a").unwrap();
         rename_item(&dir.join("a"), &dir.join("A")).unwrap();
-        move_item(&dir.join("A"), &dir.join("a")).unwrap();
+        move_item(&dir.join("A"), &dir.join("a"), &|_| true).unwrap();
         assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "a");
         fs::remove_dir_all(dir).unwrap();
     }
