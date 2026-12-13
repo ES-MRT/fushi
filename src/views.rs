@@ -29,6 +29,7 @@ use torin::prelude::{Area, Content, Gaps, Position};
 use bk::styles::Rgba;
 
 use crate::folder::{self, Item};
+use crate::live::ShownDetails;
 use crate::localize::tr;
 use crate::menus::{
     AS_COLUMNS, AS_GALLERY, AS_ICONS, AS_LIST, CLEAN_UP, CLEAN_UP_BY_CREATED, CLEAN_UP_BY_KIND,
@@ -150,7 +151,7 @@ const FILENAME_PITCH: f32 = 95.0;
 #[allow(clippy::too_many_arguments)]
 pub fn content(
     mode: ViewMode,
-    items: &Rc<Vec<Item>>,
+    (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     open_folder: Callback<PathBuf, ()>,
@@ -190,7 +191,7 @@ pub fn content(
         ViewMode::Icons => {
             let menu = menu.clone();
             let view = icon_view(
-                items,
+                (items, shown_details),
                 selection,
                 open,
                 icon_size,
@@ -245,7 +246,7 @@ pub fn content(
         ViewMode::List => {
             let menu = menu.clone();
             let view = list_view(
-                items,
+                (items, shown_details),
                 selection,
                 open,
                 sort_order,
@@ -258,11 +259,11 @@ pub fn content(
             .drop_destination(accepts_drops(items), drop_action(items, current, drop_into))
             .context_menu(move |targets| menu(targets), on_action)
             .disclosure_rows(disclosure_rows(items, current, &expanded.read()), {
-                let paths: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
+                let rows = items.clone();
                 let listing = (*sort_order.read(), show_hidden);
                 move |(row, nested): (usize, bool)| {
                     let (mut expanded, mut selection) = (expanded, selection);
-                    let Some(path) = paths.get(row) else {
+                    let Some(path) = rows.get(row).map(|item| &item.path) else {
                         return;
                     };
                     let mut open = expanded.peek().clone();
@@ -281,9 +282,9 @@ pub fn content(
                         for folder in &inside {
                             open.remove(folder);
                         }
-                        let shown = paths[row + 1..]
+                        let shown = rows[row + 1..]
                             .iter()
-                            .take_while(|below| below.starts_with(path))
+                            .take_while(|below| below.path.starts_with(path))
                             .count();
                         -(shown as isize)
                     };
@@ -349,7 +350,7 @@ pub fn content(
                         paths
                             .iter()
                             .filter_map(|path| node_item(&dragging, &drag_items, path, listing))
-                            .map(|item| item.path)
+                            .map(|item| item.path.clone())
                             .collect(),
                     )
                 })
@@ -362,7 +363,7 @@ pub fn content(
                         let folder = match &target[..] {
                             [] => column_root(&dropping).unwrap_or_else(|| here.clone()),
                             _ => match node_item(&dropping, &drop_items, &target, listing) {
-                                Some(item) if item.is_dir => item.path,
+                                Some(item) if item.is_dir => item.path.clone(),
                                 _ => return,
                             },
                         };
@@ -375,7 +376,7 @@ pub fn content(
                         Some(path) => match item_at(&shown, path, listing) {
                             // A folder opened in a later column becomes the window's folder, with a History entry.
                             Some(item) if item.is_dir && !platform::is_package(&item.path) => {
-                                open_folder.call(item.path)
+                                open_folder.call(item.path.clone())
                             }
                             Some(item) => platform::open(&item.path),
                             None => {}
@@ -1318,48 +1319,49 @@ pub fn drop_operation(held: Modifiers, same_volume: bool) -> DropOperation {
 }
 
 // Items drag out as their files.
-fn drag_payload(items: &[Item]) -> impl Fn(Vec<usize>) -> DragPayload + 'static {
-    let paths: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
+fn drag_payload(items: &Rc<Vec<Item>>) -> impl Fn(Vec<usize>) -> DragPayload + 'static {
+    let items = items.clone();
     move |chosen: Vec<usize>| {
         DragPayload::Files(
             chosen
                 .iter()
-                .filter_map(|&index| paths.get(index).cloned())
+                .filter_map(|&index| items.get(index).map(|item| item.path.clone()))
                 .collect(),
         )
     }
 }
 
 // A drag shows the icon each item shows, as Finder drags what it draws.
-fn drag_preview(items: &[Item], size: f32) -> impl Fn(usize) -> Option<Bytes> + 'static {
-    let paths: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
-    move |index| paths.get(index).and_then(|path| icons::icon(path, size))
+fn drag_preview(items: &Rc<Vec<Item>>, size: f32) -> impl Fn(usize) -> Option<Bytes> + 'static {
+    let items = items.clone();
+    move |index| {
+        items
+            .get(index)
+            .and_then(|item| icons::icon(&item.path, size))
+    }
 }
 
 // Folders take drops; packages, which open as one item, do not.
-fn accepts_drops(items: &[Item]) -> impl Fn(usize) -> bool + 'static {
-    let folders: Vec<(PathBuf, bool)> = items
-        .iter()
-        .map(|item| (item.path.clone(), item.is_dir))
-        .collect();
+fn accepts_drops(items: &Rc<Vec<Item>>) -> impl Fn(usize) -> bool + 'static {
+    let items = items.clone();
     move |index| {
-        folders
+        items
             .get(index)
-            .is_some_and(|(path, is_dir)| *is_dir && !platform::is_package(path))
+            .is_some_and(|item| item.is_dir && !platform::is_package(&item.path))
     }
 }
 
 // A drop lands in the folder under the pointer, or in the folder shown.
 fn drop_action(
-    items: &[Item],
+    items: &Rc<Vec<Item>>,
     current: &Path,
     drop_into: Callback<(Vec<PathBuf>, PathBuf), ()>,
 ) -> impl Fn((Vec<PathBuf>, Option<usize>)) + 'static {
-    let paths: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
+    let items = items.clone();
     let here = current.to_path_buf();
     move |(dropped, target)| {
         let folder = target
-            .and_then(|index| paths.get(index).cloned())
+            .and_then(|index| items.get(index).map(|item| item.path.clone()))
             .unwrap_or_else(|| here.clone());
         drop_into.call((dropped, folder));
     }
@@ -1733,7 +1735,7 @@ const DESKTOP_LABEL_SHADOW: ShadowStyle = ShadowStyle {
 };
 
 fn icon_view(
-    items: &[Item],
+    (items, shown_details): (&[Item], &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     icon_size: f32,
@@ -1791,13 +1793,23 @@ fn icon_view(
                 }
             },
         )
-        .tag_dots(items.iter().map(|item| tags::dots(&item.tags)).collect())
+        .tag_dots(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| tags::dots(&shown_details.tags(index, item)))
+                .collect(),
+        )
         .item_info(match options.item_info {
             true => items.iter().map(view_options::item_info).collect(),
             false => Vec::new(),
         })
         .selection(selection)
         .primary_action(open)
+        .on_scroll_target_visibility_change({
+            let mut rows = shown_details.rows;
+            move |shown| rows.set_if_modified(shown)
+        })
 }
 
 /// List view's icon size and row height: 16 pt icons in rows that grow with text past 13 pt, or 32 pt icons in 36 pt
@@ -1813,114 +1825,105 @@ pub fn list_metrics(options: Options) -> (f32, f32) {
 }
 
 fn list_view(
-    items: &[Item],
+    (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     sort_order: State<Option<SortOrder>>,
     options: Options,
     (columns, folder_sizes): (ListColumns, &HashMap<PathBuf, u64>),
 ) -> Table {
-    let shown = |column: usize| !columns.hidden.read().contains(&column);
-    let sizes: Rc<Vec<String>> = Rc::new(
-        items
-            .iter()
-            .map(|item| {
-                // «Calcular todos los tamaños» writes a folder's total once measured; until then, and off, «--».
-                match (item.is_dir, folder_sizes.get(&item.path)) {
-                    (true, Some(&bytes)) => format::byte_count(bytes),
-                    (true, None) => tr!("no-size").to_string(),
-                    (false, _) => format::byte_count(item.size),
-                }
-            })
-            .collect(),
-    );
     let (icon_size, row_height) = list_metrics(options);
-    let date = match options.relative_dates {
-        true => format::date_modified,
-        false => format::date_absolute,
-    };
-    let rows: Rc<Vec<Vec<String>>> = Rc::new(
-        items
-            .iter()
-            .zip(sizes.iter())
-            .map(|(item, size)| {
-                // A hidden column's cells are left empty: its dates and texts cost a read per item.
-                let dated = |column| match shown(column) {
-                    true => {
-                        column_date(item, column).map_or_else(|| tr!("no-size").to_string(), date)
-                    }
-                    false => String::new(),
-                };
-                let text = |column| match shown(column) {
-                    true => column_text(item, column),
-                    false => String::new(),
-                };
-                vec![
-                    item.display.clone(),
-                    item.modified.map(date).unwrap_or_default(),
-                    dated(DATE_CREATED),
-                    size.clone(),
-                    item.kind.clone(),
-                    text(TAGS),
-                    text(VERSION),
-                    text(COMMENTS),
-                    dated(DATE_LAST_OPENED),
-                    dated(DATE_ADDED),
-                ]
+    // A row keeps only its name: the table asks the other cells of the rows it draws.
+    let text = {
+        let (items, shown_details) = (items.clone(), shown_details.clone());
+        let folder_sizes = folder_sizes.clone();
+        Rc::new(move |row: usize, column: usize| {
+            items.get(row).map_or_else(String::new, |item| {
+                list_cell(
+                    (item, row, &shown_details),
+                    column,
+                    options.relative_dates,
+                    &folder_sizes,
+                )
             })
-            .collect(),
-    );
+        })
+    };
     // Finder draws every column but Name in the secondary label color, and shortens a kind in the middle
     // (list-view.md "Kind strings") within the column less its insets, as the table does a Name.
     let table = TableStyle::tengen();
     let (widths, text_size) = (columns.widths, options.list_text_size);
     let secondary = |column: usize| {
-        let rows = rows.clone();
+        let text = text.clone();
         move |row: usize| {
-            let value = &rows[row][column];
+            let value = text(row, column);
             Text::new(match column {
                 KIND => {
                     let width = widths.read().get(KIND).copied().flatten();
                     let room =
                         width.unwrap_or_default() - 2.0 * table.padding_x - table.column_shift;
-                    bk::menu::truncate_middle(value, room, |text| {
+                    bk::menu::truncate_middle(&value, room, |text| {
                         bk::menu::measure_text(text, text_size)
                     })
                 }
-                _ => value.clone(),
+                _ => value,
             })
             .foreground_style(ShapeStyle::Role(Role::SecondaryLabel))
             .line_limit(1)
             .text_overflow(TextOverflow::Ellipsis)
         }
     };
-    // The widths come with the folder's options (LIST_COLUMN_WIDTHS at first), which the header's dividers change.
-    Table::new(
-        tr!("contents"),
+    let valued = |view: Table| {
         [
-            tr!("name"),
-            tr!("date-modified"),
-            tr!("date-created"),
-            tr!("size"),
-            tr!("kind"),
-            tr!("tags"),
-            tr!("version"),
-            tr!("comments"),
-            tr!("date-last-opened"),
-            tr!("date-added"),
-        ],
+            DATE_MODIFIED,
+            DATE_CREATED,
+            SIZE,
+            KIND,
+            TAGS,
+            VERSION,
+            COMMENTS,
+            DATE_LAST_OPENED,
+            DATE_ADDED,
+        ]
+        .into_iter()
+        .fold(view, |view, column| {
+            let text = text.clone();
+            view.value(column, move |row| text(row, column))
+        })
+    };
+    // The widths come with the folder's options (LIST_COLUMN_WIDTHS at first), which the header's dividers change.
+    valued(
+        Table::new(
+            tr!("contents"),
+            [
+                tr!("name"),
+                tr!("date-modified"),
+                tr!("date-created"),
+                tr!("size"),
+                tr!("kind"),
+                tr!("tags"),
+                tr!("version"),
+                tr!("comments"),
+                tr!("date-last-opened"),
+                tr!("date-added"),
+            ],
+        )
+        .style(move |style| TableStyle {
+            row_height,
+            icon_size,
+            font: Font {
+                size: options.list_text_size as u32,
+                ..style.font
+            },
+            header_label: StateValue::new(ShapeStyle::Role(Role::SecondaryLabel)),
+            ..style
+        })
+        .rows(
+            items
+                .iter()
+                .map(|item| vec![item.display.clone()])
+                .collect(),
+        ),
     )
-    .style(move |style| TableStyle {
-        row_height,
-        icon_size,
-        font: Font {
-            size: options.list_text_size as u32,
-            ..style.font
-        },
-        header_label: StateValue::new(ShapeStyle::Role(Role::SecondaryLabel)),
-        ..style
-    })
-    .rows((*rows).clone())
     .cell(DATE_MODIFIED, secondary(DATE_MODIFIED))
     .cell(KIND, secondary(KIND))
     .cell(DATE_CREATED, secondary(DATE_CREATED))
@@ -1934,21 +1937,33 @@ fn list_view(
     .column_order(columns.order)
     .column_widths(columns.widths)
     .disabled_customization(NAME)
-    .icons(
+    .icons({
+        let items = items.clone();
+        move |row| {
+            items.get(row).map_or_else(
+                || Image::system(Symbol::Document),
+                |item| listed_image(item, icon_size, options.list_icon_preview),
+            )
+        }
+    })
+    .tag_dots(
         items
             .iter()
-            .map(|item| listed_image(item, icon_size, options.list_icon_preview))
+            .enumerate()
+            .map(|(row, item)| tags::dots(&shown_details.tags(row, item)))
             .collect(),
     )
-    .tag_dots(items.iter().map(|item| tags::dots(&item.tags)).collect())
-    .cell(SIZE, move |row| {
-        HStack::new()
-            .width(Size::fill())
-            .child(Spacer::new())
-            .child(
-                Text::new(sizes[row].clone())
-                    .foreground_style(ShapeStyle::Role(Role::SecondaryLabel)),
-            )
+    .cell(SIZE, {
+        let text = text.clone();
+        move |row| {
+            HStack::new()
+                .width(Size::fill())
+                .child(Spacer::new())
+                .child(
+                    Text::new(text(row, SIZE))
+                        .foreground_style(ShapeStyle::Role(Role::SecondaryLabel)),
+                )
+        }
     })
     .truncation_mode(NAME, TruncationMode::Middle)
     // Finder's Name column narrows with the window down to 192 pt, then the list scrolls sideways.
@@ -1957,6 +1972,40 @@ fn list_view(
     .sort_order(sort_order)
     .selection(selection)
     .primary_action(open)
+    .on_scroll_target_visibility_change({
+        let mut rows = shown_details.rows;
+        move |shown| rows.set_if_modified(shown)
+    })
+}
+
+// A list view cell's text: a date in the view's style, a size («--» for a folder not measured), a kind or a text
+// column.
+fn list_cell(
+    (item, row, shown): (&Item, usize, &ShownDetails),
+    column: usize,
+    relative_dates: bool,
+    folder_sizes: &HashMap<PathBuf, u64>,
+) -> String {
+    let date = match relative_dates {
+        true => format::date_modified,
+        false => format::date_absolute,
+    };
+    match column {
+        NAME => item.display.clone(),
+        DATE_MODIFIED => item.modified.map(date).unwrap_or_default(),
+        DATE_CREATED | DATE_LAST_OPENED | DATE_ADDED => {
+            column_date(item, column).map_or_else(|| tr!("no-size").to_string(), date)
+        }
+        // «Calcular todos los tamaños» writes a folder's total once measured; until then, and off, «--».
+        SIZE => match (item.is_dir, folder_sizes.get(&item.path)) {
+            (true, Some(&bytes)) => format::byte_count(bytes),
+            (true, None) => tr!("no-size").to_string(),
+            (false, _) => format::byte_count(item.size),
+        },
+        KIND => shown.kind(row, item),
+        TAGS => shown.tags(row, item).join(", "),
+        _ => column_text(item, column),
+    }
 }
 
 // How much a column's rows and icons grow past text 13: Finder's 22, 24 and 26 pt rows at text 10, 13 and 16.
@@ -2118,7 +2167,7 @@ fn nested_folders(folder: &Path, listing: Listing) -> Vec<PathBuf> {
         .filter(|item| is_folder(item) && !item.path.is_symlink())
         .flat_map(|item| {
             let deeper = nested_folders(&item.path, listing);
-            std::iter::once(item.path).chain(deeper)
+            std::iter::once(item.path.clone()).chain(deeper)
         })
         .collect()
 }
@@ -2235,7 +2284,7 @@ pub fn use_listings() -> State<u64> {
 pub fn column_items(items: &[Item], path: &[usize], listing: Listing) -> Vec<PathBuf> {
     (1..=path.len())
         .filter_map(|depth| item_at(items, &path[..depth], listing))
-        .map(|item| item.path)
+        .map(|item| item.path.clone())
         .collect()
 }
 
@@ -2264,8 +2313,11 @@ pub fn column_target(
 ) -> Option<(PathBuf, Vec<PathBuf>)> {
     let chosen = item_at(items, path, listing)?;
     match inside {
-        true => Some((chosen.path, Vec::new())),
-        false if path.len() > 1 => Some((chosen.path.parent()?.to_path_buf(), vec![chosen.path])),
+        true => Some((chosen.path.clone(), Vec::new())),
+        false if path.len() > 1 => Some((
+            chosen.path.parent()?.to_path_buf(),
+            vec![chosen.path.clone()],
+        )),
         false => None,
     }
 }
@@ -2274,7 +2326,7 @@ pub fn column_folders(items: &[Item], path: &[usize], listing: Listing) -> Vec<P
     (1..=path.len())
         .filter_map(|depth| item_at(items, &path[..depth], listing))
         .filter(|item| item.is_dir)
-        .map(|item| item.path)
+        .map(|item| item.path.clone())
         .collect()
 }
 
@@ -2885,7 +2937,7 @@ fn strip_window(count: usize, (first, seen): (usize, usize)) -> std::ops::Range<
 }
 
 fn gallery_view(
-    items: &[Item],
+    items: &Rc<Vec<Item>>,
     mut selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     (on_action, place, grouped): (Callback<String, ()>, MenuPlace, bool),
@@ -3138,6 +3190,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::folder::ItemData;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
@@ -3155,7 +3208,7 @@ mod tests {
     }
 
     fn item(name: &str, is_dir: bool, size: u64, age: u64) -> Item {
-        Item {
+        Item::from(ItemData {
             name: name.to_owned(),
             display: name.to_owned(),
             path: PathBuf::from(name),
@@ -3164,7 +3217,7 @@ mod tests {
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age)),
             tags: Vec::new(),
             kind: String::new(),
-        }
+        })
     }
 
     fn names(items: &[Item]) -> Vec<&str> {
@@ -3300,7 +3353,8 @@ mod tests {
         let chain = vec![(level.clone(), a)];
         let items = listed(&root.join("a"), listing);
         let file = at(&items, "file.txt");
-        let name = |path: &[usize]| node_item(&chain, &items, path, listing).map(|item| item.name);
+        let name =
+            |path: &[usize]| node_item(&chain, &items, path, listing).map(|item| item.name.clone());
         assert_eq!(name(&[a]).as_deref(), Some("a"));
         assert_eq!(name(&[a, file]).as_deref(), Some("file.txt"));
         assert_eq!(name(&[b]).as_deref(), Some("b"));
@@ -3479,9 +3533,11 @@ mod tests {
 
     #[test]
     fn tags_sort_and_group_by_the_first_tag_with_untagged_items_last() {
-        let tagged = |name: &str, tags: &[&str]| Item {
-            tags: tags.iter().map(|tag| tag.to_string()).collect(),
-            ..item(name, false, 1, 1)
+        let tagged = |name: &str, tags: &[&str]| {
+            Item::from(ItemData {
+                tags: tags.iter().map(|tag| tag.to_string()).collect(),
+                ..(*item(name, false, 1, 1)).clone()
+            })
         };
         // Finder's order for these tags and files, measured on macOS 27.2 (preview-pane.md's lab, icon-view.md).
         let listed = vec![
@@ -3532,19 +3588,21 @@ mod tests {
 
     #[test]
     fn disclosure_rows_give_each_item_its_depth_and_folder_state() {
-        let mut nested = item("a/b", true, 0, 1);
-        nested.path = PathBuf::from("/top/a/b");
-        let mut top = item("a", true, 0, 1);
-        top.path = PathBuf::from("/top/a");
-        let mut file = item("c", false, 1, 1);
-        file.path = PathBuf::from("/top/c");
+        let at = |item: Item, path: &str| {
+            Item::from(ItemData {
+                path: PathBuf::from(path),
+                ..(*item).clone()
+            })
+        };
+        let nested = at(item("a/b", true, 0, 1), "/top/a/b");
+        let top = at(item("a", true, 0, 1), "/top/a");
+        let file = at(item("c", false, 1, 1), "/top/c");
         let open = HashSet::from([PathBuf::from("/top/a")]);
         let rows = disclosure_rows(&[top, nested, file], Path::new("/top"), &open);
         let shape: Vec<(usize, Option<bool>)> =
             rows.iter().map(|row| (row.level, row.expanded)).collect();
         assert_eq!(shape, [(0, Some(true)), (1, Some(false)), (0, None)]);
-        let mut scattered = item("x", false, 0, 1);
-        scattered.path = PathBuf::from("/nix/store/app/share/x.desktop");
+        let scattered = at(item("x", false, 0, 1), "/nix/store/app/share/x.desktop");
         let virtual_place = disclosure_rows(&[scattered], Path::new(""), &open);
         assert_eq!(virtual_place[0].level, 0);
     }

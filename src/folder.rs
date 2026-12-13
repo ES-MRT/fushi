@@ -2,12 +2,32 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-// Eq lets a shared batch of items compare by pointer (`live::use_search`).
+/// A listed file, shared: a listing's stages, the window's sorted and grouped copies and the views hold one
+/// `ItemData` per file. Eq lets a shared item, and a shared batch of them, compare by pointer first.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
+pub struct Item(Arc<ItemData>);
+
+impl Deref for Item {
+    type Target = ItemData;
+
+    fn deref(&self) -> &ItemData {
+        &self.0
+    }
+}
+
+impl From<ItemData> for Item {
+    fn from(data: ItemData) -> Self {
+        Self(Arc::new(data))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemData {
     pub name: String,
     pub display: String,
     pub path: PathBuf,
@@ -36,17 +56,43 @@ pub fn available_space(dir: &Path) -> Option<u64> {
 
 /// The item at `path`, described as `list` describes the entries of a folder.
 pub fn item(path: &Path) -> Option<Item> {
-    let metadata = fs::metadata(path).ok()?;
-    Some(Item {
+    found_at(path).map(complete)
+}
+
+/// The item at `path` from what its finder already knows (a folder or not, its size and date), with no Kind or tags
+/// until `complete` reads them.
+pub fn found(path: &Path, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Option<Item> {
+    Some(Item::from(ItemData {
         name: path.file_name()?.to_string_lossy().into_owned(),
         display: crate::platform::display_name(path),
-        is_dir: metadata.is_dir(),
-        size: metadata.len(),
-        modified: metadata.modified().ok(),
-        tags: crate::tags::tags(path),
-        kind: crate::platform::kind(path, metadata.is_dir()),
+        is_dir,
+        size,
+        modified,
+        tags: Vec::new(),
+        kind: String::new(),
         path: path.to_path_buf(),
-    })
+    }))
+}
+
+/// `found` from one stat of `path`, which follows a link.
+pub fn found_at(path: &Path) -> Option<Item> {
+    let metadata = fs::metadata(path).ok()?;
+    found(
+        path,
+        metadata.is_dir(),
+        metadata.len(),
+        metadata.modified().ok(),
+    )
+}
+
+impl ItemData {
+    /// The Kind column's text, read now for an item found without it.
+    pub fn kind_text(&self) -> String {
+        match self.kind.is_empty() {
+            true => crate::platform::kind(&self.path, self.is_dir),
+            false => self.kind.clone(),
+        }
+    }
 }
 
 /// The names a `.hidden` file lists, one per line, as Nautilus and Dolphin read it.
@@ -65,7 +111,7 @@ pub fn list(dir: &Path, show_hidden: bool) -> io::Result<Vec<Item>> {
     Ok(named
         .into_iter()
         .filter_map(|(item, entry)| fill(item, &entry, show_hidden))
-        .map(tag)
+        .map(complete)
         .collect())
 }
 
@@ -88,7 +134,7 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
                 return None;
             }
             let path = entry.path();
-            let item = Item {
+            let item = Item::from(ItemData {
                 display: crate::platform::display_name(&path),
                 name,
                 is_dir: entry.file_type().is_ok_and(|kind| kind.is_dir()),
@@ -97,7 +143,7 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
                 tags: Vec::new(),
                 kind: String::new(),
                 path,
-            };
+            });
             Some((item, entry))
         })
         .collect();
@@ -124,16 +170,19 @@ pub fn fill(mut item: Item, entry: &fs::DirEntry, show_hidden: bool) -> Option<I
         true => fs::metadata(&item.path).unwrap_or_else(|_| own.clone()),
         false => own.clone(),
     };
-    item.is_dir = shown.is_dir();
-    item.size = own.len();
-    item.modified = shown.modified().ok();
-    item.kind = crate::platform::kind(&item.path, item.is_dir);
+    let filled = Arc::make_mut(&mut item.0);
+    filled.is_dir = shown.is_dir();
+    filled.size = own.len();
+    filled.modified = shown.modified().ok();
+    filled.kind = crate::platform::kind(&filled.path, filled.is_dir);
     Some(item)
 }
 
-/// The last stage: `item`'s tags, one `getxattr`, after the rows show.
-pub fn tag(mut item: Item) -> Item {
-    item.tags = crate::tags::tags(&item.path);
+/// The last stage: `item`'s tags, one `getxattr`, after the rows show, and its Kind if it was found without it.
+pub fn complete(mut item: Item) -> Item {
+    let completed = Arc::make_mut(&mut item.0);
+    completed.kind = completed.kind_text();
+    completed.tags = crate::tags::tags(&completed.path);
     item
 }
 

@@ -10,19 +10,25 @@ Malaysia compositor at 1280×720. Each folder holds empty files `archivo 000000.
 (`dbus-run-session`, its own `TMPDIR` and settings) opened on the folder in one view. «Rows painted» is the last
 `wl_surface.attach` before the window settles, checked against a screenshot; memory is `VmRSS` at the end.
 
-| Folder | View | Before the fixes (`b7b6d3d`) | Audit fixes (`65420f1`) | Staged listing |
-|---|---|---|---|---|
-| 10,000 | Icons | 4.4 s, 238 MB | 0.8 s, 230 MB | 0.8 s, 249 MB |
-| 10,000 | List | 44.7 s, 259 MB | 8.0 s, 240 MB | 0.9 s, 246 MB |
-| 100,000 | Icons | 2.4 s, 601 MB | 2.3 s, 581 MB | 1.3 s, 755 MB |
-| 100,000 | List | rows never painted in 120 s, 369 MB | 85 s, 556 MB | 1.7 s, 885 MB |
+| Folder | View | Before the fixes (`b7b6d3d`) | Audit fixes (`65420f1`) | Staged listing | Shared items, rows on screen |
+|---|---|---|---|---|---|
+| 10,000 | Icons | 4.4 s, 238 MB | 0.8 s, 230 MB | 0.8 s, 249 MB | 0.9 s, 237 MB |
+| 10,000 | List | 44.7 s, 259 MB | 8.0 s, 240 MB | 0.9 s, 246 MB | 0.9 s, 228 MB |
+| 100,000 | Icons | 2.4 s, 601 MB | 2.3 s, 581 MB | 1.3 s, 755 MB | 1.3 s, 560 MB |
+| 100,000 | List | rows never painted in 120 s, 369 MB | 85 s, 556 MB | 1.7 s, 885 MB | 1.2 s, 423 MB |
 
 The list view was slow because it worked out the Kind of every row on the UI thread, matching each name against
 every MIME glob. The staged listing paints the sorted names first, then fills size, date and Kind on four pool
-threads, then the tags. The MIME globs are looked up by extension.
+threads. The MIME globs are looked up by extension.
 
-The extra memory at 100,000 items comes in part from the pool threads' malloc arenas: with `MALLOC_ARENA_MAX=1` the
-100,000-item list holds 736 MB.
+heaptrack put the staged listing's peak heap at 562 MB for the 100,000-item list: every stage and every memo of the
+window held a copy of each item, the list view built ten strings per row and copied them for the table, built an
+icon for every row, and its drag and drop closures copied every path. An item is shared (`folder::Item` holds an
+`Arc`), so a stage or a sorted copy costs a pointer per item; the table keeps only the names and asks a cell's text,
+icon and Kind for the rows it draws (BarrierKit's `Table::value` and `Table::icons`); the closures share the
+window's items. The peak heap is 242 MB. The tags, one `getxattr` each, and a search result's Kind are read only
+for the rows on screen and a screen above and below (`live::use_shown_details`), unless the view sorts or groups by
+them or shows columns.
 
 ## Goal
 

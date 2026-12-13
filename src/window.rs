@@ -34,7 +34,7 @@ use crate::connect;
 use crate::customize;
 use crate::desktop;
 use crate::edit_tags;
-use crate::folder::{self, Item};
+use crate::folder::{self, Item, ItemData};
 use crate::go_to;
 use crate::info::{self, Info, Inspector, Summary};
 use crate::localize::tr;
@@ -357,7 +357,28 @@ impl Component for FinderWindow {
             Some(folder) if in_folder && folder.is_dir() => folder.to_path_buf(),
             _ => platform::this_computer(),
         };
-        let found = crate::live::use_search(query.read().clone(), scope.clone());
+        // The shown view's order, Name A to Z as None: switching views lists again only when it differs.
+        let listed_order = use_memo(move || {
+            let order = match *mode.read() {
+                ViewMode::Icons => *arrangement.read(),
+                _ => *sort_order.read(),
+            };
+            order.filter(|order| order.column != views::NAME || !order.ascending)
+        });
+        // Every item's tags only where the view orders by them, and in the column view, which reports no rows on
+        // screen; the other views read the tags of the rows they show (`live::ShownDetails`).
+        let all_tags = listed_order
+            .read()
+            .is_some_and(|order| order.column == views::TAGS)
+            || *grouping.read() == Some(views::GroupBy::Tags)
+            || *mode.read() == ViewMode::Columns;
+        // Search results come without Kind and tags but where the view orders or groups by them.
+        let all_kinds = listed_order
+            .read()
+            .is_some_and(|order| order.column == views::KIND)
+            || grouping.read().is_some();
+        let found =
+            crate::live::use_search(query.read().clone(), scope.clone(), all_tags || all_kinds);
         let volumes = crate::live::use_volumes();
         let silent = crate::live::use_silent_volumes(&volumes.read());
         let network = crate::live::use_network_items(
@@ -368,14 +389,6 @@ impl Component for FinderWindow {
             *history.read().current() == Location::Applications,
             *revision.read(),
         );
-        // The shown view's order, Name A to Z as None: switching views lists again only when it differs.
-        let listed_order = use_memo(move || {
-            let order = match *mode.read() {
-                ViewMode::Icons => *arrangement.read(),
-                _ => *sort_order.read(),
-            };
-            order.filter(|order| order.column != views::NAME || !order.ascending)
-        });
         // A folder lists on a thread of its own, so a window shows at once and fills once its folder is listed. A
         // silent volume's folder is not listed: a dead server would hold the thread.
         let unsilent = move |place: &Location| {
@@ -389,6 +402,7 @@ impl Component for FinderWindow {
         let listed = crate::live::use_listing(
             unsilent(&shown_place)
                 .map(|path| (path, *show_hidden.read(), (extensions, listed_revision))),
+            all_tags,
             Priority::Visible,
         );
         let listing_pending = use_memo(move || {
@@ -443,9 +457,11 @@ impl Component for FinderWindow {
                     .read()
                     .iter()
                     .filter_map(|path| folder::item(path))
-                    .map(|item| Item {
-                        name: item.display.clone(),
-                        ..item
+                    .map(|item| {
+                        Item::from(ItemData {
+                            name: item.display.clone(),
+                            ..(*item).clone()
+                        })
                     })
                     .collect()
             } else if folder == Location::Network {
@@ -533,6 +549,7 @@ impl Component for FinderWindow {
                 (*sort_order.read(), *show_hidden.read()),
             ))
         });
+        let shown_details = crate::live::use_shown_details(&items.read(), *revision.read());
         // The browser's path is indexes: a new listing finds the chosen items again by path, as Finder keeps its
         // columns open while their folders change.
         let column_chosen = use_state(Vec::<PathBuf>::new);
@@ -666,10 +683,18 @@ impl Component for FinderWindow {
         let other_list_columns =
             view_options::use_shown_list_columns(move || other_view.read().options);
         let other_shown = preferences.read().split_view && split_view.read().shown;
+        let other_all_tags = {
+            let view = other_view.read();
+            view.sort_order()
+                .is_some_and(|order| order.column == views::TAGS)
+                || view.grouping() == Some(views::GroupBy::Tags)
+                || view.mode == ViewMode::Columns
+        };
         let other_listed = crate::live::use_listing(
             unsilent(other_history.read().current())
                 .filter(|_| other_shown)
                 .map(|path| (path, *show_hidden.read(), listed_revision)),
+            other_all_tags,
             Priority::Background,
         );
         let other_items = use_memo(move || {
@@ -681,6 +706,7 @@ impl Component for FinderWindow {
             views::sort(&mut items, other_view.read().sort_order());
             Rc::new(items)
         });
+        let other_details = crate::live::use_shown_details(&other_items.read(), *revision.read());
         use_side_effect(move || {
             let listed = other_items.read();
             let wanted = other_reveal.peek().clone();
@@ -1291,12 +1317,12 @@ impl Component for FinderWindow {
             for item in chosen {
                 if *history.peek().current() == Location::AllTags {
                     let mut history = history;
-                    history.write().push(Location::Tag(item.name));
+                    history.write().push(Location::Tag(item.name.clone()));
                 } else if item.is_dir && !platform::is_package(&item.path) {
                     let mut history = history;
                     let target = item.path.to_string_lossy().into_owned();
                     match (item.path.is_absolute(), Location::parse(&target)) {
-                        (true, _) => history.write().push(Location::Local(item.path)),
+                        (true, _) => history.write().push(Location::Local(item.path.clone())),
                         (false, Some(location @ (Location::Local(_) | Location::Network))) => {
                             history.write().push(location)
                         }
@@ -2505,7 +2531,7 @@ impl Component for FinderWindow {
         };
         let content = views::content(
             *mode.read(),
-            &items.read(),
+            (&items.read(), &shown_details),
             selection,
             double_click,
             Callback::new(move |folder: PathBuf| {
@@ -2654,7 +2680,7 @@ impl Component for FinderWindow {
                     .on_press(move |_| activate(other))
                     .child(views::content(
                         view.mode,
-                        &other_items.read(),
+                        (&other_items.read(), &other_details),
                         other_selection,
                         move |_| activate(other),
                         Callback::new(move |_: PathBuf| activate(other)),
@@ -3345,7 +3371,7 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
         .cloned();
     listed
         .chain(others)
-        .map(|name| Item {
+        .map(|name| ItemData {
             display: name.clone(),
             path: Path::new(tags::TAG_ROWS).join(&name),
             is_dir: true,
@@ -3355,12 +3381,13 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
             kind: tr!("folder").to_owned(),
             name,
         })
+        .map(Item::from)
         .collect()
 }
 
 // A place that opens by its URI (the Network item, a network place): it is no file, so it has no size, date or tags.
 fn place_item(name: &str, target: &str) -> Item {
-    Item {
+    Item::from(ItemData {
         name: name.to_owned(),
         display: name.to_owned(),
         path: PathBuf::from(target),
@@ -3369,12 +3396,12 @@ fn place_item(name: &str, target: &str) -> Item {
         modified: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
-    }
+    })
 }
 
 // Built from the mount list alone: a volume that stops answering must not hold up the window.
 fn volume_item(volume: &Volume) -> Option<Item> {
-    Some(Item {
+    Some(Item::from(ItemData {
         name: volume.name.clone(),
         display: volume.name.clone(),
         path: volume.path.clone()?,
@@ -3383,7 +3410,7 @@ fn volume_item(volume: &Volume) -> Option<Item> {
         modified: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
-    })
+    }))
 }
 
 /// The folder Enclosing Folder opens: from a volume's root, the Computer view, as Finder's.

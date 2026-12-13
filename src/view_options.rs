@@ -1412,7 +1412,7 @@ mod tests {
         ];
         let path = std::env::temp_dir().join(format!("fushi-picture-{}.png", std::process::id()));
         std::fs::write(&path, PNG_3_BY_2).unwrap();
-        let picture = Item {
+        let picture = Item::from(crate::folder::ItemData {
             name: "picture.png".into(),
             display: "picture.png".into(),
             modified: std::fs::metadata(&path).unwrap().modified().ok(),
@@ -1421,7 +1421,7 @@ mod tests {
             size: 73,
             tags: Vec::new(),
             kind: String::new(),
-        };
+        });
         assert_eq!(item_info(&picture).as_deref(), Some("3 × 2"));
         std::fs::remove_file(&path).unwrap();
     }

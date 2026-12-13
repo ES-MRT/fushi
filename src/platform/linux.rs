@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
@@ -1801,7 +1802,7 @@ impl Drop for Search {
 pub fn search(
     query: Query,
     scope: PathBuf,
-    found: impl Fn(Vec<PathBuf>, bool) + Send + 'static,
+    found: impl Fn(Vec<Item>, bool) + Send + 'static,
 ) -> Search {
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
@@ -1811,12 +1812,12 @@ pub fn search(
         // Fushi's name index answers first, from RAM (docs/indexing.md); the walk covers only what it does not.
         let names = walk::index_query(&query, &scope, &crate::index::known_tags());
         let covered = crate::index::search(&names, |hits| {
-            let fresh: Vec<PathBuf> = hits
+            let fresh: Vec<Item> = hits
                 .into_iter()
-                .map(|hit| hit.path)
-                .filter(|path| meets(path))
+                .filter(|hit| meets(&hit.path))
+                .filter_map(found_item)
                 .collect();
-            seen.extend(fresh.iter().cloned());
+            seen.extend(fresh.iter().map(|item| item.path.clone()));
             if !fresh.is_empty() {
                 found(fresh, false);
             }
@@ -1825,24 +1826,26 @@ pub fn search(
         // LocalSearch adds what only contents match.
         // shortcut: LocalSearch gets the words only and its rows are checked against the criteria here; push the
         // criteria into the SPARQL when a criteria-only search over a big index shows the cost.
-        let indexed: Vec<PathBuf> = match query.words.is_empty() || stop.load(Ordering::Relaxed) {
+        let indexed: Vec<Item> = match query.words.is_empty() || stop.load(Ordering::Relaxed) {
             true => Vec::new(),
             false => localsearch(&query.words.join(" "), &scope)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|path| !seen.contains(path) && meets(path))
+                .filter_map(|path| folder::found_at(&path))
                 .collect(),
         };
-        seen.extend(indexed.iter().cloned());
+        seen.extend(indexed.iter().map(|item| item.path.clone()));
         if !indexed.is_empty() {
             found(indexed, false);
         }
         if !covered {
             let matches = |path: &Path| walk::name_has_words(path, &query.words) && meets(path);
             walk::walk(&scope, &stop, &crate::index::covered(), matches, |batch| {
-                let fresh: Vec<PathBuf> = batch
+                let fresh: Vec<Item> = batch
                     .into_iter()
                     .filter(|path| seen.insert(path.clone()))
+                    .filter_map(|path| folder::found_at(&path))
                     .collect();
                 if !fresh.is_empty() {
                     found(fresh, false);
@@ -1854,6 +1857,21 @@ pub fn search(
         }
     });
     Search(cancelled)
+}
+
+// A file the index found, from its size and mtime with no stat; a folder or a link is stat'ed, as the index keeps a
+// folder's ctime in its stamp and a link's own type.
+fn found_item(hit: crate::index::Hit) -> Option<Item> {
+    match hit.kind {
+        crate::index::Kind::File => {
+            let modified = u64::try_from(hit.stamp)
+                .ok()
+                .filter(|&stamp| stamp > 0)
+                .map(|stamp| UNIX_EPOCH + Duration::from_nanos(stamp));
+            folder::found(&hit.path, false, hit.size, modified)
+        }
+        _ => folder::found_at(&hit.path),
+    }
 }
 
 /// LocalSearch's `Endpoint.Query` (docs/linux-integration.md, section 9): the indexed files under `scope` whose

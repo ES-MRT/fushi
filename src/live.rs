@@ -1,6 +1,8 @@
 //! Live updates: Finder shows at once what other apps change in the folders on screen.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,9 +13,9 @@ use bk::app::{Publisher, use_published};
 use bk::prelude::*;
 
 use crate::folder::{self, Item};
-use crate::platform::{self, Volume, Watcher};
+use crate::platform::{self, Volume, Watcher, lock};
 use crate::pool::{self, Priority};
-use crate::search;
+use crate::{search, tags};
 
 /// How long a volume has to answer a read before it shows as not responding.
 const VOLUME_WAIT: Duration = Duration::from_secs(2);
@@ -179,13 +181,18 @@ where
 pub type Listed = (PathBuf, bool, Vec<Item>);
 
 /// The folder of `key` (its path, hidden items shown, and what else asks for a new listing) listed in stages on the
-/// pool: the sorted names first, then their metadata, then their tags, each published as it lands. A new key stops
-/// the stages of the old one; a None key lists nothing.
-pub fn use_listing<K>(key: Option<(PathBuf, bool, K)>, priority: Priority) -> State<Option<Listed>>
+/// pool: the sorted names first, then their metadata, then, when `tagged`, every item's tags, each stage published
+/// in place of the one before as it lands. A view reads the tags of the rows it shows instead (`use_shown_details`). A
+/// new key stops the stages of the old one; a None key lists nothing.
+pub fn use_listing<K>(
+    key: Option<(PathBuf, bool, K)>,
+    tagged: bool,
+    priority: Priority,
+) -> State<Option<Listed>>
 where
     K: Clone + PartialEq + Send + 'static,
 {
-    use_requests(key, None, move |key, answer| {
+    use_requests((key, tagged), None, move |(key, tagged), answer| {
         let Some((path, hidden, _)) = key else {
             return answer.publish(None);
         };
@@ -206,8 +213,11 @@ where
                 wanted.clone(),
                 fill,
                 move |filled: Vec<Item>| {
+                    if !tagged {
+                        return answer.publish(Some((path, hidden, filled)));
+                    }
                     answer.publish(Some((path.clone(), hidden, filled.clone())));
-                    let tag = |item| Some(folder::tag(item));
+                    let tag = |item| Some(folder::complete(item));
                     pool::map(filled, Priority::Background, wanted, tag, move |tagged| {
                         answer.publish(Some((path, hidden, tagged)))
                     });
@@ -215,6 +225,93 @@ where
             );
         });
     })
+}
+
+/// The Kind and tags of the rows a view shows (`rows`, which the view writes) and as many again above and below, read
+/// on the pool for the items listed or found without them, into a cache the view draws from. The cache keeps what it
+/// read while `generation` (the folder's changes) stays; a read still queued for rows scrolled away is dropped.
+#[derive(Clone, PartialEq)]
+pub struct ShownDetails {
+    pub rows: State<Range<usize>>,
+    wanted: Range<usize>,
+    read: State<Arc<HashMap<PathBuf, Details>>>,
+}
+
+// An item's Kind text and tags.
+type Details = (String, Vec<String>);
+
+impl ShownDetails {
+    /// `item`'s tags at `index`: those its listing read, else those read for the screen; none for a row far off it.
+    pub fn tags(&self, index: usize, item: &Item) -> Vec<String> {
+        match item.tags.is_empty() && self.wanted.contains(&index) {
+            true => self
+                .read_for(item)
+                .map(|(_, tags)| tags)
+                .unwrap_or_default(),
+            false => item.tags.clone(),
+        }
+    }
+
+    /// `item`'s Kind at `index`, as `tags`.
+    pub fn kind(&self, index: usize, item: &Item) -> String {
+        match item.kind.is_empty() && self.wanted.contains(&index) {
+            true => self
+                .read_for(item)
+                .map(|(kind, _)| kind)
+                .unwrap_or_default(),
+            false => item.kind.clone(),
+        }
+    }
+
+    fn read_for(&self, item: &Item) -> Option<Details> {
+        self.read.read().get(&item.path).cloned()
+    }
+}
+
+pub fn use_shown_details(items: &[Item], generation: u64) -> ShownDetails {
+    let rows = use_state(|| 0..0);
+    let shown = rows.read().clone();
+    let wanted = with_overscan(&shown, items.len());
+    let unread: Vec<Item> = items[wanted.clone()]
+        .iter()
+        .filter(|item| item.kind.is_empty() || item.tags.is_empty())
+        .cloned()
+        .collect();
+    let cache = use_hook(|| Arc::new(Mutex::new((0, HashMap::<PathBuf, Details>::new()))));
+    let read = use_requests(
+        (unread, generation),
+        Arc::default(),
+        move |(unread, generation), answer| {
+            pool::run(Priority::Visible, move || {
+                let mut shown: HashMap<PathBuf, Details> = {
+                    let (kept_generation, kept) = &*lock(&cache);
+                    unread
+                        .iter()
+                        .filter(|_| *kept_generation == generation)
+                        .filter_map(|item| kept.get_key_value(&item.path))
+                        .map(|(path, details)| (path.clone(), details.clone()))
+                        .collect()
+                };
+                for item in unread {
+                    if !answer.wanted() {
+                        return;
+                    }
+                    shown
+                        .entry(item.path.clone())
+                        .or_insert_with(|| (item.kind_text(), tags::tags(&item.path)));
+                }
+                *lock(&cache) = (generation, shown.clone());
+                answer.publish(Arc::new(shown));
+            });
+        },
+    );
+    ShownDetails { rows, wanted, read }
+}
+
+// The rows on screen and as many again above and below, within `count`.
+fn with_overscan(shown: &Range<usize>, count: usize) -> Range<usize> {
+    let overscan = shown.len();
+    shown.start.saturating_sub(overscan).min(count)..(shown.end + overscan).min(count)
 }
 
 /// The paths whose `read` does not return within `wait`, all read at once.
@@ -264,9 +361,11 @@ pub fn volume_at(volumes: &[Volume], item: &Path) -> Option<Volume> {
         .cloned()
 }
 
-/// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found, its items made on the
-/// search's thread; empty for an empty query. A new query or scope starts it again.
-pub fn use_search(query: String, scope: PathBuf) -> State<Vec<Arc<[Item]>>> {
+/// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found; empty for an empty
+/// query. Its items come without Kind and tags, which a view reads for the rows it shows (`use_shown_details`), unless
+/// `complete` asks for them on the search's thread, for a view that orders by them. A new query, scope or `complete`
+/// starts it again.
+pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Arc<[Item]>>> {
     let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<Vec<Arc<[Item]>>>>>)));
     let slot = publisher.clone();
     let found = use_published(Vec::new(), move |sender| {
@@ -275,11 +374,11 @@ pub fn use_search(query: String, scope: PathBuf) -> State<Vec<Arc<[Item]>>> {
     let generation = use_hook(|| Arc::new(AtomicU64::new(0)));
     let searching = use_hook(|| {
         Rc::new(RefCell::new((
-            (String::new(), PathBuf::new()),
+            (String::new(), PathBuf::new(), false),
             None::<platform::Search>,
         )))
     });
-    if searching.borrow().0 != (query.clone(), scope.clone()) {
+    if searching.borrow().0 != (query.clone(), scope.clone(), complete) {
         // A batch from a search the user typed past must not land over the new one's.
         let current = generation.fetch_add(1, Ordering::Relaxed) + 1;
         let sender = publisher.borrow().clone();
@@ -290,8 +389,10 @@ pub fn use_search(query: String, scope: PathBuf) -> State<Vec<Arc<[Item]>>> {
         let search = (!query.is_empty()).then(|| {
             let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
             platform::search(parsed, scope.clone(), move |batch, _ended| {
-                let items: Arc<[Item]> =
-                    batch.iter().filter_map(|path| folder::item(path)).collect();
+                let items: Arc<[Item]> = match complete {
+                    true => batch.into_iter().map(folder::complete).collect(),
+                    false => batch.into(),
+                };
                 if let (Some(sender), Ok(mut all)) = (&sender, results.lock())
                     && generation.load(Ordering::Relaxed) == current
                 {
@@ -300,7 +401,7 @@ pub fn use_search(query: String, scope: PathBuf) -> State<Vec<Arc<[Item]>>> {
                 }
             })
         });
-        *searching.borrow_mut() = ((query, scope), search);
+        *searching.borrow_mut() = ((query, scope, complete), search);
     }
     found
 }
@@ -316,6 +417,14 @@ mod tests {
         if path == Path::new(DEAD) {
             std::thread::sleep(Duration::from_secs(3600));
         }
+    }
+
+    #[test]
+    fn the_tags_read_cover_a_screen_above_and_below_within_the_folder() {
+        assert_eq!(with_overscan(&(100..130), 1000), 70..160);
+        assert_eq!(with_overscan(&(10..40), 1000), 0..70);
+        assert_eq!(with_overscan(&(980..1000), 1000), 960..1000);
+        assert_eq!(with_overscan(&(0..0), 0), 0..0);
     }
 
     #[test]

@@ -1031,7 +1031,10 @@ impl Component for TagsPane {
                     .map(|tag| vec![tag.name.clone(), String::new()])
                     .collect(),
             )
-            .icons(list.iter().map(|tag| tag_dot(tag.color, 12.0)).collect())
+            .icons({
+                let colors: Vec<_> = list.iter().map(|tag| tag.color).collect();
+                move |row| tag_dot(colors.get(row).copied().flatten(), 12.0)
+            })
             .cell(1, move |row| {
                 let name = entries
                     .peek()

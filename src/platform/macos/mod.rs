@@ -26,6 +26,7 @@ use objc2_foundation::{
     NSURLHasHiddenExtensionKey, NSURLLocalizedTypeDescriptionKey,
 };
 
+use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
 use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
@@ -830,7 +831,7 @@ impl Drop for Search {
 pub fn search(
     query: Query,
     scope: PathBuf,
-    found: impl Fn(Vec<PathBuf>, bool) + Send + 'static,
+    found: impl Fn(Vec<Item>, bool) + Send + 'static,
 ) -> Search {
     let mut mdfind = Command::new("mdfind");
     // `-onlyin /` stops at the boot volume: the whole computer is a query with no scope, over every indexed volume.
@@ -853,7 +854,7 @@ pub fn search(
                 .lines()
                 .map_while(Result::ok)
             {
-                batch.push(PathBuf::from(line));
+                batch.extend(folder::found_at(Path::new(&line)));
                 if since.elapsed() >= std::time::Duration::from_millis(100) {
                     found(std::mem::take(&mut batch), false);
                     since = Instant::now();
