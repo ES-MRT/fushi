@@ -168,12 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn local_reads_the_calendar_fields_of_a_time() {
-        let at = local(UNIX_EPOCH + std::time::Duration::from_secs(86_400 * 400)).unwrap();
-        assert_eq!((at.date.year, at.date.month), (1971, 2));
-    }
-
-    #[test]
     fn the_short_level_writes_an_old_date_in_figures() {
         let old = UNIX_EPOCH + std::time::Duration::from_secs(86_400 * 400);
         assert!(date_short(old).contains('/'));

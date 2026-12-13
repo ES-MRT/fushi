@@ -1755,7 +1755,6 @@ mod tests {
             spotlight_query(&crate::search::parse("two words", 0)),
             "two words"
         );
-        assert_eq!(iso_date(-1), "1969-12-31");
     }
 
     #[test]

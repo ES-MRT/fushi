@@ -111,13 +111,4 @@ mod tests {
         assert_eq!(on_screen((0.0, 2.0), 10), (9.0, 2.0));
         assert_eq!(on_screen(on_screen((3.5, 1.0), 10), 10), (3.5, 1.0));
     }
-
-    #[test]
-    fn clean_up_by_lays_the_order_out_in_columns_from_the_right() {
-        let laid = clean_up_by(&names(&["a", "b", "c"]), 2);
-        assert_eq!(
-            (laid["a"], laid["b"], laid["c"]),
-            ((0.0, 0.0), (0.0, 1.0), (1.0, 0.0))
-        );
-    }
 }

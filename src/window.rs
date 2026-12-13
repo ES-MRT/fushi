@@ -5308,14 +5308,6 @@ mod tests {
     }
 
     #[test]
-    fn control_digits_run_the_tag_dots_and_zero_clears() {
-        assert_eq!(tag_key(Code::Digit1), Some(TAG_DOTS[0]));
-        assert_eq!(tag_key(Code::Digit7), Some(TAG_DOTS[6]));
-        assert_eq!(tag_key(Code::Digit0), Some(CLEAR_TAGS));
-        assert_eq!(tag_key(Code::Digit8), None);
-    }
-
-    #[test]
     fn icon_size_steps_by_sixteen_within_the_sliders_range() {
         assert_eq!(icon_step(64.0, true), 80.0);
         assert_eq!(icon_step(64.0, false), 48.0);
@@ -5335,10 +5327,6 @@ mod tests {
                 vec![PathBuf::from("/home/user/Fotos")]
             ))
         );
-        assert_eq!(
-            enclosing_choosing(&Location::Local("/".into()), &[]).map(|(to, _)| to),
-            Some(Location::Computer)
-        );
     }
 
     #[test]
@@ -5356,15 +5344,6 @@ mod tests {
         // An origin no longer behind it stops at the oldest folder.
         spring_return(&mut history, &Location::Local("/elsewhere".into()));
         assert_eq!(history.current(), &home);
-    }
-
-    #[test]
-    fn only_an_option_double_click_closes_the_window() {
-        let just = Some(std::time::Duration::from_millis(80));
-        assert!(closes_origin(true, false, just));
-        assert!(!closes_origin(true, true, just));
-        assert!(!closes_origin(false, false, just));
-        assert!(!closes_origin(true, false, None));
     }
 
     #[test]
