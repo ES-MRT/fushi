@@ -2,7 +2,7 @@ pub mod index;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,6 @@ use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
 use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
-use crate::platform::pdf_page;
 use crate::platform::{App, Ask, ShowRequest, Volume};
 use crate::platform::{lock, wake_all};
 use crate::search::{Comparison, Criterion, DateField, Kind, Query, iso_date};
@@ -311,7 +310,7 @@ pub fn page_count(_path: &Path) -> Option<u32> {
 
 /// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
 /// arrows show them: QLThumbnailGenerator has no page, so BK's renderer draws it in a child process, as on Linux
-/// (`pdf_page::RENDER_PDF`). None for another type. Blocks: call it off the UI thread.
+/// (`sandbox::RENDER_PDF`). None for another type. Blocks: call it off the UI thread.
 pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     static RUNS: AtomicU32 = AtomicU32::new(0);
     if !path
@@ -322,22 +321,24 @@ pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     }
     let run = RUNS.fetch_add(1, Ordering::Relaxed);
     let output = std::env::temp_dir().join(format!("fushi-page-{}-{run}.png", std::process::id()));
-    let mut child = Command::new(std::env::current_exe().ok()?)
-        .args(pdf_page::arguments(path, index, pixels, &output))
+    // shortcut: no timeout on macOS, a test platform without bwrap; add one if Fushi ships there.
+    let rendered = Command::new(std::env::current_exe().ok()?)
+        .arg(simple::thumbnailing::sandbox::RENDER_PDF)
+        .arg(path)
+        .args([index.to_string(), pixels.to_string()])
+        .arg(&output)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let rendered = pdf_page::finished(&mut child);
-    let mut pages = String::new();
-    let counted = child
-        .stdout
-        .take()
-        .is_some_and(|mut out| out.read_to_string(&mut pages).is_ok());
+        .output()
+        .ok()
+        .filter(|rendered| rendered.status.success());
     let png = fs::read(&output).ok();
     let _ = fs::remove_file(&output);
-    let pages = pages.trim().parse().ok().filter(|_| rendered && counted)?;
+    let pages = String::from_utf8(rendered?.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     Some((bk::symbol::icon_mode(&png?, pixels)?, pages))
 }
 

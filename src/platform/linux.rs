@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,19 +16,19 @@ use crate::folder_style::Adornment;
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
-use crate::platform::icon_theme::Icons;
 pub use crate::platform::inotify::Watcher;
 use crate::platform::mime::{self, Database};
 use crate::platform::{
     App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, udisks,
     xdg,
 };
+use ctappearance::icon_theme::{self, Icons};
 use i18n_embed::LanguageLoader;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use simple::thumbnailing::cache;
+use simple::thumbnailing::sandbox::{self, program_path};
 // As modules they would clash with `recents()`, `volumes()` and `thumbnail()` below.
-use crate::platform::pdf_page;
 use crate::platform::recents as xbel;
 use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
@@ -37,29 +37,6 @@ use crate::search::Query;
 
 fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
-}
-
-fn search_dirs(variable: &str, default: &[&str]) -> Vec<PathBuf> {
-    let dirs: Vec<PathBuf> = env::var_os(variable)
-        .map(|value| {
-            env::split_paths(&value)
-                .filter(|path| path.is_absolute())
-                .collect()
-        })
-        .unwrap_or_default();
-    if dirs.is_empty() {
-        default.iter().map(PathBuf::from).collect()
-    } else {
-        dirs
-    }
-}
-
-fn data_dirs() -> Vec<PathBuf> {
-    search_dirs("XDG_DATA_DIRS", &["/usr/local/share", "/usr/share"])
-}
-
-fn config_dirs() -> Vec<PathBuf> {
-    search_dirs("XDG_CONFIG_DIRS", &["/etc/xdg"])
 }
 
 /// A text file, lossy: freedesktop files are UTF-8, but one bad byte must not hide the whole file.
@@ -80,8 +57,8 @@ fn now() -> i64 {
 }
 
 fn mime_dirs() -> Vec<PathBuf> {
-    std::iter::once(data_home(&home()))
-        .chain(data_dirs())
+    std::iter::once(data_home())
+        .chain(ctappearance::xdg::data_dirs())
         .map(|dir| dir.join("mime"))
         .collect()
 }
@@ -125,11 +102,9 @@ pub fn content_types(path: &Path) -> Vec<String> {
     MIME.lineage(&mime_type(path))
 }
 
-fn config_home(home: &Path) -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".config"))
+// HOME unset or relative: the root, as `home()`, which no user writes into.
+fn config_home() -> PathBuf {
+    ctappearance::xdg::config_home().unwrap_or_else(home)
 }
 
 /// The service menus that take every one of `paths`' types (KDE's `kio/servicemenus`, a local one only when it is
@@ -193,9 +168,9 @@ fn service_menus() -> ServiceMenus {
 
 fn read_service_menus() -> Vec<(Vec<String>, Vec<DesktopEntry>)> {
     use std::os::unix::fs::PermissionsExt;
-    let local = data_home(&home()).join("kio/servicemenus");
+    let local = data_home().join("kio/servicemenus");
     let dirs = std::iter::once(local.clone()).chain(
-        data_dirs()
+        ctappearance::xdg::data_dirs()
             .into_iter()
             .map(|dir| dir.join("kio/servicemenus")),
     );
@@ -226,16 +201,12 @@ fn read_service_menus() -> Vec<(Vec<String>, Vec<DesktopEntry>)> {
     .collect()
 }
 
-fn data_home(home: &Path) -> PathBuf {
-    env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"))
+fn data_home() -> PathBuf {
+    ctappearance::xdg::data_home().unwrap_or_else(home)
 }
 
 pub fn places(home: &Path) -> Vec<Place> {
-    let file =
-        std::fs::read_to_string(config_home(home).join("user-dirs.dirs")).unwrap_or_default();
+    let file = std::fs::read_to_string(config_home().join("user-dirs.dirs")).unwrap_or_default();
     let dirs = xdg::user_dirs(&file, home);
     let dir = |name: &str| {
         dirs.iter()
@@ -249,7 +220,7 @@ pub fn places(home: &Path) -> Vec<Place> {
         (PlaceKind::Movies, dir("VIDEOS")),
         (PlaceKind::Music, dir("MUSIC")),
         (PlaceKind::Pictures, dir("PICTURES")),
-        (PlaceKind::Trash, Some(data_home(home).join("Trash/files"))),
+        (PlaceKind::Trash, Some(data_home().join("Trash/files"))),
     ]
     .into_iter()
     .filter_map(|(kind, path)| Some(Place { kind, path: path? }))
@@ -274,38 +245,27 @@ fn gnome_icon_theme() -> Option<String> {
 }
 
 fn gtk_settings_dirs() -> Vec<PathBuf> {
-    std::iter::once(config_home(&home()))
-        .chain(config_dirs())
+    std::iter::once(config_home())
+        .chain(ctappearance::xdg::config_dirs())
         .chain([PathBuf::from("/etc")])
         .flat_map(|dir| ["gtk-4.0", "gtk-3.0"].map(|gtk| dir.join(gtk)))
         .collect()
 }
 
-/// The desktop's icon theme (GTK's `gtk-icon-theme-name`, which Malaysia's settings write, else `hicolor`), the icon
-/// base dirs (`~/.icons`, as GTK also `$XDG_DATA_HOME/icons`, each `$XDG_DATA_DIRS/icons`, pixmaps) and the files
-/// found per (names, size). `watch` reads it again when GTK's settings change.
+/// The desktop's icon theme (GTK's `gtk-icon-theme-name`, which Malaysia's settings write, else GNOME's, else none
+/// and the lookup starts at `hicolor`), and the files found per (names, size). `watch` reads it again when GTK's
+/// settings change.
 struct IconTheme {
-    name: String,
+    name: Option<String>,
     icons: Icons,
     found: HashMap<(Vec<String>, u32), Option<PathBuf>>,
 }
 
 impl IconTheme {
     fn read() -> Self {
-        let name = gtk_settings_dirs()
-            .iter()
-            .find_map(|dir| {
-                let groups = xdg::key_file(&read_text(&dir.join("settings.ini"))?);
-                xdg::group(&groups, "Settings")?
-                    .get("gtk-icon-theme-name")
-                    .map(str::to_owned)
-            })
-            .or_else(gnome_icon_theme)
-            // GTK 4's own default when nothing names a theme; the lookup still ends in hicolor.
-            .unwrap_or_else(|| "Adwaita".to_owned());
         Self {
-            name,
-            icons: Icons::new(icon_theme_dirs()),
+            name: icon_theme::user_theme().or_else(gnome_icon_theme),
+            icons: Icons::new(icon_theme::base_dirs()),
             found: HashMap::new(),
         }
     }
@@ -319,7 +279,7 @@ impl IconTheme {
                     &names.iter().map(String::as_str).collect::<Vec<_>>(),
                     size,
                     1,
-                    name,
+                    name.as_deref(),
                 )
             })
             .clone()
@@ -328,12 +288,7 @@ impl IconTheme {
 
 /// The icon base dirs, as the Icon Theme spec's lookup searches them.
 pub fn icon_theme_dirs() -> Vec<PathBuf> {
-    let home = home();
-    [home.join(".icons"), data_home(&home).join("icons")]
-        .into_iter()
-        .chain(data_dirs().into_iter().map(|dir| dir.join("icons")))
-        .chain([PathBuf::from("/usr/share/pixmaps")])
-        .collect()
+    icon_theme::base_dirs()
 }
 
 static ICONS: LazyLock<Mutex<IconTheme>> = LazyLock::new(|| Mutex::new(IconTheme::read()));
@@ -374,7 +329,7 @@ static SPECIAL_FOLDERS: LazyLock<Vec<(PathBuf, &str)>> = LazyLock::new(|| {
         ("VIDEOS", "folder-videos"),
         ("PROJECTS", "folder-projects"),
     ];
-    let file = read_text(&config_home(&home).join("user-dirs.dirs")).unwrap_or_default();
+    let file = read_text(&config_home().join("user-dirs.dirs")).unwrap_or_default();
     xdg::user_dirs(&file, &home)
         .into_iter()
         .filter_map(|(key, dir)| Some((dir, names.iter().find(|(name, _)| *name == key)?.1)))
@@ -387,7 +342,7 @@ static SPECIAL_FOLDERS: LazyLock<Vec<(PathBuf, &str)>> = LazyLock::new(|| {
 
 fn icon_names(path: &Path) -> Vec<String> {
     if path.is_dir() {
-        let trash = data_home(&home()).join("Trash/files");
+        let trash = data_home().join("Trash/files");
         let special = if path == trash {
             let full = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
             Some(if full {
@@ -411,10 +366,7 @@ fn icon_names(path: &Path) -> Vec<String> {
 }
 
 fn cache_home() -> PathBuf {
-    env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home().join(".cache"))
+    ctappearance::xdg::cache_home().unwrap_or_else(home)
 }
 
 fn modified_seconds(path: &Path) -> Option<String> {
@@ -506,8 +458,8 @@ static THUMBNAILER: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
 // The `.thumbnailer` entries of the data dirs, the user's first; a file name hides the same name in later dirs.
 static THUMBNAILERS: LazyLock<Vec<thumbnails::Thumbnailer>> = LazyLock::new(|| {
     let mut names = HashSet::new();
-    std::iter::once(data_home(&home()))
-        .chain(data_dirs())
+    std::iter::once(data_home())
+        .chain(ctappearance::xdg::data_dirs())
         .filter_map(|dir| fs::read_dir(dir.join("thumbnailers")).ok())
         .flatten()
         .flatten()
@@ -538,9 +490,9 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
     };
     let mime = mime_type(path);
     let picture = PICTURES.contains(&mime.as_str());
-    let pdf = mime == "application/pdf" && SANDBOX.is_some();
+    let pdf = mime == "application/pdf" && sandbox::available();
     let thumbnailer = THUMBNAILERS.iter().find(|entry| {
-        SANDBOX.is_some()
+        sandbox::available()
             && !pdf
             && entry.mime_types.contains(&mime)
             && entry.try_exec.as_deref().is_none_or(installed)
@@ -583,12 +535,15 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
         .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
         .and_then(|png| cache::with_keys(&png, &uri, &mtime));
     match made {
-        Some(png) => save(&cache.join(flavor), &name, &png).is_ok(),
+        // The spec's 0700 dirs and 0600 files, replaced whole so a reader never sees half a PNG.
+        Some(png) => {
+            ctappearance::replace_file(&cache.join(flavor).join(&name), &png, 0o600).is_ok()
+        }
         None => {
-            let _ = save(
-                &cache.join("fail").join(FAIL_DIR),
-                &name,
+            let _ = ctappearance::replace_file(
+                &cache.join("fail").join(FAIL_DIR).join(&name),
                 &cache::failure(&uri, &mtime),
+                0o600,
             );
             false
         }
@@ -647,124 +602,18 @@ fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
     bk::symbol::overlay_image(&page, pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
 }
 
-// A thumbnailer parses untrusted files, so it runs only in bubblewrap, with no network and no home: it sees the
-// system dirs, the file and the dir it writes to (docs/linux-integration.md §4). Without a working bwrap, files
-// that need one keep their type icons.
-// The probe runs `true` in the same sandbox, so a bwrap that cannot build it marks no file as failed.
-static SANDBOX: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    let bwrap = program_path("bwrap")?;
-    let probe = program_path("true")?;
-    sandbox(&bwrap, &probe)
-        .arg("--")
-        .arg(&probe)
-        .status()
-        .ok()?
-        .success()
-        .then_some(bwrap)
-});
-const SYSTEM_DIRS: [&str; 7] = [
-    "/usr",
-    "/etc",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib64",
-    "/nix/store",
-];
-
-fn sandbox(bwrap: &Path, program: &Path) -> Command {
-    let mut command = Command::new(bwrap);
-    command.args(
-        SYSTEM_DIRS
-            .iter()
-            .flat_map(|dir| ["--ro-bind-try", dir, dir]),
-    );
-    // A program outside them, as a Nix profile link, is bound at its own path, not resolved: a link into a
-    // multi-call binary runs by its name.
-    if !SYSTEM_DIRS.iter().any(|dir| program.starts_with(dir)) {
-        command.arg("--ro-bind").args([program, program]);
-    }
-    // Only PATH passes in: the app's environment may hold secrets, and a nix shell's LD_LIBRARY_PATH breaks loaders.
-    command
-        .args(["--clearenv", "--setenv", "PATH"])
-        .arg(env::var_os("PATH").unwrap_or_default())
-        .args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"])
-        .args(["--unshare-all", "--die-with-parent", "--new-session"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Fontconfig's file names the fonts that draw a PDF's text when it embeds none.
-    if let Some(fonts) = env::var_os("FONTCONFIG_FILE") {
-        command.args(["--setenv", "FONTCONFIG_FILE"]).arg(fonts);
-    }
-    command
-}
+// A thumbnailer parses untrusted files, so it runs only in BK's bubblewrap sandbox (docs/linux-integration.md §4).
+// Without a working bwrap, files that need one keep their type icons.
 fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) -> Option<Vec<u8>> {
     let program = program_path(entry.exec.first()?)?;
     // Some thumbnailers read the type from the extension.
     let input = match path.extension() {
-        Some(extension) => PathBuf::from("/tmp/input").with_extension(extension),
-        None => PathBuf::from("/tmp/input"),
+        Some(extension) => Path::new(sandbox::INPUT).with_extension(extension),
+        None => PathBuf::from(sandbox::INPUT),
     };
-    let output = Path::new("/tmp/out/thumbnail.png");
-    let arguments = entry.arguments(pixels, &bk::portal::file_uri(&input), &input, output);
-    let work = work_dir("thumbnail")?;
-    let png = run_sandboxed(
-        &program,
-        arguments.get(1..)?,
-        path,
-        &input,
-        &work,
-        Stdio::null(),
-    )
-    .then(|| fs::read(work.join("thumbnail.png")).ok())
-    .flatten();
-    let _ = fs::remove_dir_all(&work);
-    png
-}
-
-// A private dir for one sandboxed run's output, in the user's own cache, not the shared /tmp, where another user
-// could make the dir first and read or swap what it holds.
-fn work_dir(name: &str) -> Option<PathBuf> {
-    // The pager and the thumbnail worker run at once: each run needs a dir of its own.
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    let run = RUNS.fetch_add(1, Ordering::Relaxed);
-    let work = cache_home().join(format!("fushi-{name}-{}-{run}", std::process::id()));
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&work)
-        .ok()?;
-    Some(work)
-}
-
-/// Runs `program` in the sandbox on `path`, bound read-only at `input`, with `work` writable at `/tmp/out` and its
-/// standard output sent to `stdout`. True when it exits successfully in time (`pdf_page::finished`).
-fn run_sandboxed(
-    program: &Path,
-    arguments: &[impl AsRef<std::ffi::OsStr>],
-    path: &Path,
-    input: &Path,
-    work: &Path,
-    stdout: Stdio,
-) -> bool {
-    let Some(bwrap) = SANDBOX.as_ref() else {
-        return false;
-    };
-    let spawned = sandbox(bwrap, program)
-        .arg("--ro-bind")
-        .args([path, input])
-        .arg("--bind")
-        .args([work, Path::new("/tmp/out")])
-        .arg("--")
-        .arg(program)
-        .args(arguments)
-        .stdout(stdout)
-        .spawn();
-    let Ok(mut child) = spawned else {
-        return false;
-    };
-    pdf_page::finished(&mut child)
+    let output = Path::new(sandbox::OUTPUT).join("thumbnail.png");
+    let arguments = entry.arguments(pixels, &bk::portal::file_uri(&input), &input, &output);
+    sandbox::run(&program, arguments.get(1..)?, path, &input)?.read("thumbnail.png")
 }
 
 // Each PDF's page count from its thumbnail's render, so hovering its icon needs no render of its own.
@@ -787,43 +636,9 @@ pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     Some((bk::symbol::icon_mode(&png, pixels)?, pages))
 }
 
-// Fushi itself renders the page (`pdf_page::RENDER_PDF`), re-run inside the sandbox on the file bound read-only.
+// Fushi itself renders the page (`sandbox::RENDER_PDF`), re-run inside the sandbox on the file bound read-only.
 fn render_pdf(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
-    let program = env::current_exe().ok()?;
-    let input = Path::new("/tmp/input.pdf");
-    let work = work_dir(&format!("page-{index}-{pixels}"))?;
-    let arguments = pdf_page::arguments(input, index, pixels, Path::new("/tmp/out/page.png"));
-    let rendered = fs::File::create(work.join("pages"))
-        .is_ok_and(|out| run_sandboxed(&program, &arguments, path, input, &work, out.into()));
-    let found = rendered
-        .then(|| {
-            let pages = fs::read_to_string(work.join("pages"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
-            Some((fs::read(work.join("page.png")).ok()?, pages))
-        })
-        .flatten();
-    let _ = fs::remove_dir_all(&work);
-    found
-}
-
-// The spec's 0700 dirs and 0600 files, written then renamed so a reader never sees half a PNG.
-fn save(dir: &Path, name: &str, png: &[u8]) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    let partial = dir.join(format!("{name}.fushi-{}", std::process::id()));
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&partial)?
-        .write_all(png)?;
-    fs::rename(partial, dir.join(name))
+    sandbox::render_pdf_page(&env::current_exe().ok()?, path, index, pixels)
 }
 
 /// The PNG or SVG bytes of the icon for `path`, `size` pixels square: a file's thumbnail, as Finder previews
@@ -855,8 +670,8 @@ pub fn app_icon_document(path: &Path) -> Option<PathBuf> {
         .icon
         .filter(|icon| !icon.contains('/'));
     let found = name.and_then(|name| {
-        std::iter::once(data_home(&home()))
-            .chain(data_dirs())
+        std::iter::once(data_home())
+            .chain(ctappearance::xdg::data_dirs())
             .map(|dir| dir.join(format!("icons/hicolor/scalable/apps/{name}.icon")))
             .find(|document| document.join("icon.json").is_file())
     });
@@ -1124,7 +939,7 @@ fn levels() -> Vec<mimeapps::Level> {
                 .extension()
                 .is_some_and(|extension| extension == "desktop")
             {
-                let id = desktop_entry::id(applications, &path);
+                let id = ctappearance::desktop_entry::id(applications, &path);
                 if let Some(id) = id {
                     let text = read_text(&path).unwrap_or_default();
                     let entry = DesktopEntry::parse(id.clone(), path.clone(), &text, languages);
@@ -1133,14 +948,13 @@ fn levels() -> Vec<mimeapps::Level> {
             }
         }
     }
-    let home = home();
     let names = mimeapps::list_names(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     let languages = languages();
     mimeapps::level_dirs(
-        config_home(&home),
-        &config_dirs(),
-        data_home(&home),
-        &data_dirs(),
+        config_home(),
+        &ctappearance::xdg::config_dirs(),
+        data_home(),
+        &ctappearance::xdg::data_dirs(),
     )
     .into_iter()
     .map(|(dir, has_entries)| {
@@ -1166,20 +980,6 @@ fn levels() -> Vec<mimeapps::Level> {
 
 fn installed(program: &str) -> bool {
     program_path(program).is_some()
-}
-
-/// Where `program` runs from: itself when it holds a `/`, else the first executable of that name in `PATH`.
-fn program_path(program: &str) -> Option<PathBuf> {
-    let executable = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    };
-    if program.contains('/') {
-        return executable(Path::new(program)).then(|| PathBuf::from(program));
-    }
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|path| executable(path))
 }
 
 // shortcut: Terminal=true apps are left out until the Terminal Intent spec (draft) settles which terminal runs them.
@@ -1295,10 +1095,10 @@ fn app_entry(path: &Path) -> Option<DesktopEntry> {
     {
         return None;
     }
-    let dirs: Vec<PathBuf> = std::iter::once(data_home(&home()))
-        .chain(data_dirs())
+    let dirs: Vec<PathBuf> = std::iter::once(data_home())
+        .chain(ctappearance::xdg::data_dirs())
         .collect();
-    if !desktop_entry::is_authorized(path, &dirs) {
+    if !ctappearance::desktop_entry::is_authorized(path, &dirs) {
         return None;
     }
     let text = read_text(path)?;
@@ -1313,7 +1113,10 @@ pub const LISTS_APPLICATIONS: bool = true;
 pub fn installed_apps() -> Vec<PathBuf> {
     let levels = levels();
     let desktops = xdg::list(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(), ':');
-    let apps = desktop_entry::listed(levels.iter().flat_map(|level| &level.entries), &desktops);
+    let apps = ctappearance::desktop_entry::listed(
+        levels.iter().flat_map(|level| &level.entries),
+        &desktops,
+    );
     // A packaged app's entry is often a link into the package; the file itself carries no alias badge.
     apps.into_iter()
         .filter(|entry| usable(entry))
@@ -1342,10 +1145,10 @@ fn terminal(levels: &[mimeapps::Level]) -> Option<DesktopEntry> {
         .into_iter()
         .map(|name| name.replace("mimeapps.list", "xdg-terminals.list"))
         .collect::<Vec<_>>();
-    let dirs = std::iter::once(config_home(&home()))
-        .chain(config_dirs())
+    let dirs = std::iter::once(config_home())
+        .chain(ctappearance::xdg::config_dirs())
         .chain(
-            data_dirs()
+            ctappearance::xdg::data_dirs()
                 .into_iter()
                 .map(|dir| dir.join("xdg-terminal-exec")),
         );
@@ -1442,7 +1245,7 @@ pub fn open_with(path: &Path, app: &App) -> io::Result<()> {
 /// Makes `app` the default for `path`'s type in the user's `mimeapps.list`, as Get Info's Change All… does; Linux
 /// has no per-file choice (docs/linux-integration.md §10).
 pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {
-    let config = config_home(&home());
+    let config = config_home();
     let mime = mime_type(path);
     // The desktop-specific lists are read first, so one that names another default would keep winning.
     let desktops = mimeapps::list_names(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
@@ -1451,20 +1254,12 @@ pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {
         if let Some(text) =
             read_text(&file).and_then(|text| mimeapps::without_default(&text, &mime))
         {
-            replace_text(&file, &text)?;
+            ctappearance::replace_file(&file, text.as_bytes(), 0o644)?;
         }
     }
     let file = config.join("mimeapps.list");
     let changed = mimeapps::with_default(&read_text(&file).unwrap_or_default(), &mime, &app.id);
-    fs::create_dir_all(&config)?;
-    replace_text(&file, &changed)
-}
-
-/// A temporary file renamed over the old one, so a reader never sees half the file.
-fn replace_text(file: &Path, text: &str) -> io::Result<()> {
-    let temporary = file.with_extension("list.fushi");
-    fs::write(&temporary, text)?;
-    fs::rename(&temporary, file)
+    ctappearance::replace_file(&file, changed.as_bytes(), 0o644)
 }
 
 /// The desktop's app chooser for `path`, through the OpenURI portal, as Finder's Open With ▸ Other….
@@ -1510,7 +1305,7 @@ fn copy_user_attributes(from: &Path, to: &Path) -> io::Result<()> {
 
 /// GTK's bookmarks file, which holds the sidebar's user favorites (docs/linux-integration.md §1).
 pub fn bookmarks_file() -> PathBuf {
-    config_home(&home()).join("gtk-3.0").join("bookmarks")
+    config_home().join("gtk-3.0").join("bookmarks")
 }
 
 /// What a name cannot hold: the path separator and NUL; a colon is an ordinary character on Linux.
@@ -1520,7 +1315,7 @@ pub const FORBIDDEN_IN_NAMES: &[char] = &['/', '\0'];
 const RECENTS_APP: (&str, &str) = ("Fushi", "fushi %u");
 
 fn recents_file() -> PathBuf {
-    data_home(&home()).join("recently-used.xbel")
+    data_home().join("recently-used.xbel")
 }
 
 fn add_recent(path: &Path, mime: &str) {
@@ -1540,17 +1335,8 @@ fn add_recent(path: &Path, mime: &str) {
         RECENTS_APP,
         &xbel::iso8601(now()),
     );
-    // A temporary file renamed over the old one, as GLib's g_file_set_contents, so readers never see half a file.
-    let temporary = file.with_extension("xbel.fushi");
-    let written = file
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::write(&temporary, xbel::write(&bookmarks)))
-        .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600)))
-        .and_then(|()| fs::rename(&temporary, &file));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    // Private, as GLib's g_file_set_contents writes it.
+    let _ = ctappearance::replace_file(&file, xbel::write(&bookmarks).as_bytes(), 0o600);
 }
 
 /// The files of the Recents place, newest first: what GTK lists from `recently-used.xbel`.
@@ -1959,7 +1745,7 @@ pub fn computer_name() -> String {
 pub const SAVED_SEARCH_EXTENSION: &str = "fushi-search";
 
 pub fn saved_searches_dir() -> PathBuf {
-    data_home(&home()).join("fushi").join("saved-searches")
+    data_home().join("fushi").join("saved-searches")
 }
 
 pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
@@ -2174,8 +1960,8 @@ pub fn hidden_flag(_metadata: &std::fs::Metadata) -> bool {
 
 /// Moves `path` into its freedesktop trash and returns where it lies there.
 pub fn trash(path: &Path) -> std::io::Result<PathBuf> {
-    let home = env::var_os("HOME").ok_or(std::io::ErrorKind::NotFound)?;
-    crate::platform::trash::put(path, &data_home(Path::new(&home)).join("Trash"))
+    let data = ctappearance::xdg::data_home().ok_or(std::io::ErrorKind::NotFound)?;
+    crate::platform::trash::put(path, &data.join("Trash"))
 }
 
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to`.

@@ -70,7 +70,7 @@ This rule replaces any other commit rule.
    **Exception:** a gap inside BK's own internals or platform backends (the
    macOS menu bar, a callback on an existing control) cannot be prototyped
    from the app. It goes straight into BK; the Fushi commit names it.
-3. **The fewest dependencies possible.** Today: `bk`, `i18n-embed`,
+3. **The fewest dependencies possible.** Today: `bk`, `ctappearance`, `i18n-embed`,
    `i18n-embed-fl`, `rust-embed`, `libc`, `serde`, `serde_json` (the icon
    theme's folder palette), `torin`, and `flate2` and `crc32fast` (ZIP and
    thumbnail PNGs); on Linux only `nix` (inotify), `quick-xml` (MIME comments,

@@ -262,15 +262,15 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
   `hicolor` is the last fallback.
 - **Theme.** Malaysia's theme is `malaysia-icon-theme` (BK ADR 0081). Fushi
   reads its `index.theme`, follows `Inherits`, then `hicolor`.
-- **Fushi.** `src/platform/icon_theme.rs` does the lookup for `platform::icon`.
+- **Fushi.** BK's `ctappearance::icon_theme` does the lookup for `platform::icon`.
   The theme name is GTK's `gtk-icon-theme-name` in `settings.ini`, which
   Malaysia's settings and KDE Plasma write; else GNOME's GSettings key
-  `org.gnome.desktop.interface icon-theme`, read with `gsettings`; else
-  `Adwaita`, GTK 4's default ([gtk-settings]). The base dirs add
+  `org.gnome.desktop.interface icon-theme`, read with `gsettings`; else none,
+  and the lookup starts at `hicolor`, as the spec asks ([gtk-settings]). The base dirs add
   `$XDG_DATA_HOME/icons` after `~/.icons`, as GTK does. XPM is skipped: BK decodes only PNG and SVG.
   BK's `use_artwork(path)` loads the chosen file off the main thread with a
   cache (`crates/bk/src/media.rs`).
-- **BK.** Stays in Fushi: BK ADR 0081 says the kit does not read the theme.
+- **BK.** `ctappearance::icon_theme` finds the file; drawing it stays in the app (BK ADR 0081).
 
 **Special folders.**
 
@@ -348,7 +348,7 @@ thumbnail.
 6. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
    `$XDG_DATA_HOME/thumbnailers`, then `$XDG_DATA_DIRS/thumbnailers` (a file
    name hides the same name later), whose `TryExec` is installed. It runs in
-   `bwrap` with `--unshare-all` (no network), no environment but `PATH`, a
+   BK's `simple::thumbnailing::sandbox`: `bwrap` with `--unshare-all` (no network), no environment but `PATH`, a
    private `/proc`, the system
    dirs and the program read-only, the file at `/tmp/input.<extension>` and an
    output dir (made in `$XDG_CACHE_HOME`, never the shared `/tmp`), and is
@@ -359,11 +359,13 @@ thumbnail.
    `gsf-office-thumbnailer`) get their thumbnails this way.
    PDFs skip the thumbnailers: BK's renderer (`simple::thumbnailing`, written
    from scratch on Skia, [BK-thumbnails]) draws them. Fushi runs itself as
-   `fushi --render-pdf FILE PAGE PIXELS OUT` (`src/platform/pdf_page.rs`) in
-   the same sandbox, with the same 30 s limit, so a hostile PDF can crash or
+   `fushi --render-pdf FILE PAGE PIXELS OUT` (`sandbox::render_pdf_page`) in
+   the same sandbox, with 1 GiB of address space, with the same 30 s limit, so a hostile PDF can crash or
    hang only the child. The child prints the page count. BK also ships
-   `bk-thumbnailer` and its `.thumbnailer` entry for other file managers.
-7. Writes follow the spec: a temp file renamed in place, dirs 0700, files 0600.
+   `bk-thumbnailer`, which reads PDFs only through the same sandbox, and its
+   `.thumbnailer` entry for other file managers.
+7. Writes follow the spec through `ctappearance::replace_file`: a new temp
+   file synced and renamed in place, dirs 0700, files 0600.
    A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
 8. MD5: written from RFC 1321 in BK's `simple::thumbnailing::cache` and tested with the
    RFC's own vectors ([rfc1321]).
@@ -464,8 +466,8 @@ thumbnail.
 - **xdg-open.** On an unknown desktop it runs its generic path,
   `xdg-mime query default`, which reads `mimeapps.list` ([xdg-open]). When
   Fushi writes that file, `xdg-open` agrees with it.
-- **Fushi.** `src/platform/desktop_entry.rs` and `src/platform/mimeapps.rs`
-  back `platform::open`, `open_with_apps`, `open_with` and Get Info's Change
+- **Fushi.** BK's `ctappearance::desktop_entry` (parsing, `Exec` argv,
+  `is_authorized`) and `src/platform/mimeapps.rs` back `platform::open`, `open_with_apps`, `open_with` and Get Info's Change
   All… (`set_default_app`, which writes `[Default Applications]` in
   `$XDG_CONFIG_HOME/mimeapps.list`). A desktop-specific
   list only sets defaults. Terminal apps are hidden until the Terminal Intent

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, Metadata};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -302,34 +302,13 @@ fn worker(jobs: Arc<Mutex<Receiver<Work>>>, engine: Sender<Message>) {
     }
 }
 
-/// Writes `bytes` over `file` so a crash leaves the old file or the new one, never a mix: a private temporary
-/// file, fsync, rename, fsync of the folder.
+/// Writes `bytes` over `file` so a crash leaves the old file or the new one, never a mix, in a folder only its owner
+/// reads.
 fn write_atomic(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    ctappearance::create_private_dir(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    let mut temporary = file.as_os_str().to_owned();
-    temporary.push(format!(".tmp{}", std::process::id()));
-    let temporary = PathBuf::from(temporary);
-    let written = (|| {
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        out.write_all(bytes)?;
-        out.sync_all()?;
-        fs::rename(&temporary, file)?;
-        fs::File::open(dir)?.sync_all()
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    ctappearance::replace_file(file, bytes, 0o600)
 }
 
 /// Deletes index files of volumes not seen for `STALE_FILE` and temporary files a crash left behind.

@@ -10,7 +10,6 @@ mod linux;
 mod linux_index;
 #[cfg(target_os = "macos")]
 mod macos;
-pub mod pdf_page;
 #[cfg(target_os = "linux")]
 mod udisks;
 
@@ -20,7 +19,6 @@ mod desktop_entry;
 #[cfg(any(target_os = "linux", test))]
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
-mod icon_theme;
 #[cfg(any(target_os = "linux", test))]
 mod index_rules;
 #[cfg(any(target_os = "linux", test))]

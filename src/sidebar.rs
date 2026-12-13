@@ -473,11 +473,11 @@ fn placed(favorites: Vec<PathBuf>, at: usize, paths: &[PathBuf]) -> Vec<PathBuf>
 fn set_favorites(favorites: Vec<PathBuf>) -> io::Result<()> {
     let file = platform::bookmarks_file();
     let contents = read_bookmarks()?;
-    // A temporary file renamed over the old one, so GTK never reads half of it.
-    let temporary = file.with_extension("fushi");
-    fs::create_dir_all(file.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    fs::write(&temporary, bookmarks::write(&contents, &favorites))?;
-    fs::rename(&temporary, &file)?;
+    ctappearance::replace_file(
+        &file,
+        bookmarks::write(&contents, &favorites).as_bytes(),
+        0o644,
+    )?;
     WATCHERS.with(|watchers| {
         watchers
             .borrow()
