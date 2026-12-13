@@ -1735,7 +1735,7 @@ const DESKTOP_LABEL_SHADOW: ShadowStyle = ShadowStyle {
 };
 
 fn icon_view(
-    (items, shown_details): (&[Item], &ShownDetails),
+    (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     icon_size: f32,
@@ -1778,31 +1778,39 @@ fn icon_view(
                     }
                     _ => view,
                 };
-                let image = listed_image(item, icon_size, options.icon_preview);
-                match options.icon_preview && !item.is_dir {
-                    true => view.item(
-                        PageArrows {
-                            path: item.path.clone(),
-                            size: icon_size,
-                            image: image.into_element(),
-                            shown: icons::generation(),
-                        },
-                        item.display.clone(),
-                    ),
-                    false => view.item(image, item.display.clone()),
-                }
+                view.items([item.display.clone()])
             },
         )
-        .tag_dots(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| tags::dots(&shown_details.tags(index, item)))
-                .collect(),
-        )
-        .item_info(match options.item_info {
-            true => items.iter().map(view_options::item_info).collect(),
-            false => Vec::new(),
+        // A tile keeps only its name: the view asks the rest of the tiles it mounts.
+        .icons({
+            let items = items.clone();
+            move |index| {
+                let item = &items[index];
+                let image = listed_image(item, icon_size, options.icon_preview);
+                match options.icon_preview && !item.is_dir {
+                    true => PageArrows {
+                        path: item.path.clone(),
+                        size: icon_size,
+                        image: image.into_element(),
+                        shown: icons::generation(),
+                    }
+                    .into_element(),
+                    false => image.into_element(),
+                }
+            }
+        })
+        .tag_dots({
+            let (items, shown_details) = (items.clone(), shown_details.clone());
+            move |index| tags::dots(&shown_details.tags(index, &items[index]))
+        })
+        .item_info({
+            let items = items.clone();
+            move |index| {
+                options
+                    .item_info
+                    .then(|| view_options::item_info(&items[index]))
+                    .flatten()
+            }
         })
         .selection(selection)
         .primary_action(open)
