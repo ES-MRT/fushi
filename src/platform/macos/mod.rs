@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::io;
+use std::fs;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, Weak};
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColorSpace, NSFont,
-    NSGraphicsContext, NSImage, NSPDFImageRep, NSWorkspace,
+    NSGraphicsContext, NSImage, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDictionary, NSFileManager, NSMetadataItem,
@@ -26,6 +27,7 @@ use objc2_foundation::{
 use crate::folder_style::Adornment;
 use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
+use crate::platform::pdf_page;
 use crate::platform::{App, Ask, ShowRequest, Volume};
 use crate::search::{Comparison, Criterion, DateField, Kind, Query, iso_date};
 use crate::tags::TagColor;
@@ -305,28 +307,35 @@ pub fn picture(path: &Path, size: u32, filled: bool) -> Option<Vec<u8>> {
 }
 
 /// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
-/// arrows show them: QLThumbnailGenerator has no page, so AppKit's NSPDFImageRep draws it. None for another type.
-/// Blocks: call it off the UI thread.
+/// arrows show them: QLThumbnailGenerator has no page, so BK's renderer draws it in a child process, as on Linux
+/// (`pdf_page::RENDER_PDF`). None for another type. Blocks: call it off the UI thread.
 pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
+    static RUNS: AtomicU32 = AtomicU32::new(0);
     if !path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
     {
         return None;
     }
-    let data = NSData::dataWithContentsOfFile(&NSString::from_str(path.to_str()?))?;
-    let pdf = NSPDFImageRep::imageRepWithData(&data)?;
-    let pages = u32::try_from(pdf.pageCount())
-        .ok()
-        .filter(|pages| index < *pages)?;
-    pdf.setCurrentPage(index as isize);
-    let image = NSImage::initWithSize(NSImage::alloc(), pdf.bounds().size);
-    image.addRepresentation(&pdf);
-    // As QuickLook's icon mode draws the first page, on white paper: a PDF leaves what it does not paint transparent.
-    Some((
-        bk::symbol::icon_mode(&natural_png(&image, pixels)?, pixels)?,
-        pages,
-    ))
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let output = std::env::temp_dir().join(format!("fushi-page-{}-{run}.png", std::process::id()));
+    let mut child = Command::new(std::env::current_exe().ok()?)
+        .args(pdf_page::arguments(path, index, pixels, &output))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let rendered = pdf_page::finished(&mut child);
+    let mut pages = String::new();
+    let counted = child
+        .stdout
+        .take()
+        .is_some_and(|mut out| out.read_to_string(&mut pages).is_ok());
+    let png = fs::read(&output).ok();
+    let _ = fs::remove_file(&output);
+    let pages = pages.trim().parse().ok().filter(|_| rendered && counted)?;
+    Some((bk::symbol::icon_mode(&png?, pixels)?, pages))
 }
 
 // Asks QLThumbnailGenerator for a thumbnail off the UI thread: in icon mode as Finder's icon preview, landing in

@@ -25,7 +25,9 @@ use crate::platform::{
 use i18n_embed::LanguageLoader;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use simple::thumbnailing::cache;
 // As modules they would clash with `recents()`, `volumes()` and `thumbnail()` below.
+use crate::platform::pdf_page;
 use crate::platform::recents as xbel;
 use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
@@ -437,11 +439,11 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
     let mtime = modified_seconds(path)?;
     let cache = cache_home();
     let uri = bk::portal::file_uri(path);
-    let found = thumbnails::candidates(&cache, &uri, size)
+    let found = cache::candidates(&cache, &uri, size)
         .into_iter()
         .find_map(|file| {
             let png = fs::read(file).ok()?;
-            thumbnails::is_current(&png, &uri, &mtime).then_some(png)
+            cache::is_current(&png, &uri, &mtime).then_some(png)
         });
     // The spec forbids thumbnails of thumbnails.
     if found.is_none()
@@ -530,21 +532,23 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
     };
     let mime = mime_type(path);
     let picture = PICTURES.contains(&mime.as_str());
+    let pdf = mime == "application/pdf" && SANDBOX.is_some();
     let thumbnailer = THUMBNAILERS.iter().find(|entry| {
         SANDBOX.is_some()
+            && !pdf
             && entry.mime_types.contains(&mime)
             && entry.try_exec.as_deref().is_none_or(installed)
     });
     let text = thumbnailer.is_none() && MIME.is_a(&mime, "text/plain");
-    if !picture && !text && thumbnailer.is_none() {
+    if !picture && !text && !pdf && thumbnailer.is_none() {
         return false;
     }
     let uri = bk::portal::file_uri(path);
     let cache = cache_home().join("thumbnails");
-    let name = thumbnails::name(&uri);
-    let (flavor, pixels) = thumbnails::flavor(size);
+    let name = cache::name(&uri);
+    let (flavor, pixels) = cache::flavor(size);
     let current =
-        |file: PathBuf| fs::read(file).is_ok_and(|png| thumbnails::is_current(&png, &uri, &mtime));
+        |file: PathBuf| fs::read(file).is_ok_and(|png| cache::is_current(&png, &uri, &mtime));
     // Another size of the same flavor may have made it already.
     if current(cache.join(flavor).join(&name)) {
         return true;
@@ -561,15 +565,20 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
         .then(|| bk::symbol::fit_png(&fs::read(path).ok()?, pixels))
         .flatten()
         .or_else(|| text.then(|| text_page(path, pixels)).flatten())
+        .or_else(|| {
+            pdf.then(|| render_pdf(path, 0, pixels))
+                .flatten()
+                .map(|(png, _)| png)
+        })
         .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
-        .and_then(|png| thumbnails::with_keys(&png, &uri, &mtime));
+        .and_then(|png| cache::with_keys(&png, &uri, &mtime));
     match made {
         Some(png) => save(&cache.join(flavor), &name, &png).is_ok(),
         None => {
             let _ = save(
                 &cache.join("fail").join(FAIL_DIR),
                 &name,
-                &thumbnails::failure(&uri, &mtime),
+                &cache::failure(&uri, &mtime),
             );
             false
         }
@@ -603,7 +612,7 @@ fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
         PAGE_COLUMNS,
         folded,
     );
-    let page = bk::symbol::icon_mode(&thumbnails::blank_page(across, down), pixels)?;
+    let page = bk::symbol::icon_mode(&simple::thumbnailing::blank_page(across, down), pixels)?;
     // `overlay_text` paints in SkParagraph's default white, so its picture serves as a mask laid on the page in ink.
     let mask =
         bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), PAGE_TEXT_SIZE)?;
@@ -657,11 +666,12 @@ fn sandbox(bwrap: &Path, program: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Fontconfig's file names the fonts that draw a PDF's text when it embeds none.
+    if let Some(fonts) = env::var_os("FONTCONFIG_FILE") {
+        command.args(["--setenv", "FONTCONFIG_FILE"]).arg(fonts);
+    }
     command
 }
-// A thumbnailer that hangs is killed, so the queue moves on.
-const THUMBNAILER_TIMEOUT: Duration = Duration::from_secs(30);
-
 fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) -> Option<Vec<u8>> {
     let program = program_path(entry.exec.first()?)?;
     // Some thumbnailers read the type from the extension.
@@ -699,7 +709,7 @@ fn work_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Runs `program` in the sandbox on `path`, bound read-only at `input`, with `work` writable at `/tmp/out` and its
-/// standard output sent to `stdout`. True when it exits successfully within `THUMBNAILER_TIMEOUT`.
+/// standard output sent to `stdout`. True when it exits successfully in time (`pdf_page::finished`).
 fn run_sandboxed(
     program: &Path,
     arguments: &[impl AsRef<std::ffi::OsStr>],
@@ -724,58 +734,40 @@ fn run_sandboxed(
     let Ok(mut child) = spawned else {
         return false;
     };
-    let deadline = Instant::now() + THUMBNAILER_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+    pdf_page::finished(&mut child)
 }
 
 /// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
-/// arrows show them: the Thumbnail Managing Standard has no page, so poppler's `pdfinfo` and `pdftoppm` run in the
-/// thumbnailers' sandbox (docs/linux-integration.md §4). None for another type, or without poppler or bwrap.
-/// Blocks: call it off the UI thread.
+/// arrows show them: the Thumbnail Managing Standard has no page, so BK's renderer draws it in the thumbnailers'
+/// sandbox (docs/linux-integration.md §4). None for another type, or without bwrap. Blocks: call it off the UI thread.
 pub fn page(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
     if mime_type(path) != "application/pdf" {
         return None;
     }
-    let (info, render) = (program_path("pdfinfo")?, program_path("pdftoppm")?);
-    let document = "/tmp/input.pdf";
-    let input = Path::new(document);
-    let work = work_dir("page")?;
-    let counted = fs::File::create(work.join("info"))
-        .is_ok_and(|out| run_sandboxed(&info, &[document], path, input, &work, out.into()));
-    let pages = counted
-        .then(|| fs::read_to_string(work.join("info")).ok())
-        .flatten()
-        .and_then(|text| thumbnails::pdf_pages(&text))
-        .filter(|pages| index < *pages);
-    let (number, side) = ((index + 1).to_string(), pixels.to_string());
-    let arguments = [
-        "-png",
-        "-singlefile",
-        "-f",
-        &number,
-        "-l",
-        &number,
-        "-scale-to",
-        &side,
-        document,
-        "/tmp/out/page",
-    ];
-    let png = pages
-        .filter(|_| run_sandboxed(&render, &arguments, path, input, &work, Stdio::null()))
-        .and_then(|_| fs::read(work.join("page.png")).ok())
-        .and_then(|png| bk::symbol::icon_mode(&png, pixels));
+    let (png, pages) = render_pdf(path, index, pixels)?;
+    Some((bk::symbol::icon_mode(&png, pixels)?, pages))
+}
+
+// Fushi itself renders the page (`pdf_page::RENDER_PDF`), re-run inside the sandbox on the file bound read-only.
+fn render_pdf(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
+    let program = env::current_exe().ok()?;
+    let input = Path::new("/tmp/input.pdf");
+    let work = work_dir(&format!("page-{index}-{pixels}"))?;
+    let arguments = pdf_page::arguments(input, index, pixels, Path::new("/tmp/out/page.png"));
+    let rendered = fs::File::create(work.join("pages"))
+        .is_ok_and(|out| run_sandboxed(&program, &arguments, path, input, &work, out.into()));
+    let found = rendered
+        .then(|| {
+            let pages = fs::read_to_string(work.join("pages"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            Some((fs::read(work.join("page.png")).ok()?, pages))
+        })
+        .flatten();
     let _ = fs::remove_dir_all(&work);
-    Some((png?, pages?))
+    found
 }
 
 // The spec's 0700 dirs and 0600 files, written then renamed so a reader never sees half a PNG.

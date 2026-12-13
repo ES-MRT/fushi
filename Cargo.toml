@@ -9,6 +9,7 @@ license = "MIT"
 
 [dependencies]
 bk = { git = "https://github.com/HBlanqueto/barrierkit", branch = "main" }
+simple = { git = "https://github.com/HBlanqueto/barrierkit", branch = "main", features = ["thumbnailing"] }
 i18n-embed = { version = "0.16", features = ["fluent-system"] }
 i18n-embed-fl = "0.10"
 crc32fast = "1"

@@ -8,6 +8,7 @@ mod inotify;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod pdf_page;
 #[cfg(target_os = "linux")]
 mod udisks;
 

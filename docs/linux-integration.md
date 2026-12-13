@@ -329,7 +329,7 @@ thumbnail.
 
 1. Look in the cache first, in the flavor at or above the pixels the grid needs
    at the window's scale. A thumbnail counts only when its `Thumb::URI` and
-   `Thumb::MTime` both match the file (`thumbnail::is_current`).
+   `Thumb::MTime` both match the file (BK's `simple::thumbnailing::cache::is_current`).
 2. On a miss, queue the file for one worker thread, so the UI thread never
    decodes. The views draw the type icon meanwhile; `changed_icons` and the icon
    wakers redraw them when the thumbnail lands.
@@ -337,7 +337,7 @@ thumbnail.
    `fail/<app>/` dir, so neither Fushi nor another app's failure is retried
    until the file changes.
 4. Pictures Skia reads (PNG, JPEG, WebP, GIF, BMP, ICO, SVG): BK's
-   `symbol::fit_png` decodes them and scales them down. `thumbnail::with_keys` writes `Thumb::URI` and
+   `symbol::fit_png` decodes them and scales them down. `cache::with_keys` writes `Thumb::URI` and
    `Thumb::MTime` as tEXt chunks right after the header.
 5. Text with no thumbnailer: Finder's page, drawn here (`text_page`). The
    first 4 KiB, cut to 21 lines of 36 characters (`thumbnail::page_text`),
@@ -354,27 +354,29 @@ thumbnail.
    output dir (made in `$XDG_CACHE_HOME`, never the shared `/tmp`), and is
    killed after 30 s. A probe runs `true` in the same
    sandbox first, so a `bwrap` that cannot build it marks no file as failed. A thumbnailer parses untrusted files, so it never runs unsandboxed:
-   without a working `bwrap` the file keeps its type icon. PDFs (Papers or
-   Evince), video (ffmpegthumbnailer, Totem) and office files (GNOME's
-   `gsf-office-thumbnailer`) get their thumbnails this way; a rootless
-   container that cannot mount `/proc` (the podman lab box) has no working
-   `bwrap`, so they keep their type icons there.
+   without a working `bwrap` the file keeps its type icon. Video
+   (ffmpegthumbnailer, Totem) and office files (GNOME's
+   `gsf-office-thumbnailer`) get their thumbnails this way.
+   PDFs skip the thumbnailers: BK's renderer (`simple::thumbnailing`, written
+   from scratch on Skia, [BK-thumbnails]) draws them. Fushi runs itself as
+   `fushi --render-pdf FILE PAGE PIXELS OUT` (`src/platform/pdf_page.rs`) in
+   the same sandbox, with the same 30 s limit, so a hostile PDF can crash or
+   hang only the child. The child prints the page count. BK also ships
+   `bk-thumbnailer` and its `.thumbnailer` entry for other file managers.
 7. Writes follow the spec: a temp file renamed in place, dirs 0700, files 0600.
    A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
-8. MD5: written from RFC 1321 in `src/platform/thumbnail.rs` and tested with the
+8. MD5: written from RFC 1321 in BK's `simple::thumbnailing::cache` and tested with the
    RFC's own vectors ([rfc1321]).
 9. Finder's page arrows ([icon-view.md](finder-behavior/icon-view.md#page-arrows))
    need page N, which the spec has no parameter for. `platform::page` runs
-   poppler's `pdfinfo` (the page count) and
-   `pdftoppm -png -singlefile -f N -l N -scale-to <px>` in the same sandbox,
-   on `application/pdf` only. Like every document thumbnail, the page is drawn
+   the `--render-pdf` child of step 6 for page N, on `application/pdf` only. Like every document thumbnail, the page is drawn
    as Finder's page ([icon-view.md](finder-behavior/icon-view.md#document-thumbnails-as-pages)):
    `unbadged` passes thumbnails of types other than pictures, video, audio
    and text through BK's `symbol::icon_mode`; `text_page` draws its page
-   with it too. Without poppler or `bwrap` it returns None, and
+   with it too. Without `bwrap` it returns None, and
    the icon shows no arrows. `icons::page` renders off the UI thread and keeps
-   the pages in memory only, never in the thumbnail cache. On macOS,
-   AppKit's `NSPDFImageRep` draws the page.
+   the pages in memory only, never in the thumbnail cache. On macOS the
+   same `--render-pdf` child draws the page, without `bwrap`.
 10. The URI must match GLib's byte for byte, or GTK apps and Fushi keep two
    thumbnails per file. GLib's file URIs escape `;` ([G-gconvert]), and so does
    `ctappearance::file_uri` since BK's fix.
@@ -1028,3 +1030,4 @@ then show Fushi.
 [M-readme]: https://github.com/HBlanqueto/malaysia/blob/main/README.md#design
 [M-roadmap]: https://github.com/HBlanqueto/malaysia/blob/main/ROADMAP.md#known-gaps
 [BK-platform]: https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/18-platform.md#who-provides-what-on-each-platform
+[BK-thumbnails]: https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/15-backdrops-and-media.md#thumbnails

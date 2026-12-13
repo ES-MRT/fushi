@@ -68,6 +68,10 @@ fn info_window(window: WindowOptions) -> WindowOptions {
 }
 
 fn main() -> Result<(), RunError> {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some(platform::pdf_page::RENDER_PDF) {
+        std::process::exit(platform::pdf_page::render(&arguments[2..]));
+    }
     bk::i18n::use_app_language(ID);
     match launch(ID) {
         Ok(Launch::Forwarded) => return Ok(()),
