@@ -305,14 +305,39 @@ impl Component for FinderWindow {
         let other_column_rows = use_state(Vec::<usize>::new);
         let other_column_space = use_state(|| None::<Vec<usize>>);
         let other_expanded = use_state(HashSet::<PathBuf>::new);
-        let (recents, recents_request) = use_worker(Vec::new(), |()| platform::recents());
-        let (known_tags, known_request) =
-            use_worker(Vec::new(), |root: PathBuf| tags::known(&root));
-        let (tagged, tagged_request) = use_worker(
+        let shown_place = history.read().current().clone();
+        let listed_revision = *revision.read();
+        let recents = crate::live::use_answer(
+            (shown_place == Location::Recent).then_some(listed_revision),
+            Vec::new(),
+            |asked| {
+                asked
+                    .map(|_| items_at(&platform::recents()))
+                    .unwrap_or_default()
+            },
+        );
+        let known_tags = crate::live::use_answer(
+            (shown_place == Location::AllTags).then(|| (home.clone(), listed_revision)),
+            Vec::new(),
+            |asked| {
+                asked
+                    .map(|(root, _)| tags::known(&root))
+                    .unwrap_or_default()
+            },
+        );
+        let tagged = crate::live::use_answer(
+            match &shown_place {
+                Location::Tag(tag) => Some((home.clone(), tag.clone(), listed_revision)),
+                _ => None,
+            },
             (String::new(), Vec::new()),
-            |(root, tag): (PathBuf, String)| {
-                let found = tags::tagged(&root, &tag);
-                (tag, found)
+            |asked| {
+                asked
+                    .map(|(root, tag, _)| {
+                        let found = items_at(&tags::tagged(&root, &tag));
+                        (tag, found)
+                    })
+                    .unwrap_or_default()
             },
         );
         // Typed text searches by name (`platform::search`) where the scope bar points; the results stand in for the folder.
@@ -346,32 +371,26 @@ impl Component for FinderWindow {
             };
             order.filter(|order| order.column != views::NAME || !order.ascending)
         });
-        // A folder lists on a thread of its own, so a window shows at once and fills once its folder is listed.
-        let (listed, list_request) = use_worker(None, |(path, hidden): (PathBuf, bool)| {
-            let items = folder::list(&path, hidden).unwrap_or_default();
-            Some((path, hidden, items))
-        });
-        // Each listing of what it last asked for is asked once: a wake that changes none of it lists nothing again.
-        let asked = use_hook(|| Rc::new(RefCell::new(None::<(PathBuf, bool, bool, u64)>)));
-        use_side_effect(move || {
-            silent.read();
-            let extensions = preferences.read().show_all_extensions;
-            platform::show_all_extensions(extensions);
-            let hidden = *show_hidden.read();
-            let history = history.read();
-            // A silent volume's folder is not listed: a dead server would hold the thread.
-            if let Some(path) = history
-                .current()
+        // A folder lists on a thread of its own, so a window shows at once and fills once its folder is listed. A
+        // silent volume's folder is not listed: a dead server would hold the thread.
+        let unsilent = move |place: &Location| {
+            place
                 .as_local()
-                .filter(|path| !crate::live::on_silent_volume(path))
-            {
-                let key = (path.to_path_buf(), hidden, extensions, *revision.read());
-                if asked.borrow().as_ref() != Some(&key) {
-                    *asked.borrow_mut() = Some(key);
-                    let _ = list_request.send((path.to_path_buf(), hidden));
-                }
-            }
-        });
+                .filter(|path| !crate::live::on_any(&silent.read(), path))
+                .map(Path::to_path_buf)
+        };
+        let extensions = preferences.read().show_all_extensions;
+        platform::show_all_extensions(extensions);
+        let listed = crate::live::use_answer(
+            unsilent(&shown_place)
+                .map(|path| (path, *show_hidden.read(), extensions, listed_revision)),
+            None,
+            |asked| {
+                let (path, hidden, ..) = asked?;
+                let items = folder::list(&path, hidden).unwrap_or_default();
+                Some((path, hidden, items))
+            },
+        );
         let listing_pending = use_memo(move || {
             let hidden = *show_hidden.read();
             let listed = listed.read();
@@ -395,24 +414,16 @@ impl Component for FinderWindow {
                 found
                     .read()
                     .iter()
-                    .filter_map(|path| recent_item(path))
+                    .flat_map(|batch| batch.iter().cloned())
                     .collect()
             } else if let Location::Tag(tag) = &folder {
                 let tagged = tagged.read();
                 match tagged.0 == *tag {
-                    true => tagged
-                        .1
-                        .iter()
-                        .filter_map(|path| recent_item(path))
-                        .collect(),
+                    true => tagged.1.clone(),
                     false => Vec::new(),
                 }
             } else if folder == Location::Recent {
-                recents
-                    .read()
-                    .iter()
-                    .filter_map(|path| recent_item(path))
-                    .collect()
+                recents.read().clone()
             } else if folder == Location::Computer {
                 // Finder's Computer view ends with Network, which Fushi has on Linux (GVfs's `network:///`).
                 let network = platform::BROWSES_NETWORK
@@ -431,7 +442,7 @@ impl Component for FinderWindow {
                 applications
                     .read()
                     .iter()
-                    .filter_map(|path| recent_item(path))
+                    .filter_map(|path| folder::item(path))
                     .map(|item| Item {
                         name: item.display.clone(),
                         ..item
@@ -619,42 +630,11 @@ impl Component for FinderWindow {
             true => ("desktop_views", "desktop_positions"),
             false => ("folder_views_v2", "folder_positions_v2"),
         };
-        let saved_views = use_app_storage(
+        // One map for every window (BK's shared app storage), so two windows never write over each other's views.
+        let folder_views = use_app_storage(
             views_key,
             location::migrated(old_folder_views.peek().clone()),
         );
-        // A slider or the Colors panel changes the view on every move: the window follows each one, the disk only the
-        // value it settles on, and a change still pending when the window closes is saved then.
-        let folder_views = use_state(|| saved_views.peek().clone());
-        let pending_views = use_hook(|| Rc::new(RefCell::new((0u64, None))));
-        use_side_effect({
-            let pending = pending_views.clone();
-            move || {
-                let views = folder_views.read().clone();
-                let mut pending_now = pending.borrow_mut();
-                if *saved_views.peek() == views {
-                    pending_now.1 = None;
-                    return;
-                }
-                pending_now.0 += 1;
-                pending_now.1 = Some(views);
-                let (mine, pending) = (pending_now.0, pending.clone());
-                bk::platform::Timers::get().after(VIEWS_SAVED_AFTER, move || {
-                    let mut pending = pending.borrow_mut();
-                    if pending.0 == mine
-                        && let Some(views) = pending.1.take()
-                    {
-                        let mut saved_views = saved_views;
-                        saved_views.set_if_modified(views);
-                    }
-                });
-            }
-        });
-        use_drop(move || {
-            if let Some(views) = pending_views.borrow_mut().1.take() {
-                let _ = set_default(ID, views_key, &views);
-            }
-        });
         // Free icon positions per folder (Sort By None), by file name; never `.DS_Store` files.
         let old_folder_positions = use_app_storage(
             "folder_positions",
@@ -676,14 +656,20 @@ impl Component for FinderWindow {
         });
         let other_list_columns =
             view_options::use_shown_list_columns(move || other_view.read().options);
+        let other_shown = preferences.read().split_view && split_view.read().shown;
+        let other_listed = crate::live::use_answer(
+            unsilent(other_history.read().current())
+                .filter(|_| other_shown)
+                .map(|path| (path, *show_hidden.read(), listed_revision)),
+            Vec::new(),
+            |asked| {
+                asked
+                    .and_then(|(path, hidden, _)| folder::list(&path, hidden).ok())
+                    .unwrap_or_default()
+            },
+        );
         let other_items = use_memo(move || {
-            revision.read();
-            silent.read();
-            let folder = other_history.read().current().clone();
-            let mut items = folder
-                .as_local()
-                .and_then(|path| folder::list(path, *show_hidden.read()).ok())
-                .unwrap_or_default();
+            let mut items = other_listed.read().clone();
             views::sort(&mut items, other_view.read().sort_order());
             Rc::new(items)
         });
@@ -1037,16 +1023,17 @@ impl Component for FinderWindow {
         });
         // Finder's status bar counts the column the selection is in: past the window's own, the folder of the path's
         // last node, with its chosen rows.
-        let deeper_count = use_memo(move || {
-            let path = column_path.read().clone();
+        let deeper_folder = use_memo(move || {
             let listing = (*sort_order.read(), *show_hidden.read());
-            let chosen = views::column_items(&items.read(), &path, listing);
+            let chosen = views::column_items(&items.read(), &column_path.read(), listing);
             let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
-            parent
-                .filter(|_| *mode.read() == ViewMode::Columns)
-                .and_then(|folder| folder::list(&folder, listing.1).ok())
-                .map(|listed| listed.len())
+            parent.filter(|_| *mode.read() == ViewMode::Columns)
         });
+        let deeper_count = crate::live::use_answer(
+            (deeper_folder.read().clone(), *show_hidden.read()),
+            None,
+            |(folder, hidden)| Some(folder::list(&folder?, hidden).ok()?.len()),
+        );
         let column_chain = use_memo(move || {
             let listing = (*sort_order.read(), *show_hidden.read());
             match (*mode.read(), history.read().current().as_local()) {
@@ -1130,23 +1117,6 @@ impl Component for FinderWindow {
                 column_rows.set(rows);
             }
         });
-        let tag_root = home.clone();
-        use_side_effect(move || {
-            revision.read();
-            let history = history.read();
-            match history.current() {
-                Location::Recent => {
-                    let _ = recents_request.send(());
-                }
-                Location::Tag(tag) => {
-                    let _ = tagged_request.send((tag_root.clone(), tag.clone()));
-                }
-                Location::AllTags => {
-                    let _ = known_request.send(tag_root.clone());
-                }
-                _ => {}
-            }
-        });
         // shortcut: the Trash is purged when a window opens or a setting changes; a Fushi left open for days waits for that.
         // Finder's «Remove items from the Trash after 30 days», by the Trash spec's DeletionDate as GNOME's old-files-age.
         let purged_trash = sidebar::place_of(&places, PlaceKind::Trash);
@@ -1161,14 +1131,11 @@ impl Component for FinderWindow {
                 std::thread::spawn(move || trash::purge(&files, &trash::deletion_date(month_ago)));
             }
         });
-        let (open_with, open_with_request) = use_worker(None, |path: PathBuf| {
-            Some((path.clone(), platform::open_with_apps(&path)))
-        });
-        use_side_effect(move || {
-            if let Some(path) = open_with_target(&items.read(), &selection.read()) {
-                let _ = open_with_request.send(path);
-            }
-        });
+        let open_with = crate::live::use_answer(
+            open_with_target(&items.read(), &selection.read()),
+            None,
+            |path| path.map(|path| (path.clone(), platform::open_with_apps(&path))),
+        );
         // File ▸ Print: the desktop's print dialog for each document, started from an effect as the chooser is.
         let printing = use_state(Vec::<PathBuf>::new);
         use_side_effect(move || {
@@ -3132,7 +3099,6 @@ fn spring_return(history: &mut History<Location>, origin: &Location) {
 
 /// How long ⌥-double-click keeps its window after the open, so the launch is sent before Fushi can end (lab L35).
 const CLOSE_AFTER_OPEN: std::time::Duration = std::time::Duration::from_millis(600);
-const VIEWS_SAVED_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Whether an open is Finder's ⌥-double-click, which closes the window the item was in.
 fn closes_origin(option: bool, command: bool, since_press: Option<std::time::Duration>) -> bool {
@@ -3355,40 +3321,8 @@ fn alias_stem(stem: &str, n: u32) -> String {
     tr!("alias-name", name = stem, number = n)
 }
 
-/// Runs `work` on a thread for each request sent and keeps its latest answer.
-fn use_worker<Q: Send + 'static, A: Clone + PartialEq + Send + 'static>(
-    initial: A,
-    work: fn(Q) -> A,
-) -> (State<A>, mpsc::Sender<Q>) {
-    let (sender, receiver) = use_hook(|| {
-        let (sender, receiver) = mpsc::channel();
-        (sender, Rc::new(RefCell::new(Some(receiver))))
-    });
-    let answer = use_published(initial, move |publisher| {
-        if let Some(requests) = receiver.borrow_mut().take() {
-            std::thread::spawn(move || {
-                // Only the newest request still matters: the ones queued behind a slow answer are dropped.
-                while let Ok(request) = requests.recv() {
-                    let newest = requests.try_iter().last().unwrap_or(request);
-                    publisher.send(work(newest));
-                }
-            });
-        }
-    });
-    (answer, sender)
-}
-
-fn recent_item(path: &Path) -> Option<Item> {
-    let metadata = fs::metadata(path).ok()?;
-    Some(Item {
-        name: path.file_name()?.to_string_lossy().into_owned(),
-        display: platform::display_name(path),
-        path: path.to_path_buf(),
-        is_dir: metadata.is_dir(),
-        size: metadata.len(),
-        modified: metadata.modified().ok(),
-        tags: tags::tags(path),
-    })
+fn items_at(paths: &[PathBuf]) -> Vec<Item> {
+    paths.iter().filter_map(|path| folder::item(path)).collect()
 }
 
 // «Todas las etiquetas»: Settings ▸ Tags' tags in their order, then the others the items carry, each an item whose own tag

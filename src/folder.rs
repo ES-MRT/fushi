@@ -1,10 +1,12 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug, PartialEq)]
+// Eq lets a shared batch of items compare by pointer (`live::use_search`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub name: String,
     pub display: String,
@@ -45,7 +47,7 @@ pub fn item(path: &Path) -> Option<Item> {
 }
 
 /// The names a `.hidden` file lists, one per line, as Nautilus and Dolphin read it.
-pub fn hidden_names(contents: &str) -> Vec<&str> {
+pub fn hidden_names(contents: &str) -> HashSet<&str> {
     contents
         .lines()
         .map(str::trim)
@@ -94,36 +96,32 @@ pub fn list(dir: &Path, show_hidden: bool) -> io::Result<Vec<Item>> {
 }
 
 /// Finder's name order: case-insensitive, and runs of digits compare by value ("2" before "10").
-pub fn natural_order(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+pub fn natural_order(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let number = |chars: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut digits = String::new();
-                    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
-                        digits.push(digit);
-                    }
-                    digits
+        let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) else {
+            return b.is_empty().cmp(&a.is_empty());
+        };
+        let order = match x.is_ascii_digit() && y.is_ascii_digit() {
+            true => {
+                let run = |text: &str| {
+                    text.find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(text.len())
                 };
-                let (x, y) = (number(&mut a), number(&mut b));
-                let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
-                let order = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
-                if order != Ordering::Equal {
-                    return order;
-                }
+                let (i, j) = (run(a), run(b));
+                let (x, y) = (
+                    a[..i].trim_start_matches('0'),
+                    b[..j].trim_start_matches('0'),
+                );
+                (a, b) = (&a[i..], &b[j..]);
+                x.len().cmp(&y.len()).then_with(|| x.cmp(y))
             }
-            (Some(x), Some(y)) => {
-                let order = x.to_lowercase().cmp(y.to_lowercase());
-                if order != Ordering::Equal {
-                    return order;
-                }
-                a.next();
-                b.next();
+            false => {
+                (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
+                x.to_lowercase().cmp(y.to_lowercase())
             }
+        };
+        if order != Ordering::Equal {
+            return order;
         }
     }
 }
@@ -136,7 +134,7 @@ mod tests {
     fn hidden_names_skips_blank_lines_and_trims() {
         assert_eq!(
             hidden_names("snap\n\n  Templates \n"),
-            vec!["snap", "Templates"]
+            HashSet::from(["snap", "Templates"])
         );
     }
 

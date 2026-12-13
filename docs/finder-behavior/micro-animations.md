@@ -10,7 +10,7 @@ The reader is an engineer who builds BarrierKit's toolbar, glass controls, sideb
 
 ## Inputs and outputs
 
-- Inputs: Finder windows on lab folders (Accessibility tree, ScreenCaptureKit frames), BarrierKit's motion tokens (`crates/ctdesign/tengen/tokens.json` `duration` and `spring`, `components.json`), its chapter `docs/barrierkit/14-animations.md` and its research `docs/research/macos-motion-controls.md`.
+- Inputs: Finder windows on lab folders (Accessibility tree, ScreenCaptureKit frames), BarrierKit's motion tokens (`crates/ctdesign/tengen/tokens.json` `duration` and `spring`, `components.json`), its chapter `docs/barrierkit/14-animations.md` and its research `docs/research/macos-motion.md`.
 - Outputs: this file, the probes in [probe/](probe/) and the frame strips `docs/reference/finder-behavior/micro-*.png`.
 
 ## System

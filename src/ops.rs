@@ -258,8 +258,6 @@ pub fn merge_plan(from: &Path, into: &Path) -> Option<Vec<(PathBuf, PathBuf)>> {
     Some(plan)
 }
 
-/// Expands the ZIP file `archive` beside itself as Finder's Archive Utility does: its one top item under a free name,
-/// or a folder named after the archive for several. A failure leaves nothing but the archive.
 /// The archive suffixes opening expands: ZIP in-process, tar ones through the system `tar`, which both platforms
 /// ship and which reads each compression by itself.
 const ARCHIVES: [&str; 8] = [
@@ -282,6 +280,8 @@ fn archive_stem(path: &Path) -> Option<String> {
         .map(|suffix| name[..name.len() - suffix.len()].to_owned())
 }
 
+/// Expands the archive `archive` beside itself as Finder's Archive Utility does: its one top item under a free name,
+/// or a folder named after the archive for several. A failure leaves nothing but the archive.
 pub fn expand(archive: &Path) -> io::Result<PathBuf> {
     let folder = archive.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let stem = archive_stem(archive).ok_or(io::ErrorKind::InvalidInput)?;

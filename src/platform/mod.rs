@@ -44,6 +44,19 @@ use linux as sys;
 use macos as sys;
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+
+use bk::platform::WakeHandle;
+
+/// A poisoned lock still serves: a panicked worker leaves no half-written cache entry.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Wakes each view in `wakers` still open and forgets the closed ones.
+pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
+    lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+}
 
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
@@ -52,10 +65,10 @@ pub use sys::{
     attribute, bookmarks_file, can_connect, changed_icons, computer_name, connect, copy_attributes,
     disk_volumes, display_name, eject, folder_adornment, has_custom_icon, hidden_flag, icon,
     icon_revision, icon_theme_dirs, is_package, kind, last_opened, named_icon, network_items, open,
-    open_with, open_with_apps, open_with_other, page, picture, places, recents, rename_new, search,
-    serve_file_manager, set_attribute, set_custom_icon, set_default_app, set_folder_adornment,
-    set_folder_icon_name, set_tags, show_character_picker, symbol_image, tags, thumbnail, trash,
-    utilities, watch, watch_volumes,
+    open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
+    rename_new, search, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
+    set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
+    tags, thumbnail, trash, utilities, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SAVED_SEARCH_EXTENSION, read_saved_search, save_search, saved_searches_dir};

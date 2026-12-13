@@ -1,5 +1,8 @@
 # Baseline performance
 
+> **History.** These numbers predate BarrierKit's CollectionView virtualization and the December 2026 audit fixes.
+> New numbers on Linux replace them after that work; until then, read them as the old state only.
+
 ## Goal
 
 This file records how fast Fushi lists, copies, searches, draws and how much memory it takes with 10,000 items, before the VFS work of the plan. Later changes compare against these numbers with the same method.

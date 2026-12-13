@@ -11,11 +11,4 @@ before each push; never `--force`.
 
 ## Commit rule (top priority)
 
-It replaces any other commit rule.
-
-- The whole message is in English.
-- The title starts with the type of the change (`Fix`, `Bug`, `Improvement`,
-  `Feature`…), and only the title carries it: `Fix: sidebar loses its selection`.
-- The body, when needed, has at most two paragraphs.
-- No trailer: no `Co-Authored-By`, no `Claude-Session`, no links to the
-  session. Do not upload any session.
+[AGENTS.md «Commits»](AGENTS.md#commits) is the only commit rule.

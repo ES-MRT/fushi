@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use bk::app::{Publisher, use_published};
 use bk::prelude::*;
 
-use crate::folder;
+use crate::folder::{self, Item};
 use crate::platform::{self, Volume, Watcher};
 use crate::search;
 
@@ -104,7 +104,7 @@ pub fn on_any(roots: &[PathBuf], path: &Path) -> bool {
 }
 
 /// `answer(key)` on a thread of its own each time `key` changes; the answer to a key that changed since is dropped.
-fn use_answer<K, T>(key: K, initial: T, answer: fn(K) -> T) -> State<T>
+pub fn use_answer<K, T>(key: K, initial: T, answer: fn(K) -> T) -> State<T>
 where
     K: Clone + PartialEq + Send + 'static,
     T: Clone + PartialEq + Send + 'static,
@@ -177,10 +177,10 @@ pub fn volume_at(volumes: &[Volume], item: &Path) -> Option<Volume> {
         .cloned()
 }
 
-/// What `platform::search` finds for `query` under `scope`, growing as it is found; empty for an empty query. A new
-/// query or scope starts it again.
-pub fn use_search(query: String, scope: PathBuf) -> State<Vec<PathBuf>> {
-    let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<Vec<PathBuf>>>>)));
+/// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found, its items made on the
+/// search's thread; empty for an empty query. A new query or scope starts it again.
+pub fn use_search(query: String, scope: PathBuf) -> State<Vec<Arc<[Item]>>> {
+    let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<Vec<Arc<[Item]>>>>>)));
     let slot = publisher.clone();
     let found = use_published(Vec::new(), move |sender| {
         *slot.borrow_mut() = Some(Arc::new(sender))
@@ -203,10 +203,12 @@ pub fn use_search(query: String, scope: PathBuf) -> State<Vec<PathBuf>> {
         let search = (!query.is_empty()).then(|| {
             let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
             platform::search(parsed, scope.clone(), move |batch, _ended| {
+                let items: Arc<[Item]> =
+                    batch.iter().filter_map(|path| folder::item(path)).collect();
                 if let (Some(sender), Ok(mut all)) = (&sender, results.lock())
                     && generation.load(Ordering::Relaxed) == current
                 {
-                    all.extend(batch);
+                    all.push(items);
                     sender.send(all.clone());
                 }
             })

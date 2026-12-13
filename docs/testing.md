@@ -161,8 +161,9 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
      default first; choosing one opens the file, and it appears in Recents.
    - [ ] **Thumbnails.** Open a folder of pictures: the icon view shows the type
      icons, then each picture's thumbnail once Fushi has written it to
-     `~/.cache/thumbnails/`. A PDF or a video gets one when its thumbnailer
-     (`evince-thumbnailer`, `ffmpegthumbnailer`…) and `bwrap` are installed.
+     `~/.cache/thumbnails/`. A PDF gets one when `bwrap` is installed: Fushi
+     renders it itself, in the sandbox. A video gets one when its thumbnailer
+     (`ffmpegthumbnailer`…) is installed too.
    - [ ] **Connect to Server.** Ctrl+K, type `sftp://user@host/` or an SMB
      share, Connect: the name and password are asked, the share opens and
      shows under Locations; its eject button unmounts it.

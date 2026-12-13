@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::Metadata;
+use std::hash::Hash;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 
 use bk::platform::{Timers, WakeHandle};
 use bk::prelude::{Bytes, Platform, State, WritableUtils, use_drop, use_hook, use_state};
@@ -12,15 +13,49 @@ use bk::prelude::{Bytes, Platform, State, WritableUtils, use_drop, use_hook, use
 use crate::folder_style::{
     self, Adornment, EMOJI_CENTER, EMOJI_SIZE, SYMBOL_BOX, SYMBOL_CENTER, Style,
 };
-use crate::platform;
+use crate::platform::{self, lock};
 use crate::tags::{self, TagColor};
 
-type Key = (PathBuf, u32, u64);
+type Key = (PathBuf, u32);
+
+// Drawn icons by item; past ICON_BYTES, or once the icon theme changes (`icon_revision`), they start again, as a folder
+// of 100,000 items would otherwise keep every icon it drew.
+struct Drawn<K> {
+    icons: HashMap<K, Option<Bytes>>,
+    bytes: usize,
+    revision: u64,
+}
+const ICON_BYTES: usize = 128 << 20;
+
+impl<K: Hash + Eq> Drawn<K> {
+    fn new() -> Self {
+        Self {
+            icons: HashMap::new(),
+            bytes: 0,
+            revision: platform::icon_revision(),
+        }
+    }
+
+    fn get(&mut self, key: K, draw: impl FnOnce() -> Option<Bytes>) -> Option<Bytes> {
+        if self.revision != platform::icon_revision() || self.bytes > ICON_BYTES {
+            *self = Self::new();
+        }
+        let bytes = &mut self.bytes;
+        self.icons
+            .entry(key)
+            .or_insert_with(|| {
+                let drawn = draw();
+                *bytes += drawn.as_ref().map_or(0, Bytes::len);
+                drawn
+            })
+            .clone()
+    }
+}
 
 thread_local! {
-    static CACHE: RefCell<HashMap<Key, Option<Bytes>>> = RefCell::new(HashMap::new());
-    static KINDS: RefCell<HashMap<Key, Option<Bytes>>> = RefCell::new(HashMap::new());
-    static PICTURES: RefCell<HashMap<(Key, bool), Option<Bytes>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<Drawn<Key>> = RefCell::new(Drawn::new());
+    static KINDS: RefCell<Drawn<Key>> = RefCell::new(Drawn::new());
+    static PICTURES: RefCell<Drawn<(Key, bool)>> = RefCell::new(Drawn::new());
     // Customize Folder's symbols by name, as the platform draws them.
     static SYMBOLS: RefCell<HashMap<String, Option<Bytes>>> = RefCell::new(HashMap::new());
     static THUMBNAILS_ARRIVED: Cell<u64> = const { Cell::new(0) };
@@ -33,7 +68,9 @@ thread_local! {
 
 // Each listed item's last status-change time: writing its tags, records or image changes it. A folder lists on a
 // thread of its own.
+// shortcut: emptied whole at STATUS_KEPT, so a change in that moment draws no new icon; age entries if that shows.
 static STATUS: Mutex<BTreeMap<PathBuf, (i64, i64)>> = Mutex::new(BTreeMap::new());
+const STATUS_KEPT: usize = 200_000;
 
 // The items whose icons Fushi changed (tags, Customize Folder, an image), and how to wake each view still open.
 static RESTYLED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -61,17 +98,13 @@ pub fn icon(path: &Path, size: f32) -> Option<Bytes> {
     }
     let pixels = pixels(size);
     CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((path.to_path_buf(), pixels, platform::icon_revision()))
-            .or_insert_with(|| {
-                style(path)
-                    .filter(|_| !platform::is_package(path))
-                    .and_then(|style| styled(&style, pixels))
-                    .or_else(|| platform::icon(path, pixels, true))
-                    .map(Bytes::from)
-            })
-            .clone()
+        cache.borrow_mut().get((path.to_path_buf(), pixels), || {
+            style(path)
+                .filter(|_| !platform::is_package(path))
+                .and_then(|style| styled(&style, pixels))
+                .or_else(|| platform::icon(path, pixels, true))
+                .map(Bytes::from)
+        })
     })
 }
 
@@ -109,11 +142,9 @@ pub fn kind_icon(path: &Path, size: f32) -> Option<Bytes> {
     }
     let pixels = pixels(size);
     KINDS.with(|kinds| {
-        kinds
-            .borrow_mut()
-            .entry((path.to_path_buf(), pixels, platform::icon_revision()))
-            .or_insert_with(|| platform::icon(path, pixels, false).map(Bytes::from))
-            .clone()
+        kinds.borrow_mut().get((path.to_path_buf(), pixels), || {
+            platform::icon(path, pixels, false).map(Bytes::from)
+        })
     })
 }
 
@@ -124,12 +155,9 @@ pub fn picture(path: &Path, size: f32, filled: bool) -> Option<Bytes> {
     PICTURES.with(|pictures| {
         pictures
             .borrow_mut()
-            .entry((
-                (path.to_path_buf(), pixels, platform::icon_revision()),
-                filled,
-            ))
-            .or_insert_with(|| platform::picture(path, pixels, filled).map(Bytes::from))
-            .clone()
+            .get(((path.to_path_buf(), pixels), filled), || {
+                platform::picture(path, pixels, filled).map(Bytes::from)
+            })
     })
 }
 
@@ -143,16 +171,27 @@ type Page = (Bytes, u32);
 static PAGES: LazyLock<Mutex<HashMap<PageKey, Option<Page>>>> = LazyLock::new(Mutex::default);
 const PAGE_CACHE: usize = 64;
 static PAGE_MADE: AtomicBool = AtomicBool::new(false);
-// One worker renders pages in the order the views ask, apart from the thumbnails' queue.
+// One worker renders pages apart from the thumbnails' queue, the newest asked first: the pointer crossing 200 PDFs
+// renders the last; the skipped ones are forgotten, so a view still drawing one asks again.
 static PAGER: LazyLock<mpsc::Sender<PageKey>> = LazyLock::new(|| {
     let (sender, asked) = mpsc::channel::<PageKey>();
     std::thread::spawn(move || {
-        for key in asked {
+        for first in &asked {
+            let mut skipped: Vec<PageKey> =
+                std::iter::once(first).chain(asked.try_iter()).collect();
+            let Some(key) = skipped.pop() else {
+                continue;
+            };
+            let mut pages = lock(&PAGES);
+            for key in &skipped {
+                pages.remove(key);
+            }
+            drop(pages);
             let page =
                 platform::page(&key.0, key.1, key.2).map(|(png, count)| (Bytes::from(png), count));
             lock(&PAGES).insert(key, page);
             PAGE_MADE.store(true, Ordering::Relaxed);
-            lock(&WAKERS).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+            platform::wake_all(&WAKERS);
         }
     });
     sender
@@ -247,7 +286,7 @@ fn styled(style: &Style, pixels: u32) -> Option<Vec<u8>> {
 pub fn set_tints(tints: Vec<(String, TagColor)>) {
     if TINTS.with(|current| *current.borrow() != tints) {
         TINTS.set(tints);
-        CACHE.with(|cache| cache.borrow_mut().clear());
+        CACHE.set(Drawn::new());
         THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
     }
 }
@@ -256,10 +295,15 @@ pub fn set_tints(tints: Vec<(String, TagColor)>) {
 /// Customize Folder records.
 pub fn listed(path: &Path, metadata: &Metadata) {
     let status = (metadata.ctime(), metadata.ctime_nsec());
-    let before = lock(&STATUS).insert(path.to_path_buf(), status);
+    let mut statuses = lock(&STATUS);
+    if statuses.len() >= STATUS_KEPT {
+        statuses.clear();
+    }
+    let before = statuses.insert(path.to_path_buf(), status);
+    drop(statuses);
     if before.is_some_and(|before| before != status) {
         lock(&RESTYLED).push(path.to_path_buf());
-        lock(&WAKERS).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+        platform::wake_all(&WAKERS);
     }
 }
 
@@ -278,11 +322,7 @@ pub fn restyle(paths: &[PathBuf]) {
     }
     lock(&RESTYLED).extend(paths.iter().cloned());
     RESTYLES.set(RESTYLES.get() + 1);
-    lock(&WAKERS).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    platform::wake_all(&WAKERS);
 }
 
 /// Draws the caller again when an icon changes off the UI thread, as a thumbnail QuickLook made, or when Fushi
@@ -317,18 +357,20 @@ fn forget_changed_icons() {
     if changed.is_empty() && restyled.is_empty() {
         return;
     }
-    let revision = platform::icon_revision();
     PICTURES.with(|pictures| {
-        pictures.borrow_mut().retain(|((path, pixels, _), _), _| {
-            !restyled.contains(path) && !changed.contains(&(path.clone(), *pixels))
-        })
+        pictures
+            .borrow_mut()
+            .icons
+            .retain(|((path, pixels), _), _| {
+                !restyled.contains(path) && !changed.contains(&(path.clone(), *pixels))
+            })
     });
     CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        for (path, pixels) in changed {
-            cache.remove(&(path, pixels, revision));
+        let icons = &mut cache.borrow_mut().icons;
+        for key in changed {
+            icons.remove(&key);
         }
-        cache.retain(|(path, ..), _| !restyled.contains(path));
+        icons.retain(|(path, _), _| !restyled.contains(path));
     });
     THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
 }
@@ -343,15 +385,15 @@ mod tests {
     fn a_listed_item_whose_status_changed_draws_again() {
         let path = std::env::temp_dir().join(format!("fushi-listed-{}", std::process::id()));
         fs::write(&path, b"").unwrap();
-        let key = (path.clone(), 16, 0);
-        CACHE.with(|cache| cache.borrow_mut().insert(key.clone(), None));
+        let key = (path.clone(), 16);
+        CACHE.with(|cache| cache.borrow_mut().icons.insert(key.clone(), None));
         listed(&path, &fs::metadata(&path).unwrap());
         listed(&path, &fs::metadata(&path).unwrap());
-        assert!(CACHE.with(|cache| cache.borrow().contains_key(&key)));
+        assert!(CACHE.with(|cache| cache.borrow().icons.contains_key(&key)));
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         listed(&path, &fs::metadata(&path).unwrap());
         forget_changed_icons();
-        assert!(!CACHE.with(|cache| cache.borrow().contains_key(&key)));
+        assert!(!CACHE.with(|cache| cache.borrow().icons.contains_key(&key)));
         fs::remove_file(path).unwrap();
     }
 }

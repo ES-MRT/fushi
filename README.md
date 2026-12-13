@@ -92,29 +92,10 @@ so GNOME and KDE Plasma show less:
 | Popover arrow, full screen focus bar | A plain popup; no focus bar | Yes (`limitless_window_style_v1`, `limitless_focus_manager_v1`) |
 | Content search | GNOME: LocalSearch. KDE: names only | The session's indexer |
 
-## BarrierKit version
+## BarrierKit version and macOS
 
-`Cargo.toml` follows BK's `main`. The committed `Cargo.lock` pins it at one
-rev (`source = "git+https://github.com/HBlanqueto/barrierkit?branch=main#<rev>"`),
-so `cargo build --locked` works on a clean clone. To move the pin, run
-`cargo update -p bk --precise <rev>`.
-
-To build against a sibling BK checkout, create the git-ignored
-`.cargo/config.toml`:
-
-```toml
-[patch."https://github.com/HBlanqueto/barrierkit"]
-bk = { path = "../barrierkit/crates/bk" }
-```
-
-With the patch, cargo rewrites `bk` in `Cargo.lock` as a path. Never commit
-that lock. Pin a new rev from a clean `git archive` export of Fushi, which has
-no `.cargo/config.toml`, and copy its `Cargo.lock` back.
-
-## Build on macOS
-
-macOS is only the test platform. `./src/platform/macos/run.sh` builds Fushi,
-bundles `target/Fushi.app` with an ad-hoc signature and opens it.
+The BK pin, the local BK patch and the macOS test build are in
+[AGENTS.md, «Build, run and check»](AGENTS.md#build-run-and-check).
 
 ## Where things are
 

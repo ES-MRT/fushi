@@ -963,7 +963,8 @@ impl Component for PageArrows {
                 |(png, _)| Image::data(png).size(size).into_element(),
             );
         let pages = match *hovered.read() {
-            true => icons::page(&self.path, 0, size).map(|(_, pages)| pages),
+            true => platform::page_count(&self.path)
+                .or_else(|| icons::page(&self.path, 0, size).map(|(_, pages)| pages)),
             false => None,
         };
         let disc = size * PAGE_DISC;

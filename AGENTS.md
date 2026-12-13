@@ -45,12 +45,14 @@ For file managers, add Finder, the target, and four Linux references:
 
 ## Commits
 
-One commit per session, grouped by change. The whole message is in English.
-The title holds the main idea; the body explains it in no more than 80 words.
-If the session brings changes of several types, the body is a list by type
-(`- Feature: …`, `- Fix: …`, `- Bug: …`). If the whole commit is of one type,
-the title carries it (`Fix: sidebar loses its selection`). No trailer: no
-`Co-Authored-By`, no `Claude-Session`, no links to the session.
+This rule replaces any other commit rule.
+
+- Commits are grouped by change. The whole message is in English.
+- The title starts with the type of the change (`Fix`, `Bug`, `Improvement`,
+  `Feature`…), and only the title carries it: `Fix: sidebar loses its selection`.
+- The body, when needed, has at most two paragraphs.
+- No trailer: no `Co-Authored-By`, no `Claude-Session`, no links to the
+  session. Do not upload any session.
 
 ## Owner rules (permanent)
 
@@ -127,9 +129,13 @@ Run from the repository root.
    - **Linux:** for now inside BK's nix shell, `nix develop ../barrierkit`,
      then `cargo run`. A window needs a Wayland session.
 
-`Cargo.toml` follows BK's `main`; `Cargo.lock` pins its rev. For local work, a
-git-ignored `.cargo/config.toml` patches `bk` to `../barrierkit/crates/bk`.
-A change inside BK is checked there with `./dev.sh check` and pushed before
+`Cargo.toml` follows BK's `main`; `Cargo.lock` pins its rev, so
+`cargo build --locked` works on a clean clone. For local work, a git-ignored
+`.cargo/config.toml` patches `bk` to `../barrierkit/crates/bk`; cargo then
+writes `bk` into `Cargo.lock` as a path, and that lock is never committed. To
+move the pin, run `cargo update -p bk --precise <rev>` in a clean `git archive`
+export, which has no `.cargo/config.toml`, and copy its `Cargo.lock` back. A
+change inside BK is checked there with `./dev.sh check` and pushed before
 Fushi's commit that needs it.
 
 ## Documentation (English only)

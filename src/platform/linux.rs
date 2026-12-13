@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::folder_style::Adornment;
@@ -31,6 +31,7 @@ use crate::platform::pdf_page;
 use crate::platform::recents as xbel;
 use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
+use crate::platform::{lock, wake_all};
 use crate::search::Query;
 
 fn home() -> PathBuf {
@@ -65,10 +66,6 @@ fn read_text(path: &Path) -> Option<String> {
     fs::read(path)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn languages() -> Vec<String> {
@@ -430,29 +427,33 @@ fn modified_seconds(path: &Path) -> Option<String> {
     )
 }
 
-// Each file, size and mtime asked for this run, so a thumbnail is made once until its file changes.
-static ASKED: LazyLock<Mutex<HashSet<(PathBuf, u32, String)>>> = LazyLock::new(Mutex::default);
+// The thumbnails the worker read or made, until a view takes them, and the ones asked and not answered yet.
+static READY: LazyLock<Mutex<HashMap<IconKey, Vec<u8>>>> = LazyLock::new(Mutex::default);
+static ASKED: LazyLock<Mutex<HashSet<IconKey>>> = LazyLock::new(Mutex::default);
 
-/// `path`'s thumbnail when the cache holds a current one (Thumbnail Managing Standard, docs/linux-integration.md
-/// §4); else None, and the worker makes it for the views to pick up through `changed_icons`.
+/// `path`'s thumbnail once the worker read a current one from the cache (Thumbnail Managing Standard,
+/// docs/linux-integration.md §4) or made it; until then None, and the views pick it up through `changed_icons`.
 pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
+    let key = (path.to_path_buf(), size);
+    if let Some(png) = lock(&READY).remove(&key) {
+        return Some(png);
+    }
+    // The spec forbids thumbnails of thumbnails.
+    if !path.starts_with(cache_home().join("thumbnails")) && lock(&ASKED).insert(key.clone()) {
+        let _ = THUMBNAILER.send(key);
+    }
+    None
+}
+
+fn cached_thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
     let mtime = modified_seconds(path)?;
-    let cache = cache_home();
     let uri = bk::portal::file_uri(path);
-    let found = cache::candidates(&cache, &uri, size)
+    cache::candidates(&cache_home(), &uri, size)
         .into_iter()
         .find_map(|file| {
             let png = fs::read(file).ok()?;
             cache::is_current(&png, &uri, &mtime).then_some(png)
-        });
-    // The spec forbids thumbnails of thumbnails.
-    if found.is_none()
-        && !path.starts_with(cache.join("thumbnails"))
-        && lock(&ASKED).insert((path.to_path_buf(), size, mtime))
-    {
-        let _ = THUMBNAILER.send((path.to_path_buf(), size));
-    }
-    found
+        })
 }
 
 /// Get Info's «Plantilla» (Stationery pad) has no Linux equivalent (docs/linux-integration.md §10): None, and
@@ -486,11 +487,15 @@ pub fn picture(path: &Path, size: u32, _filled: bool) -> Option<Vec<u8>> {
 static THUMBNAILER: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
     let (sender, asked) = mpsc::channel::<IconKey>();
     std::thread::spawn(move || {
-        for (path, size) in asked {
-            if make_thumbnail(&path, size) {
-                lock(&MADE).push((path, size));
-                lock(&ICON_WAKERS)
-                    .retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+        for key in asked {
+            let (path, size) = (&key.0, key.1);
+            let png = cached_thumbnail(path, size)
+                .or_else(|| make_thumbnail(path, size).then(|| cached_thumbnail(path, size))?);
+            lock(&ASKED).remove(&key);
+            if let Some(png) = png {
+                lock(&READY).insert(key.clone(), png);
+                lock(&MADE).push(key);
+                wake_all(&ICON_WAKERS);
             }
         }
     });
@@ -566,9 +571,13 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
         .flatten()
         .or_else(|| text.then(|| text_page(path, pixels)).flatten())
         .or_else(|| {
-            pdf.then(|| render_pdf(path, 0, pixels))
-                .flatten()
-                .map(|(png, _)| png)
+            let (png, pages) = pdf.then(|| render_pdf(path, 0, pixels)).flatten()?;
+            let mut counts = lock(&PAGE_COUNTS);
+            if counts.len() >= PAGE_COUNTS_KEPT {
+                counts.clear();
+            }
+            counts.insert(path.to_path_buf(), pages);
+            Some(png)
         })
         .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
         .and_then(|png| cache::with_keys(&png, &uri, &mtime));
@@ -755,6 +764,15 @@ fn run_sandboxed(
         return false;
     };
     pdf_page::finished(&mut child)
+}
+
+// Each PDF's page count from its thumbnail's render, so hovering its icon needs no render of its own.
+static PAGE_COUNTS: LazyLock<Mutex<HashMap<PathBuf, u32>>> = LazyLock::new(Mutex::default);
+const PAGE_COUNTS_KEPT: usize = 4096;
+
+/// The page count of the PDF at `path` when Fushi rendered its thumbnail this run.
+pub fn page_count(path: &Path) -> Option<u32> {
+    lock(&PAGE_COUNTS).get(path).copied()
 }
 
 /// Page `index` (from 0) of a PDF, its longer side `pixels`, and the document's page count, as Finder's page
@@ -1944,12 +1962,15 @@ pub fn display_name(path: &Path) -> String {
 }
 
 // GVfs shows each mount as a folder of its FUSE dir (gvfsd-fuse(1), linux-integration.md §11).
-fn gvfs_root() -> PathBuf {
-    env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", nix::unistd::getuid())))
-        .join("gvfs")
+fn gvfs_root() -> &'static Path {
+    static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
+        env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", nix::unistd::getuid())))
+            .join("gvfs")
+    });
+    &ROOT
 }
 
 // The share folder `path` is, when it is one of GVfs's FUSE dir.

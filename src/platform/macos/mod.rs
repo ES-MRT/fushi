@@ -29,6 +29,7 @@ use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
 use crate::platform::pdf_page;
 use crate::platform::{App, Ask, ShowRequest, Volume};
+use crate::platform::{lock, wake_all};
 use crate::search::{Comparison, Criterion, DateField, Kind, Query, iso_date};
 use crate::tags::TagColor;
 
@@ -265,12 +266,6 @@ static ICON_WAKERS: Mutex<Vec<Weak<bk::platform::WakeHandle>>> = Mutex::new(Vec:
 // QLThumbnailGenerationRequestRepresentationTypeThumbnail (QLThumbnailGenerationRequest.h).
 const THUMBNAIL_REPRESENTATION: usize = 1 << 2;
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// The thumbnail of `path` once QuickLook made it; the first call asks for it. Folders and bundles show
 /// their icons, as Finder's.
 pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
@@ -303,6 +298,11 @@ pub fn picture(path: &Path, size: u32, filled: bool) -> Option<Vec<u8>> {
     if !path.is_dir() {
         request_thumbnail((key.0, size), Some(filled));
     }
+    None
+}
+
+/// QuickLook's thumbnails carry no page count: the page arrows ask `page` for it.
+pub fn page_count(_path: &Path) -> Option<u32> {
     None
 }
 
@@ -365,7 +365,7 @@ fn request_thumbnail(key: IconKey, picture: Option<bool>) {
             None => lock(&THUMBNAILS).insert(key.clone(), png),
         };
         lock(&MADE).push(key.clone());
-        lock(&ICON_WAKERS).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
+        wake_all(&ICON_WAKERS);
     });
     // SAFETY: the selectors and argument types are QuickLookThumbnailing's (QLThumbnailGenerationRequest.h,
     // QLThumbnailGenerator.h); the generator copies the block.
