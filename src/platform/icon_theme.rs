@@ -104,6 +104,50 @@ pub fn parse_index(contents: &str) -> Theme {
     }
 }
 
+// hicolor's index.theme ships in its own package, which a system can lack (a Nix profile) while apps still install
+// their icons into hicolor: its standard dirs then, as GTK's built-in hicolor index.
+fn builtin_hicolor() -> Theme {
+    let contexts = [
+        "apps",
+        "mimetypes",
+        "places",
+        "devices",
+        "status",
+        "actions",
+        "categories",
+        "emblems",
+    ];
+    let sizes = [16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512];
+    let dirs = contexts
+        .iter()
+        .flat_map(|context| {
+            let fixed = sizes.map(|size| Dir {
+                path: format!("{size}x{size}/{context}"),
+                size,
+                scale: 1,
+                min: size,
+                max: size,
+                threshold: 2,
+                kind: Kind::Threshold,
+            });
+            let scalable = Dir {
+                path: format!("scalable/{context}"),
+                size: 16,
+                scale: 1,
+                min: 1,
+                max: 512,
+                threshold: 2,
+                kind: Kind::Scalable,
+            };
+            fixed.into_iter().chain([scalable])
+        })
+        .collect();
+    Theme {
+        dirs,
+        inherits: Vec::new(),
+    }
+}
+
 /// The icon base dirs, in order, with the themes read from them once.
 pub struct Icons {
     bases: Vec<PathBuf>,
@@ -154,8 +198,11 @@ impl Icons {
                 .iter()
                 .find_map(|base| std::fs::read(base.join(theme).join("index.theme")).ok());
             let index = index.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-            self.themes
-                .insert(theme.to_owned(), index.as_deref().map(parse_index));
+            let definition = index
+                .as_deref()
+                .map(parse_index)
+                .or_else(|| (theme == "hicolor").then(builtin_hicolor));
+            self.themes.insert(theme.to_owned(), definition);
         }
         let found = {
             let definition = self.themes.get(theme)?.as_ref()?;
@@ -286,6 +333,23 @@ mod tests {
             Some(system.join("loose.png"))
         );
         assert_eq!(icons.find(&["nothing"], 16, 1, "Mine"), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hicolor_without_its_index_uses_the_standard_dirs() {
+        let root = std::env::temp_dir().join(format!("fushi-hicolor-{}", std::process::id()));
+        write(&root.join("hicolor/48x48/apps/foot.png"), "48");
+        write(&root.join("hicolor/scalable/apps/foot.svg"), "svg");
+        let mut icons = Icons::new(vec![root.clone()]);
+        assert_eq!(
+            icons.find(&["foot"], 48, 1, "Missing"),
+            Some(root.join("hicolor/48x48/apps/foot.png"))
+        );
+        assert_eq!(
+            icons.find(&["foot"], 128, 1, "Missing"),
+            Some(root.join("hicolor/scalable/apps/foot.svg"))
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -834,19 +834,35 @@ pub fn app_icon_document(path: &Path) -> Option<PathBuf> {
 }
 
 fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
+    // A launcher draws as an app, as Finder an app bundle: never its file's page or type icon.
     let launcher = path
         .extension()
         .filter(|extension| *extension == "desktop")
         .and_then(|_| {
-            DesktopEntry::parse(String::new(), path.to_path_buf(), &read_text(path)?, &[])?.icon
+            DesktopEntry::parse(String::new(), path.to_path_buf(), &read_text(path)?, &[])
         });
+    if let Some(entry) = launcher {
+        if let Some(icon) = entry
+            .icon
+            .as_ref()
+            .filter(|icon| Path::new(icon).is_absolute())
+        {
+            return fs::read(icon).ok();
+        }
+        // The app's own icon in every theme before the generic app's, which the user's theme may have.
+        let mut icons = lock(&ICONS);
+        let found = entry
+            .icon
+            .and_then(|icon| icons.find(vec![icon], size))
+            .or_else(|| icons.find(vec!["application-x-executable".to_owned()], size))?;
+        return fs::read(found).ok();
+    }
     let scale = *bk::prelude::Platform::get()
         .current_window()
         .scale_factor
         .read();
     // A symlink shows its kind's icon with the alias badge, never its target's thumbnail, as Finder's.
     if previews
-        && launcher.is_none()
         && !path.is_symlink()
         && path.is_file()
         && f64::from(size) >= thumbnail_minimum(&mime_type(path)) * scale
@@ -857,15 +873,7 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
             false => png,
         });
     }
-    // The app's own icon wins over its file type's, which the theme may have at a closer size.
-    if let Some(found) = launcher
-        .as_ref()
-        .filter(|icon| !icon.contains('/'))
-        .and_then(|icon| lock(&ICONS).find(vec![icon.clone()], size))
-    {
-        return fs::read(found).ok();
-    }
-    let names = match launcher.or_else(|| path.is_dir().then(|| directory_icon(path)).flatten()) {
+    let names = match path.is_dir().then(|| directory_icon(path)).flatten() {
         Some(icon) if icon.contains('/') => return fs::read(path.join(icon)).ok(),
         Some(icon) => [icon].into_iter().chain(icon_names(path)).collect(),
         None => icon_names(path),
