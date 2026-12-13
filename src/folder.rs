@@ -14,8 +14,10 @@ pub struct Item {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
-    /// Its tags, read when it was listed.
+    /// Its tags, read after its metadata (`tag`).
     pub tags: Vec<String>,
+    /// The Kind column's text (`platform::kind`), empty until its metadata is read.
+    pub kind: String,
 }
 
 /// The bytes free for this user on the file system that holds `dir` (POSIX `statvfs`).
@@ -42,6 +44,7 @@ pub fn item(path: &Path) -> Option<Item> {
         size: metadata.len(),
         modified: metadata.modified().ok(),
         tags: crate::tags::tags(path),
+        kind: crate::platform::kind(path, metadata.is_dir()),
         path: path.to_path_buf(),
     })
 }
@@ -55,44 +58,83 @@ pub fn hidden_names(contents: &str) -> HashSet<&str> {
         .collect()
 }
 
-/// The entries of `dir` in Finder's order of shown names; a dot file shows only with `show_hidden`.
+/// The entries of `dir` in Finder's order of shown names, every stage done; a dot file shows only with
+/// `show_hidden`. A window lists in stages instead (`live::use_listing`).
 pub fn list(dir: &Path, show_hidden: bool) -> io::Result<Vec<Item>> {
+    let named = names(dir, show_hidden)?;
+    Ok(named
+        .into_iter()
+        .filter_map(|(item, entry)| fill(item, &entry, show_hidden))
+        .map(tag)
+        .collect())
+}
+
+/// The first stage: `dir`'s shown entries by name alone, in Finder's order of shown names, each with the directory
+/// entry its metadata comes from. Nothing is stat'ed: `d_type` tells a folder (ext4, Btrfs, XFS with `ftype`,
+/// tmpfs); where it cannot, std asks `lstat`. A link counts as a file until `fill`.
+pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntry)>> {
     if crate::live::on_silent_volume(dir) {
         return Err(io::ErrorKind::TimedOut.into());
     }
     let listed = fs::read_to_string(dir.join(".hidden")).unwrap_or_default();
     let listed = hidden_names(&listed);
-    let mut items: Vec<Item> = fs::read_dir(dir)?
+    // An entry that fails to read, as one removed mid-listing, is left out.
+    let mut named: Vec<(Item, fs::DirEntry)> = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
+            // A name that is not UTF-8 shows with U+FFFD; its path keeps the exact bytes.
             let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            let metadata = fs::metadata(&path).or_else(|_| entry.metadata()).ok()?;
-            let hidden = name.starts_with('.')
-                || listed.contains(&name.as_str())
-                || crate::platform::hidden_flag(&metadata);
-            if hidden && !show_hidden {
+            if !show_hidden && (name.starts_with('.') || listed.contains(name.as_str())) {
                 return None;
             }
-            crate::icons::listed(&path, &metadata);
-            Some(Item {
+            let path = entry.path();
+            let item = Item {
                 display: crate::platform::display_name(&path),
                 name,
-                is_dir: metadata.is_dir(),
-                // A symlink's Size is the link's own, as Finder's (8 bytes for a link to «nota.txt»); the entry's
-                // type tells a link without another lookup, which a folder of 259,000 items feels.
-                size: match entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
-                    true => fs::symlink_metadata(&path).map_or(metadata.len(), |own| own.len()),
-                    false => metadata.len(),
-                },
-                modified: metadata.modified().ok(),
-                tags: crate::tags::tags(&path),
+                is_dir: entry.file_type().is_ok_and(|kind| kind.is_dir()),
+                size: 0,
+                modified: None,
+                tags: Vec::new(),
+                kind: String::new(),
                 path,
-            })
+            };
+            Some((item, entry))
         })
         .collect();
-    items.sort_by(|a, b| natural_order(&a.display, &b.display));
-    Ok(items)
+    named.sort_by(|(a, _), (b, _)| natural_order(&a.display, &b.display));
+    Ok(named)
+}
+
+/// The second stage: `item`'s size, date and kind from one `fstatat` relative to its folder (`DirEntry::metadata`),
+/// and a second, through the path, only for a link. None for an entry gone since `names`, or one the platform hides.
+pub fn fill(mut item: Item, entry: &fs::DirEntry, show_hidden: bool) -> Option<Item> {
+    let own = match entry.metadata() {
+        Ok(own) => own,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        // A folder readable but not searchable (mode r--) names its entries and stats none of them.
+        Err(_) => return Some(item),
+    };
+    if !show_hidden && crate::platform::hidden_flag(&own) {
+        return None;
+    }
+    crate::icons::listed(&item.path, &own);
+    // A link shows its target's type and date but its own size, as Finder's alias (8 bytes for «nota.txt»); a broken
+    // one stays a file.
+    let shown = match own.is_symlink() {
+        true => fs::metadata(&item.path).unwrap_or_else(|_| own.clone()),
+        false => own.clone(),
+    };
+    item.is_dir = shown.is_dir();
+    item.size = own.len();
+    item.modified = shown.modified().ok();
+    item.kind = crate::platform::kind(&item.path, item.is_dir);
+    Some(item)
+}
+
+/// The last stage: `item`'s tags, one `getxattr`, after the rows show.
+pub fn tag(mut item: Item) -> Item {
+    item.tags = crate::tags::tags(&item.path);
+    item
 }
 
 /// Finder's name order: case-insensitive, and runs of digits compare by value ("2" before "10").
@@ -157,6 +199,42 @@ mod tests {
         };
         assert_eq!(size("nota.txt"), Some(55));
         assert_eq!(size("enlace"), Some(8));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_listing_names_first_then_fills_links_and_drops_vanished_entries() {
+        let dir = std::env::temp_dir().join(format!("fushi-stages-{}", std::process::id()));
+        fs::create_dir_all(dir.join("carpeta")).unwrap();
+        fs::write(dir.join("b.txt"), "12345").unwrap();
+        fs::write(dir.join("gone.txt"), "").unwrap();
+        fs::write(dir.join(".oculto"), "").unwrap();
+        std::os::unix::fs::symlink("carpeta", dir.join("enlace")).unwrap();
+        std::os::unix::fs::symlink("nada", dir.join("roto")).unwrap();
+        let named = names(&dir, false).unwrap();
+        let shown: Vec<&str> = named.iter().map(|(item, _)| item.name.as_str()).collect();
+        assert_eq!(shown, ["b.txt", "carpeta", "enlace", "gone.txt", "roto"]);
+        assert!(
+            named
+                .iter()
+                .all(|(item, _)| item.size == 0 && item.modified.is_none())
+        );
+        fs::remove_file(dir.join("gone.txt")).unwrap();
+        let filled: Vec<Item> = named
+            .into_iter()
+            .filter_map(|(item, entry)| fill(item, &entry, false))
+            .collect();
+        let at = |name: &str| filled.iter().find(|item| item.name == name).unwrap();
+        assert!(filled.iter().all(|item| item.name != "gone.txt"));
+        assert_eq!(at("b.txt").size, 5);
+        assert!(at("enlace").is_dir);
+        assert_eq!(at("enlace").size, "carpeta".len() as u64);
+        assert!(!at("roto").is_dir);
+        assert!(
+            filled
+                .iter()
+                .all(|item| item.modified.is_some() && !item.kind.is_empty())
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

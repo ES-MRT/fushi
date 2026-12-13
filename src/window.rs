@@ -43,6 +43,7 @@ use crate::menus::*;
 use crate::ops::{self, Change, Refusal, Rename, Step};
 use crate::places::{Place, PlaceKind};
 use crate::platform::{App, Show, ShowRequest, Volume, trash};
+use crate::pool::Priority;
 use crate::preview_options::{self, PreviewOptions};
 use crate::progress::{self, Job, PROGRESS_ID, Progress};
 use crate::quick_look;
@@ -381,15 +382,10 @@ impl Component for FinderWindow {
         };
         let extensions = preferences.read().show_all_extensions;
         platform::show_all_extensions(extensions);
-        let listed = crate::live::use_answer(
+        let listed = crate::live::use_listing(
             unsilent(&shown_place)
-                .map(|path| (path, *show_hidden.read(), extensions, listed_revision)),
-            None,
-            |asked| {
-                let (path, hidden, ..) = asked?;
-                let items = folder::list(&path, hidden).unwrap_or_default();
-                Some((path, hidden, items))
-            },
+                .map(|path| (path, *show_hidden.read(), (extensions, listed_revision))),
+            Priority::Visible,
         );
         let listing_pending = use_memo(move || {
             let hidden = *show_hidden.read();
@@ -508,7 +504,16 @@ impl Component for FinderWindow {
                     .collect()
             })
         });
+        // Disclosed and column folders list on the pool (`views::listed`); each one that lands runs these memos again.
+        let listings = views::use_listings();
+        // The column view reads its folders while it renders.
+        listings.read();
+        use_side_effect(move || {
+            revision.read();
+            views::forget_listings();
+        });
         let items = use_memo(move || {
+            listings.read();
             let mut items = listing.read().clone();
             views::sort_by_folder_sizes(&mut items, *listed_order.read(), &folder_sizes.read());
             // Finder's gallery shows no groups, so it keeps the name order (sweep V25).
@@ -657,19 +662,18 @@ impl Component for FinderWindow {
         let other_list_columns =
             view_options::use_shown_list_columns(move || other_view.read().options);
         let other_shown = preferences.read().split_view && split_view.read().shown;
-        let other_listed = crate::live::use_answer(
+        let other_listed = crate::live::use_listing(
             unsilent(other_history.read().current())
                 .filter(|_| other_shown)
                 .map(|path| (path, *show_hidden.read(), listed_revision)),
-            Vec::new(),
-            |asked| {
-                asked
-                    .and_then(|(path, hidden, _)| folder::list(&path, hidden).ok())
-                    .unwrap_or_default()
-            },
+            Priority::Background,
         );
         let other_items = use_memo(move || {
-            let mut items = other_listed.read().clone();
+            let mut items = other_listed
+                .read()
+                .as_ref()
+                .map(|(.., items)| items.clone())
+                .unwrap_or_default();
             views::sort(&mut items, other_view.read().sort_order());
             Rc::new(items)
         });
@@ -1024,6 +1028,7 @@ impl Component for FinderWindow {
         // Finder's status bar counts the column the selection is in: past the window's own, the folder of the path's
         // last node, with its chosen rows.
         let deeper_folder = use_memo(move || {
+            listings.read();
             let listing = (*sort_order.read(), *show_hidden.read());
             let chosen = views::column_items(&items.read(), &column_path.read(), listing);
             let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
@@ -1032,9 +1037,10 @@ impl Component for FinderWindow {
         let deeper_count = crate::live::use_answer(
             (deeper_folder.read().clone(), *show_hidden.read()),
             None,
-            |(folder, hidden)| Some(folder::list(&folder?, hidden).ok()?.len()),
+            |(folder, hidden)| Some(folder::names(&folder?, hidden).ok()?.len()),
         );
         let column_chain = use_memo(move || {
+            listings.read();
             let listing = (*sort_order.read(), *show_hidden.read());
             match (*mode.read(), history.read().current().as_local()) {
                 (ViewMode::Columns, Some(folder)) => views::column_chain(folder, listing),
@@ -3342,6 +3348,7 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
             size: 0,
             modified: None,
             tags: vec![name.clone()],
+            kind: tr!("folder").to_owned(),
             name,
         })
         .collect()
@@ -3357,6 +3364,7 @@ fn place_item(name: &str, target: &str) -> Item {
         size: 0,
         modified: None,
         tags: Vec::new(),
+        kind: tr!("folder").to_owned(),
     }
 }
 
@@ -3370,6 +3378,7 @@ fn volume_item(volume: &Volume) -> Option<Item> {
         size: 0,
         modified: None,
         tags: Vec::new(),
+        kind: tr!("folder").to_owned(),
     })
 }
 

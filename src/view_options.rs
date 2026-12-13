@@ -1420,6 +1420,7 @@ mod tests {
             is_dir: false,
             size: 73,
             tags: Vec::new(),
+            kind: String::new(),
         };
         assert_eq!(item_info(&picture).as_deref(), Some("3 × 2"));
         std::fs::remove_file(&path).unwrap();

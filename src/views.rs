@@ -5,6 +5,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::SystemTime;
 
 use bk::app::{Action, COPY, PASTE, use_published};
@@ -12,6 +13,7 @@ use bk::buttons::MenuButton;
 use bk::controls::ScrollGeometry;
 use bk::drag::{DragPayload, use_drag_source};
 use bk::menu::{CheckState, MenuIcon, MenuItem};
+use bk::platform::WakeHandle;
 use bk::prelude::*;
 use bk::styles::{ShadowStyle, StateValue, TokenFieldStyle};
 use bk::token_field::TokenField;
@@ -40,6 +42,8 @@ use crate::menus::{
     sort_items, tag_dots, view_options_item,
 };
 use crate::ops::Rename;
+use crate::platform::lock;
+use crate::pool::{self, Priority};
 use crate::view_options::{self, ListColumns, Options};
 use crate::{
     format, icons, info, location::Location, platform, preview_options, progress, quick_look, tags,
@@ -780,10 +784,7 @@ pub fn sort(items: &mut [Item], order: Option<SortOrder>) {
         DATE_MODIFIED => items.sort_by(|a, b| ordered(a.modified.cmp(&b.modified))),
         SIZE => items.sort_by(|a, b| ordered(size_key(a).cmp(&size_key(b)))),
         KIND => {
-            let kinds: Vec<String> = items
-                .iter()
-                .map(|item| platform::kind(&item.path, item.is_dir).to_lowercase())
-                .collect();
+            let kinds: Vec<String> = items.iter().map(|item| item.kind.to_lowercase()).collect();
             let mut order: Vec<usize> = (0..items.len()).collect();
             order.sort_by(|&a, &b| ordered(kinds[a].cmp(&kinds[b])));
             let sorted: Vec<Item> = order.iter().map(|&index| items[index].clone()).collect();
@@ -1859,7 +1860,7 @@ fn list_view(
                     item.modified.map(date).unwrap_or_default(),
                     dated(DATE_CREATED),
                     size.clone(),
-                    platform::kind(&item.path, item.is_dir),
+                    item.kind.clone(),
                     text(TAGS),
                     text(VERSION),
                     text(COMMENTS),
@@ -2109,8 +2110,10 @@ pub fn disclose(items: Vec<Item>, expanded: &HashSet<PathBuf>, listing: Listing)
 
 // Every folder inside `folder`, at any depth: what an Option-click on its triangle opens or closes. A link is not
 // followed, as `z -> /` would walk the whole disk, or a loop forever.
+// It is one user action that needs the whole tree, so it lists as it goes rather than through `listed`.
 fn nested_folders(folder: &Path, listing: Listing) -> Vec<PathBuf> {
-    listed(folder, listing)
+    folder::list(folder, listing.1)
+        .unwrap_or_default()
         .into_iter()
         .filter(|item| is_folder(item) && !item.path.is_symlink())
         .flat_map(|item| {
@@ -2163,10 +2166,68 @@ fn is_folder(item: &Item) -> bool {
     item.is_dir && !platform::is_package(&item.path)
 }
 
+// The folders the list view discloses and the column view opens, listed on the pool: one not listed yet shows empty
+// and fills when its listing lands; one that changed (`forget_listings`) shows its old items meanwhile.
+struct Cached {
+    items: Vec<Item>,
+    fresh: bool,
+}
+type ListingKey = (PathBuf, bool);
+static LISTINGS: LazyLock<Mutex<HashMap<ListingKey, Cached>>> = LazyLock::new(Mutex::default);
+static LISTING_ASKED: LazyLock<Mutex<HashSet<ListingKey>>> = LazyLock::new(Mutex::default);
+static LISTING_WAKERS: Mutex<Vec<Weak<WakeHandle>>> = Mutex::new(Vec::new());
+// shortcut: emptied whole past this many folders, so a long browse refills the open columns once; an LRU if it shows.
+const LISTINGS_KEPT: usize = 256;
+
 fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
-    let mut items = folder::list(folder, show_hidden).unwrap_or_default();
+    // A silent volume's folder is not asked for: a dead server would hold a pool thread.
+    if crate::live::on_silent_volume(folder) {
+        return Vec::new();
+    }
+    let key = (folder.to_path_buf(), show_hidden);
+    let (mut items, fresh) = lock(&LISTINGS)
+        .get(&key)
+        .map_or((Vec::new(), false), |cached| {
+            (cached.items.clone(), cached.fresh)
+        });
+    if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
+        pool::run(Priority::Visible, move || {
+            let items = folder::list(&key.0, key.1).unwrap_or_default();
+            let mut listings = lock(&LISTINGS);
+            if listings.len() >= LISTINGS_KEPT {
+                listings.clear();
+            }
+            listings.insert(key.clone(), Cached { items, fresh: true });
+            drop(listings);
+            lock(&LISTING_ASKED).remove(&key);
+            platform::wake_all(&LISTING_WAKERS);
+        });
+    }
     sort(&mut items, order);
     items
+}
+
+/// After a change in a folder on screen: every disclosed or column folder lists again, its old items shown meanwhile.
+pub fn forget_listings() {
+    for cached in lock(&LISTINGS).values_mut() {
+        cached.fresh = false;
+    }
+    platform::wake_all(&LISTING_WAKERS);
+}
+
+/// Goes up each time a disclosed or column folder's listing lands: the memos that read those folders read it too.
+pub fn use_listings() -> State<u64> {
+    let landed = use_state(|| 0u64);
+    let waker = use_hook(move || {
+        let waker = Arc::new(bk::platform::Timers::get().wakeup(move || {
+            let mut landed = landed;
+            *landed.write() += 1;
+        }));
+        lock(&LISTING_WAKERS).push(Arc::downgrade(&waker));
+        waker
+    });
+    use_drop(move || waker.invalidate());
+    landed
 }
 
 /// The folders the column view shows past its first column, for the live-update watch.
@@ -2345,7 +2406,7 @@ impl Component for Preview {
         };
         let kind = match &items[..] {
             // One kind per file, as the list and Get Info show it (L41).
-            [item] => platform::kind(&item.path, item.is_dir),
+            [item] => item.kind.clone(),
             _ => {
                 let folders = items.iter().filter(|item| item.is_dir).count();
                 let documents = items.len() - folders;
@@ -3102,6 +3163,7 @@ mod tests {
             size,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age)),
             tags: Vec::new(),
+            kind: String::new(),
         }
     }
 
@@ -3163,6 +3225,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir(root.join("a")).unwrap();
         let listing = (None, false);
+        prime(&folder.ancestors().skip(1).collect::<Vec<_>>());
         let chain = column_chain(&folder, listing);
         let [.., (above_b, b), (above_c, c)] = &chain[..] else {
             panic!("no folders above");
@@ -3229,6 +3292,7 @@ mod tests {
         std::fs::create_dir_all(root.join("b/deep")).unwrap();
         std::fs::write(root.join("a/file.txt"), "x").unwrap();
         let listing: Listing = (None, false);
+        prime(&[&root, &root.join("a"), &root.join("b")]);
         let level = listed(&root, listing);
         let at =
             |items: &[Item], name: &str| items.iter().position(|item| item.name == name).unwrap();
@@ -3262,6 +3326,7 @@ mod tests {
         fs::create_dir_all(folder.join("b")).unwrap();
         fs::write(&file, "x").unwrap();
         let listing = (None, false);
+        prime(&[&root, &folder]);
         let items = listed(&root, listing);
         let row = listed(&folder, listing)
             .iter()
@@ -3280,9 +3345,19 @@ mod tests {
         // A new item listed before them keeps the same items chosen.
         let chosen = column_items(&items, &[0, row], listing);
         fs::create_dir(root.join("0")).unwrap();
+        prime(&[&root]);
         let relisted = listed(&root, listing);
         assert_eq!(column_path_to(&relisted, &chosen, listing), vec![1, row]);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Lists `folders` into the pool's cache now, as their listings would land.
+    fn prime(folders: &[&Path]) {
+        for folder in folders {
+            let items = folder::list(folder, false).unwrap();
+            let cached = Cached { items, fresh: true };
+            lock(&LISTINGS).insert((folder.to_path_buf(), false), cached);
+        }
     }
 
     fn place(abilities: Abilities) -> MenuPlace {

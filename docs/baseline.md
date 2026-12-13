@@ -1,7 +1,28 @@
 # Baseline performance
 
-> **History.** These numbers predate BarrierKit's CollectionView virtualization and the December 2026 audit fixes.
-> New numbers on Linux replace them after that work; until then, read them as the old state only.
+> **History.** The sections below predate BarrierKit's CollectionView virtualization, the December 2026 audit fixes
+> and the staged listing. The current numbers are in [Linux, December 2026](#linux-december-2026).
+
+## Linux, December 2026
+
+A debug build (`cargo build`) in the `malaysia-dev` VM: aarch64, 8 GB, software GL (`LIBGL_ALWAYS_SOFTWARE=1`), the
+Malaysia compositor at 1280×720. Each folder holds empty files `archivo 000000.txt`…; each run is a Fushi of its own
+(`dbus-run-session`, its own `TMPDIR` and settings) opened on the folder in one view. «Rows painted» is the last
+`wl_surface.attach` before the window settles, checked against a screenshot; memory is `VmRSS` at the end.
+
+| Folder | View | Before the fixes (`b7b6d3d`) | Audit fixes (`65420f1`) | Staged listing |
+|---|---|---|---|---|
+| 10,000 | Icons | 4.4 s, 238 MB | 0.8 s, 230 MB | 0.8 s, 249 MB |
+| 10,000 | List | 44.7 s, 259 MB | 8.0 s, 240 MB | 0.9 s, 246 MB |
+| 100,000 | Icons | 2.4 s, 601 MB | 2.3 s, 581 MB | 1.3 s, 755 MB |
+| 100,000 | List | rows never painted in 120 s, 369 MB | 85 s, 556 MB | 1.7 s, 885 MB |
+
+The list view was slow because it worked out the Kind of every row on the UI thread, matching each name against
+every MIME glob. The staged listing paints the sorted names first, then fills size, date and Kind on four pool
+threads, then the tags. The MIME globs are looked up by extension.
+
+The extra memory at 100,000 items comes in part from the pool threads' malloc arenas: with `MALLOC_ARENA_MAX=1` the
+100,000-item list holds 736 MB.
 
 ## Goal
 

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use quick_xml::events::Event;
 
@@ -32,9 +33,19 @@ struct Magic {
     rules: Vec<Rule>,
 }
 
+// The globs by their literal text and by the `.ext` of `*.ext`, so a name looks up its few candidates instead of
+// matching each of the database's ~1,500 globs; the other globs are matched one by one.
+#[derive(Default)]
+struct GlobIndex {
+    literal: HashMap<String, Vec<usize>>,
+    suffix: HashMap<String, Vec<usize>>,
+    wild: Vec<usize>,
+}
+
 #[derive(Default)]
 pub struct Database {
     globs: Vec<Glob>,
+    glob_index: OnceLock<GlobIndex>,
     magic: Vec<Magic>,
     aliases: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
@@ -63,6 +74,7 @@ impl Database {
 
     /// Adds a `globs2` file (`weight:type:pattern[:flags]`); a `__NOGLOBS__` line drops the type's earlier globs.
     pub fn add_globs2(&mut self, contents: &str) {
+        self.glob_index = OnceLock::new();
         let start = self.globs.len();
         let mut seen = std::collections::HashSet::new();
         for line in contents.lines().filter(|line| !line.starts_with('#')) {
@@ -176,11 +188,23 @@ impl Database {
 
     /// The types the best globs give for a file name: literal, then `*.ext`, then other globs; highest weight, then longest pattern.
     pub fn by_name(&self, name: &str) -> Vec<&str> {
+        let index = self.glob_index.get_or_init(|| self.index_globs());
+        let lowered = name.to_lowercase();
+        let mut candidates = index.wild.clone();
+        for text in [name, lowered.as_str()] {
+            candidates.extend(index.literal.get(text).into_iter().flatten());
+            for (at, _) in text.match_indices('.') {
+                candidates.extend(index.suffix.get(&text[at..]).into_iter().flatten());
+            }
+        }
+        // In database order, as a walk over every glob would meet them: ties keep the same first type.
+        candidates.sort_unstable();
+        candidates.dedup();
         let exact: Vec<char> = name.chars().collect();
-        let lower: Vec<char> = name.to_lowercase().chars().collect();
+        let lower: Vec<char> = lowered.chars().collect();
         let mut best = None;
         let mut found: Vec<&str> = Vec::new();
-        for glob in &self.globs {
+        for glob in candidates.into_iter().map(|at| &self.globs[at]) {
             if !glob_match(
                 &glob.pattern,
                 if glob.case_sensitive { &exact } else { &lower },
@@ -203,6 +227,23 @@ impl Database {
             }
         }
         found
+    }
+
+    fn index_globs(&self) -> GlobIndex {
+        let mut index = GlobIndex::default();
+        for (at, glob) in self.globs.iter().enumerate() {
+            let text: String = glob.pattern.iter().collect();
+            match glob.rank {
+                0 => index.literal.entry(text).or_default().push(at),
+                1 => index
+                    .suffix
+                    .entry(text[1..].to_owned())
+                    .or_default()
+                    .push(at),
+                _ => index.wild.push(at),
+            }
+        }
+        index
     }
 
     /// The highest-priority magic type whose rules match `data`.

@@ -563,7 +563,7 @@ fn share_header(items: &[Item]) -> Option<MenuItem> {
                     |stem| stem.to_string_lossy().into_owned(),
                 ),
             };
-            let kind = crate::platform::kind(&item.path, item.is_dir);
+            let kind = item.kind.clone();
             let detail = match item.is_dir {
                 true => kind,
                 false => format!("{kind} · {}", crate::format::byte_count(item.size)),

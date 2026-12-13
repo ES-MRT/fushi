@@ -12,6 +12,7 @@ use bk::prelude::*;
 
 use crate::folder::{self, Item};
 use crate::platform::{self, Volume, Watcher};
+use crate::pool::{self, Priority};
 use crate::search;
 
 /// How long a volume has to answer a read before it shows as not responding.
@@ -103,10 +104,41 @@ pub fn on_any(roots: &[PathBuf], path: &Path) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
-/// `answer(key)` on a thread of its own each time `key` changes; the answer to a key that changed since is dropped.
-pub fn use_answer<K, T>(key: K, initial: T, answer: fn(K) -> T) -> State<T>
+/// Where a request's answers go: each `publish` lands while the request is still its hook's newest.
+pub struct Answer<T> {
+    sender: Option<Arc<Publisher<T>>>,
+    latest: Arc<AtomicU64>,
+    ticket: u64,
+}
+
+impl<T> Clone for Answer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            latest: self.latest.clone(),
+            ticket: self.ticket,
+        }
+    }
+}
+
+impl<T> Answer<T> {
+    /// False once the hook asked for a newer key: the work still running stops.
+    pub fn wanted(&self) -> bool {
+        self.latest.load(Ordering::Relaxed) == self.ticket
+    }
+
+    pub fn publish(&self, value: T) {
+        if let Some(sender) = self.sender.as_ref().filter(|_| self.wanted()) {
+            sender.send(value);
+        }
+    }
+}
+
+/// `start(key, answer)` each time `key` changes; `start` hands the work to other threads, which answer through
+/// `answer`, once or in stages.
+fn use_requests<K, T>(key: K, initial: T, start: impl FnOnce(K, Answer<T>)) -> State<T>
 where
-    K: Clone + PartialEq + Send + 'static,
+    K: Clone + PartialEq + 'static,
     T: Clone + PartialEq + Send + 'static,
 {
     let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<T>>>)));
@@ -119,15 +151,70 @@ where
     if asked.borrow().as_ref() != Some(&key) {
         *asked.borrow_mut() = Some(key.clone());
         let ticket = latest.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, latest) = (publisher.borrow().clone(), latest.clone());
-        std::thread::spawn(move || {
-            let value = answer(key);
-            if let Some(sender) = sender.filter(|_| latest.load(Ordering::Relaxed) == ticket) {
-                sender.send(value);
-            }
-        });
+        let sender = publisher.borrow().clone();
+        start(
+            key,
+            Answer {
+                sender,
+                latest: latest.clone(),
+                ticket,
+            },
+        );
     }
     answered
+}
+
+/// `answer(key)` on a thread of its own each time `key` changes; the answer to a key that changed since is dropped.
+pub fn use_answer<K, T>(key: K, initial: T, answer: fn(K) -> T) -> State<T>
+where
+    K: Clone + PartialEq + Send + 'static,
+    T: Clone + PartialEq + Send + 'static,
+{
+    use_requests(key, initial, move |key, sent| {
+        std::thread::spawn(move || sent.publish(answer(key)));
+    })
+}
+
+/// A folder and whether it shows hidden items, with its items.
+pub type Listed = (PathBuf, bool, Vec<Item>);
+
+/// The folder of `key` (its path, hidden items shown, and what else asks for a new listing) listed in stages on the
+/// pool: the sorted names first, then their metadata, then their tags, each published as it lands. A new key stops
+/// the stages of the old one; a None key lists nothing.
+pub fn use_listing<K>(key: Option<(PathBuf, bool, K)>, priority: Priority) -> State<Option<Listed>>
+where
+    K: Clone + PartialEq + Send + 'static,
+{
+    use_requests(key, None, move |key, answer| {
+        let Some((path, hidden, _)) = key else {
+            return answer.publish(None);
+        };
+        pool::run(priority, move || {
+            if !answer.wanted() {
+                return;
+            }
+            let named = folder::names(&path, hidden).unwrap_or_default();
+            let shown = named.iter().map(|(item, _)| item.clone()).collect();
+            answer.publish(Some((path.clone(), hidden, shown)));
+            let still = answer.clone();
+            let wanted: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || still.wanted());
+            let fill =
+                move |(item, entry): (Item, std::fs::DirEntry)| folder::fill(item, &entry, hidden);
+            pool::map(
+                named,
+                priority,
+                wanted.clone(),
+                fill,
+                move |filled: Vec<Item>| {
+                    answer.publish(Some((path.clone(), hidden, filled.clone())));
+                    let tag = |item| Some(folder::tag(item));
+                    pool::map(filled, Priority::Background, wanted, tag, move |tagged| {
+                        answer.publish(Some((path, hidden, tagged)))
+                    });
+                },
+            );
+        });
+    })
 }
 
 /// The paths whose `read` does not return within `wait`, all read at once.
