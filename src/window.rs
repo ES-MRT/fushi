@@ -619,10 +619,42 @@ impl Component for FinderWindow {
             true => ("desktop_views", "desktop_positions"),
             false => ("folder_views_v2", "folder_positions_v2"),
         };
-        let folder_views = use_app_storage(
+        let saved_views = use_app_storage(
             views_key,
             location::migrated(old_folder_views.peek().clone()),
         );
+        // A slider or the Colors panel changes the view on every move: the window follows each one, the disk only the
+        // value it settles on, and a change still pending when the window closes is saved then.
+        let folder_views = use_state(|| saved_views.peek().clone());
+        let pending_views = use_hook(|| Rc::new(RefCell::new((0u64, None))));
+        use_side_effect({
+            let pending = pending_views.clone();
+            move || {
+                let views = folder_views.read().clone();
+                let mut pending_now = pending.borrow_mut();
+                if *saved_views.peek() == views {
+                    pending_now.1 = None;
+                    return;
+                }
+                pending_now.0 += 1;
+                pending_now.1 = Some(views);
+                let (mine, pending) = (pending_now.0, pending.clone());
+                bk::platform::Timers::get().after(VIEWS_SAVED_AFTER, move || {
+                    let mut pending = pending.borrow_mut();
+                    if pending.0 == mine
+                        && let Some(views) = pending.1.take()
+                    {
+                        let mut saved_views = saved_views;
+                        saved_views.set_if_modified(views);
+                    }
+                });
+            }
+        });
+        use_drop(move || {
+            if let Some(views) = pending_views.borrow_mut().1.take() {
+                let _ = set_default(ID, views_key, &views);
+            }
+        });
         // Free icon positions per folder (Sort By None), by file name; never `.DS_Store` files.
         let old_folder_positions = use_app_storage(
             "folder_positions",
@@ -3100,6 +3132,7 @@ fn spring_return(history: &mut History<Location>, origin: &Location) {
 
 /// How long ⌥-double-click keeps its window after the open, so the launch is sent before Fushi can end (lab L35).
 const CLOSE_AFTER_OPEN: std::time::Duration = std::time::Duration::from_millis(600);
+const VIEWS_SAVED_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Whether an open is Finder's ⌥-double-click, which closes the window the item was in.
 fn closes_origin(option: bool, command: bool, since_press: Option<std::time::Duration>) -> bool {
