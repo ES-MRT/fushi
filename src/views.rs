@@ -976,11 +976,13 @@ impl Component for PageArrows {
                         .left(center - disc / 2.0)
                         .top(size * PAGE_DISC_Y - disc / 2.0),
                 )
-                // The press turns the page only: the icon under it is not selected, dragged or opened.
+                // The press turns the page only: the icon under it is not selected, dragged or opened, and the view
+                // keeps the keyboard and its accented selection.
                 .on_mouse_down(|event: Event<MouseEventData>| event.stop_propagation())
                 .child(
                     IconButton::new(symbol, label)
                         .disabled(to.is_none())
+                        .refuses_first_responder(true)
                         .style(move |style| IconButtonStyle {
                             size: (disc, disc),
                             icon_size: size * PAGE_ARROW,
