@@ -72,7 +72,7 @@ pub fn renamed(rule: &Rule, name: &str, is_dir: bool, position: u64, date: &str)
 // as "2026-11-27 at 17.10.13". Measure it on Finder and match.
 pub fn date_mark(modified: Option<SystemTime>) -> String {
     modified
-        .and_then(crate::format::local_tm)
+        .and_then(ctappearance::local_time)
         .map(|tm| {
             tr!(
                 "batch-date",

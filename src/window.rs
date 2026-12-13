@@ -21,6 +21,7 @@ use bk::main_menu::{
 use bk::menu::{MenuIcon, MenuItem};
 use bk::pasteboard::Pasteboard;
 use bk::prelude::*;
+use bk::trash;
 use bk::views::feedback::Alert;
 use bk::views::navigation::History;
 use bk::views::split::SidebarLayout;
@@ -42,7 +43,7 @@ use crate::location::{self, Location};
 use crate::menus::*;
 use crate::ops::{self, Change, Refusal, Rename, Step};
 use crate::places::{Place, PlaceKind};
-use crate::platform::{App, Show, ShowRequest, Volume, trash};
+use crate::platform::{App, Show, ShowRequest, Volume};
 use crate::pool::Priority;
 use crate::preview_options::{self, PreviewOptions};
 use crate::progress::{self, Job, PROGRESS_ID, Progress};
@@ -1165,7 +1166,7 @@ impl Component for FinderWindow {
                 purged_trash.clone(),
                 month_ago,
             ) {
-                std::thread::spawn(move || trash::purge(&files, &trash::deletion_date(month_ago)));
+                std::thread::spawn(move || trash::purge_trash(&files, month_ago));
             }
         });
         let open_with = crate::live::use_answer(
@@ -1748,13 +1749,13 @@ impl Component for FinderWindow {
                 }
                 _ if id == MOVE_TO_TRASH.id => files.move_to_trash(),
                 _ if id == EMPTY_TRASH_NOW.id => {
-                    if let Some(trash) = menu_trash.clone() {
-                        files.empty_trash(all_trashes(trash, &volumes.peek()));
+                    if menu_trash.is_some() {
+                        files.empty_trash(all_trashes(&volumes.peek()));
                     }
                 }
                 _ if id == EMPTY_TRASH.id => {
-                    if let Some(trash) = menu_trash.clone() {
-                        let trashes = all_trashes(trash, &volumes.peek());
+                    if menu_trash.is_some() {
+                        let trashes = all_trashes(&volumes.peek());
                         if preferences.peek().warn_before_emptying_trash {
                             files.alert(Prompt::EmptyTrash(trashes));
                         } else {
@@ -2128,7 +2129,7 @@ impl Component for FinderWindow {
                 && if in_trash {
                     selected
                         .iter()
-                        .any(|item| trash::original(&item.path).is_some())
+                        .any(|item| trash::original_path(&item.path).is_some())
                 } else {
                     has_selection
                 },
@@ -2143,11 +2144,10 @@ impl Component for FinderWindow {
         );
         use_menu_enabled(
             EMPTY_TRASH.id,
-            trash_folder.clone().is_some_and(|home| {
-                all_trashes(home, &volumes.read())
+            trash_folder.is_some()
+                && all_trashes(&volumes.read())
                     .iter()
-                    .any(|files| trash::has_items(files))
-            }),
+                    .any(|files| trash::has_items(files)),
         );
         use_menu_enabled(COPY.id, has_selection);
         use_menu_enabled(COPY_AS_LINK.id, has_selection);
@@ -3430,14 +3430,12 @@ fn enclosing(location: &Location, volumes: &[Volume]) -> Option<Location> {
 }
 
 /// The home trash's `files/` and this user's trash on each mounted volume, which Empty Trash empties together.
-fn all_trashes(home: PathBuf, volumes: &[Volume]) -> Vec<PathBuf> {
+fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
     let tops: Vec<PathBuf> = volumes
         .iter()
         .filter_map(|volume| volume.path.clone())
         .collect();
-    std::iter::once(home)
-        .chain(trash::volume_trashes(&tops))
-        .collect()
+    trash::trash_directories(&tops)
 }
 
 // shortcut: what Finder's FXCopyAsPathnameQuoted does was not measured; double quotes are its likely form.
@@ -3696,7 +3694,7 @@ fn place(
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             // Finder deletes the replaced item; Fushi trashes it, so Undo can bring it back.
-            let trashed = platform::trash(&target)?;
+            let trashed = trash::trash_item(&target)?;
             transfer.changes.push(Change::Trashed {
                 original: target.clone(),
                 trashed,
@@ -4932,7 +4930,7 @@ impl Files {
                 .iter()
                 .take_while(|_| !job.stopped())
                 .map_while(|path| {
-                    platform::trash(path)
+                    trash::trash_item(path)
                         .map(|trashed| Change::Trashed {
                             original: path.clone(),
                             trashed,
@@ -4968,8 +4966,8 @@ impl Files {
                 )
             },
             |trashed| {
-                let original = trash::original(trashed).ok_or(io::ErrorKind::NotFound)?;
-                ops::put_back(trashed, &original).map(|()| Change::Created(original))
+                let original = trash::original_path(trashed).ok_or(io::ErrorKind::NotFound)?;
+                trash::put_back(trashed, &original).map(|()| Change::Created(original))
             },
         );
     }
@@ -4983,7 +4981,11 @@ impl Files {
             return;
         };
         self.background(tr!("emptying-trash").to_owned(), first, move |_| {
-            Finished::Emptied(trashes.iter().try_for_each(|files| trash::empty(files)))
+            Finished::Emptied(
+                trashes
+                    .iter()
+                    .try_for_each(|files| trash::empty_trash(files)),
+            )
         });
     }
 

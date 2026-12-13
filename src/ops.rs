@@ -455,16 +455,6 @@ pub fn refusal(name: &str) -> Option<Refusal> {
     }
 }
 
-pub fn put_back(trashed: &Path, original: &Path) -> io::Result<()> {
-    if let Some(parent) = original.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    move_item(trashed, original, &|_| true)?;
-    // The item is back; a stale `.trashinfo` without its file is skipped by readers.
-    let _ = platform::trash::forget(trashed);
-    Ok(())
-}
-
 /// One file system change an undo step reverts.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -493,10 +483,10 @@ impl Change {
         Ok(match self {
             Change::Created(path) => Change::Trashed {
                 original: path.clone(),
-                trashed: platform::trash(path)?,
+                trashed: bk::trash::trash_item(path)?,
             },
             Change::Trashed { original, trashed } => {
-                put_back(trashed, original)?;
+                bk::trash::put_back(trashed, original)?;
                 Change::Created(original.clone())
             }
             Change::Moved(from, to) => {

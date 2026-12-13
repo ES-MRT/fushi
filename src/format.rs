@@ -1,28 +1,12 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use bk::date::{CivilDate, CivilDateTime};
+use ctappearance::local_time;
 
 use crate::localize::tr;
 
-/// The local date and time of `when` (POSIX `localtime_r`).
-/// The local calendar fields of `when` (POSIX `localtime_r`).
-pub fn local_tm(when: SystemTime) -> Option<libc::tm> {
-    let seconds = match when.duration_since(UNIX_EPOCH) {
-        Ok(after) => libc::time_t::try_from(after.as_secs()).ok()?,
-        Err(before) => -libc::time_t::try_from(before.duration().as_secs()).ok()?,
-    };
-    let mut fields = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: both pointers are valid, and `fields` is read only after localtime_r filled it.
-    unsafe {
-        if libc::localtime_r(&seconds, fields.as_mut_ptr()).is_null() {
-            return None;
-        }
-        Some(fields.assume_init())
-    }
-}
-
 fn local(when: SystemTime) -> Option<CivilDateTime> {
-    let fields = local_tm(when)?;
+    let fields = local_time(when)?;
     Some(CivilDateTime::new(
         CivilDate::new(
             fields.tm_year + 1900,
@@ -58,7 +42,7 @@ pub fn date_absolute_seconds(when: SystemTime) -> String {
 
 fn date_text(when: SystemTime, relative: bool, short: bool, seconds: bool) -> String {
     let (Some(at), Some(now), Some(fields)) =
-        (local(when), local(SystemTime::now()), local_tm(when))
+        (local(when), local(SystemTime::now()), local_time(when))
     else {
         return String::new();
     };
@@ -173,6 +157,7 @@ pub fn byte_count(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     #[test]
     fn twelve_hour_turns_midnight_and_noon_into_twelve() {

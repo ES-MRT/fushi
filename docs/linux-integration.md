@@ -196,7 +196,7 @@ is `user-trash` or `user-trash-full` ([icon-naming]), as COSMIC does
   trash call returns "not supported" ([C-trash-gvfs], [C-trash-fallback]).
 - The Trash portal is for sandboxed apps only ([P-trash]).
 
-**Fushi.** `src/platform/trash.rs`, with tests, no crate:
+**Fushi.** BK's `bk::trash` (its Linux body is `platform/linux/trash.rs`), with tests, no crate:
 
 1. Find the trash: same `st_dev` as `$HOME` → home trash; else walk up the
    ancestors while `st_dev` stays the same to find `$topdir`. Try

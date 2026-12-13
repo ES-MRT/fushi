@@ -36,10 +36,6 @@ mod volumes;
 #[cfg(any(target_os = "linux", test))]
 mod xdg;
 
-// The Trash spec (pure, tested on every OS); macOS trashes through NSFileManager, so `put` serves Linux only.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub mod trash;
-
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "linux")]
@@ -75,7 +71,7 @@ pub use sys::{
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
     rename_new, search, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
     set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
-    tags, thumbnail, trash, utilities, watch, watch_volumes,
+    tags, thumbnail, utilities, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SAVED_SEARCH_EXTENSION, read_saved_search, save_search, saved_searches_dir};

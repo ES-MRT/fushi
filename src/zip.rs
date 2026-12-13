@@ -11,8 +11,6 @@ use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
-use crate::format;
-
 // PKWARE's APPNOTE.TXT 6.3: record signatures, general purpose flags (bit 3 data descriptor, bit 11 UTF-8) and modes.
 const LOCAL: u32 = 0x0403_4b50;
 const DESCRIPTOR: u32 = 0x0807_4b50;
@@ -87,7 +85,7 @@ fn small(value: u64) -> io::Result<u32> {
 
 /// MS-DOS time and date of `time` in local time, as ZIP stores them.
 fn dos_time(time: SystemTime) -> (u16, u16) {
-    let Some(local) = format::local_tm(time) else {
+    let Some(local) = ctappearance::local_time(time) else {
         return (0, 0x21);
     };
     let year = (local.tm_year + 1900 - 1980).clamp(0, 127) as u16;

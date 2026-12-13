@@ -223,7 +223,7 @@ pub fn places(home: &Path) -> Vec<Place> {
         (PlaceKind::Movies, dir("VIDEOS")),
         (PlaceKind::Music, dir("MUSIC")),
         (PlaceKind::Pictures, dir("PICTURES")),
-        (PlaceKind::Trash, Some(data_home().join("Trash/files"))),
+        (PlaceKind::Trash, bk::trash::trash_directory()),
     ]
     .into_iter()
     .filter_map(|(kind, path)| Some(Place { kind, path: path? }))
@@ -345,10 +345,8 @@ static SPECIAL_FOLDERS: LazyLock<Vec<(PathBuf, &str)>> = LazyLock::new(|| {
 
 fn icon_names(path: &Path) -> Vec<String> {
     if path.is_dir() {
-        let trash = data_home().join("Trash/files");
-        let special = if path == trash {
-            let full = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
-            Some(if full {
+        let special = if bk::trash::trash_directory().as_deref() == Some(path) {
+            Some(if bk::trash::has_items(path) {
                 "user-trash-full"
             } else {
                 "user-trash"
@@ -1963,12 +1961,6 @@ pub fn kind(path: &Path, is_dir: bool) -> String {
 
 pub fn hidden_flag(_metadata: &std::fs::Metadata) -> bool {
     false
-}
-
-/// Moves `path` into its freedesktop trash and returns where it lies there.
-pub fn trash(path: &Path) -> std::io::Result<PathBuf> {
-    let data = ctappearance::xdg::data_home().ok_or(std::io::ErrorKind::NotFound)?;
-    crate::platform::trash::put(path, &data.join("Trash"))
 }
 
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to`.
