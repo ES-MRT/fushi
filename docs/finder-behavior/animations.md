@@ -21,7 +21,7 @@ macOS 27.2.1 (26B131), es-419, Dark, 2560 × 1440 at 1x and **180 Hz** (`system_
 
 Shared method, probe tool and lab folder: [README.md](README.md#method).
 
-`$FX` is the lab scratch directory and `ax` is the probe tool (see [README.md](README.md#method)). No mouse or keyboard event was posted; every trigger is an Accessibility action, a file-system change or an `ax resize`.
+No mouse or keyboard event was posted; every trigger is an Accessibility action, a file-system change or an `ax resize`.
 
 1. Open the window: `open "$FX/lab/fx-anim"`, then `ax move fx-anim 1450 150` (later `900 150`) and `ax resize fx-anim 1100 600`. The window has CG id 1564. While it is main, Finder's View Options panel takes the title "fx-anim", so every later call goes through `$FX/tools/anim/axw`, which picks the window by `wid=1564` from `ax wins`.
 2. Toolbar per width: `$FX/tools/anim/tbq.sh W` runs `axw resize W 600; sleep 0.5; axw tree @AXToolbar 2; axw tree "" 1` and prints each item's x, width and description, plus the title frame. Widths: 1600 to 538 in steps of 100, then 1 pt steps around each change. `tb.sh W 600 tag` adds `axw shot` (window screenshot without shadow).

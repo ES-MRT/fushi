@@ -21,7 +21,7 @@ macOS 27.2.1 (26B131), es-419, Dark appearance, 2560 × 1440 at 1x (1 pt = 1 px)
 
 Shared method, probe tool and lab folder: [README.md](README.md#method).
 
-`$FX` is the lab scratch directory. `W` is the window index of "fx-icon" from `ax wins`. All coordinates are window-relative points unless marked otherwise. The window is 1100 × 820; the sidebar ends at x=222, so the content scroll area is (222,52) 878 × 740.
+`W` is the window index of "fx-icon" from `ax wins`. All coordinates are window-relative points unless marked otherwise. The window is 1100 × 820; the sidebar ends at x=222, so the content scroll area is (222,52) 878 × 740.
 
 1. Read the tree: `ax tree W 0.2.0 6`. Each item is an `AXGroup` (identifier = file name) holding an `AXImage` whose frame is the icon box.
 2. Took window captures without shadow: `ax shot W file.png`. Probed pixels with a 60-line Python PNG reader (`python3 -I $FX/tools/fx-icon/px.py file.png row|col|bbox …`) and an ink-band finder (`bands.py`, `cells.py`).

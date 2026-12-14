@@ -72,8 +72,8 @@ This rule replaces any other commit rule.
    from the app. It goes straight into BK; the Fushi commit names it.
 3. **The fewest dependencies possible.** Today: `bk`, `ctappearance`, `i18n-embed`,
    `i18n-embed-fl`, `rust-embed`, `libc`, `serde`, `serde_json` (the icon
-   theme's folder palette), `torin`, and `flate2` and `crc32fast` (ZIP and
-   thumbnail PNGs); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
+   theme's folder palette), `simple` (thumbnails), `torin`, and `flate2` and
+   `crc32fast` (ZIP); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
    recents) and `zbus` (FileManager1, UDisks2); on macOS only `objc2`,
    `objc2-app-kit`, `objc2-foundation` and `block2` (QuickLook's thumbnail
    callback). All of them are already in BK's tree. Prefer a crate that
@@ -109,7 +109,7 @@ read `src/platform/`. These are the Fushi deltas:
    of it compiles on Linux. The Linux body is `src/platform/linux.rs`: one
    name, one signature, two bodies, re-exported once from
    `src/platform/mod.rs` (`use linux|macos as sys`).
-3. **Pure spec logic lives without `cfg`** in `src/xdg.rs` (freedesktop
+3. **Pure spec logic lives without `cfg`** in `src/platform/xdg.rs` (freedesktop
    parsers) and friends (`src/folder.rs`, natural sort). Each parser or rule
    has a test, and the tests run on every OS.
 4. **Visible text goes in `i18n/{en,es}/fushi.ftl`** and is read with `tr!`.

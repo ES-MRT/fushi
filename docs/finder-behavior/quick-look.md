@@ -21,7 +21,7 @@ macOS 27.2.1 (26B131), es-419, Dark appearance, one 2560 × 1440 display at 1x (
 
 Shared method, probe tool and lab folder: [README.md](README.md#method).
 
-`$FX` is the lab scratch directory and `ax` the probe tool. Helpers are in `$FX/tools/fx-info/`. `ql.sh NAME…` closes any open panel, activates Finder, raises the lab window, selects the names, reads the ⌘Y item title with `ax mbdump`, presses it, waits, then runs `ax wins`, `ax tree` and `ax shot`. `axp` (source `axp.swift`) reads any process: `wins`, `cgwins`, `fonts`, and `menuopen` (opens a menu bar menu, prints titles, sends AXCancel).
+Helpers are in `$FX/tools/fx-info/`. `ql.sh NAME…` closes any open panel, activates Finder, raises the lab window, selects the names, reads the ⌘Y item title with `ax mbdump`, presses it, waits, then runs `ax wins`, `ax tree` and `ax shot`. `axp` (source `axp.swift`) reads any process: `wins`, `cgwins`, `fonts`, and `menuopen` (opens a menu bar menu, prints titles, sends AXCancel).
 
 1. Open the lab folder in list view: `open "$FX/lab/fx-info"; ax resize fx-info 1100 820`.
 2. Add a valid two-page US Letter PDF, because the lab `documento.pdf` has no xref table: `$FX/tools/fx-info/mkpdf $FX/lab/fx-info/paginas.pdf`.

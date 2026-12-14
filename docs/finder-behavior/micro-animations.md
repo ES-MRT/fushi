@@ -19,7 +19,7 @@ macOS 27.2.1 (26B131), es-419, Dark, one 2560 × 1440 display at 1x and 180 Hz (
 
 ## How it was measured
 
-Shared lab method and the `ax` probe: [README.md](README.md#method). `$FX` is the lab scratch directory; the probes are built from [probe/](probe/) with `swiftc -O <name>.swift -o <name>`.
+Shared lab method and the `ax` probe: [README.md](README.md#method). The probes are built from [probe/](probe/) with `swiftc -O <name>.swift -o <name>`.
 
 1. Open a lab window in the background: `open -g "$FX/lab/fx-anim"`, then `ax resize wid:<id> 1100 600`. `wid:<id>` picks a window by its CG window id, so the probe never touches other windows.
 2. Move the window into a part of the screen that no other window covers: `slot.sh <id> '<commands>'` moves it to (1300, 815), raises it, runs `wl check <id>` and moves it back afterwards. **An occluded window is redrawn at 15 to 30 Hz instead of 180 Hz**: the first search captures, made under another app's window, had frames 33 or 67 ms apart.

@@ -240,34 +240,9 @@ Menu bar title x=170, width 65. Open menu frame: x=165, y=31, 272×353 pt.
 | 16 | Search | Buscar | ⌘F | action | Icon: magnifying glass. |
 | 17 | Search by Name… | Buscar por nombre… | ⌃⇧⌘F | alternate (hold ⌃⇧) | Alternate of “Search”. |
 | 18 | — | — | | separator | |
-| 19 | Writing Tools | Herramientas de escritura |  | submenu | Added by AppKit (Writing Tools). |
+| 19 | AutoFill | Autorrelleno |  | submenu | Added by AppKit. Icon: keyboard/form. |
 
-> **Submenu of #19 “Writing Tools” (Herramientas de escritura)**
-> 
-> | # | English | es-419 | Shortcut | Kind | Notes |
-> |---|---|---|---|---|---|
-> | 1 | Show Writing Tools | Mostrar herramientas de escritura |  | action | Disabled. |
-> | 2 | — | — | | separator | |
-> | 3 | Proofread | Revisar |  | action | Disabled. |
-> | 4 | Rewrite | Reescribir |  | action | Disabled. |
-> | 5 | — | — | | separator | |
-> | 6 | Make Friendly | Convertir en amistoso |  | action | Disabled. |
-> | 7 | Make Professional | Convertir en profesional |  | action | Disabled. |
-> | 8 | Make Concise | Convertir en conciso |  | action | Disabled. |
-> | 9 | — | — | | separator | |
-> | 10 | Summarize | Resumir |  | action | Disabled. |
-> | 11 | Create Key Points | Crear puntos clave |  | action | Disabled. |
-> | 12 | Make List | Convertir en lista |  | action | Disabled. |
-> | 13 | Make Table | Convertir en tabla |  | action | Disabled. |
-> | 14 | — | — | | separator | |
-> | 15 | Compose… | Redactar… |  | action | Disabled. |
-
-| # | English | es-419 | Shortcut | Kind | Notes |
-|---|---|---|---|---|---|
-| 20 | — | — | | separator | |
-| 21 | AutoFill | Autorrelleno |  | submenu | Added by AppKit. Icon: keyboard/form. |
-
-> **Submenu of #21 “AutoFill” (Autorrelleno)**
+> **Submenu of #19 “AutoFill” (Autorrelleno)**
 > 
 > | # | English | es-419 | Shortcut | Kind | Notes |
 > |---|---|---|---|---|---|
@@ -277,8 +252,8 @@ Menu bar title x=170, width 65. Open menu frame: x=165, y=31, 272×353 pt.
 
 | # | English | es-419 | Shortcut | Kind | Notes |
 |---|---|---|---|---|---|
-| 22 | Start Dictation… | Iniciar dictado… |  | action | Added by AppKit. Icon: microphone. |
-| 23 | Emoji & Symbols | Emojis y símbolos | 🌐E | action | Added by AppKit. Icon: `emoji.face.grinning`. |
+| 20 | Start Dictation… | Iniciar dictado… |  | action | Added by AppKit. Icon: microphone. |
+| 21 | Emoji & Symbols | Emojis y símbolos | 🌐E | action | Added by AppKit. Icon: `emoji.face.grinning`. |
 
 Not shown in this state (in MenuBar.nib, absent from AX):
 

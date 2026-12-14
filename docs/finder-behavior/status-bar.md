@@ -21,7 +21,7 @@ macOS 27.2.1 (26B131), es-419, Dark appearance, 2560 × 1440 at 1x (1 pt = 1 px)
 
 Shared method, probe tool and lab folder: [README.md](README.md#method).
 
-`$FX` is the lab scratch directory; `W` is the index of "fx-icon" in `ax wins`. The window is 1100 × 820 with the sidebar ending at x=222.
+`W` is the index of "fx-icon" in `ax wins`. The window is 1100 × 820 with the sidebar ending at x=222.
 
 1. Read the state before: `osascript -e 'tell application "Finder" to get statusbar visible of Finder window "fx-icon"'` → false; `defaults read com.apple.finder ShowStatusBar` → key absent.
 2. Read the bar while hidden: `ax tree W 0.2.1 3`.

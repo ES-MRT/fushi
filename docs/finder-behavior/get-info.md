@@ -21,7 +21,7 @@ macOS 27.2.1 (26B131), es-419, Dark appearance, one 2560 × 1440 display at 1x (
 
 Shared method, probe tool and lab folder: [README.md](README.md#method).
 
-`$FX` is the lab scratch directory and `ax` the probe tool. Helper scripts are in `$FX/tools/fx-info/`: `lab.sh` prints the AX index of the lab window; `axp` (source `axp.swift`) reads fonts and colors through `AXAttributedStringForRange`; `crop` and `pngpx.py` and `corner.py` measure screenshots.
+Helper scripts are in `$FX/tools/fx-info/`: `lab.sh` prints the AX index of the lab window; `axp` (source `axp.swift`) reads fonts and colors through `AXAttributedStringForRange`; `crop` and `pngpx.py` and `corner.py` measure screenshots.
 
 1. Open the lab folder and size it: `open "$FX/lab/fx-info"; ax resize fx-info 1100 820`.
 2. Switch the lab window to list view so `ax select` works (icon view in macOS 27 has no selectable container): `osascript -e 'tell application "Finder" to set current view of (first window whose name is "fx-info") to list view'`.

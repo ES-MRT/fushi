@@ -40,7 +40,7 @@ The shared method and the `ax` probe are in [README.md](README.md#method). This 
 4. **Clicks.** Each burst:
    - activated Finder and checked that the front Finder window showed the lab folder;
    - posted a click only if the topmost window at that point was the lab popover or Info window;
-   - put the pointer back and gave the front back to Claude.
+   - put the pointer back and gave the front back to the app that had it.
 
    The clicks chose the tag Azul, the symbols `hand.thumbsup.fill`, `dog.fill` and `cat.fill`, the tag Verde, and the emoji 😍. They also selected the Get Info header icon. The clipboard was saved before each paste and restored after it.
 5. **Records.** `xattr -l` and `xattr -px` after every change. FinderInfo flags are the big-endian `UInt16` at bytes 8–9.
