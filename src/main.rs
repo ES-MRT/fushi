@@ -172,6 +172,26 @@ fn main() -> Result<(), RunError> {
         )
         .scene(
             WindowGroup::for_value(
+                go_to::ID,
+                localize::tr!("go-to-placeholder"),
+                |opened: go_to::GoToFolder| go_to::GoToPanel(opened),
+            )
+            // Finder's panel floats bare over the desktop, takes the keyboard and fits its rows.
+            .options(|window| {
+                window
+                    .size(go_to::PANEL_SIZE)
+                    .window_style(WindowStyle::Plain)
+                    .standard_window_buttons_hidden(true)
+                    .window_resizability(WindowResizability::ContentSize)
+                    .panel(PanelBehavior {
+                        key_only_if_needed: false,
+                        utility_bar: false,
+                        ..PanelBehavior::UTILITY
+                    })
+            }),
+        )
+        .scene(
+            WindowGroup::for_value(
                 INSPECTOR_ID,
                 localize::tr!("show-inspector"),
                 |_: Inspector| InspectorWindow,

@@ -1,15 +1,25 @@
 use std::fs;
 use std::path::{self, Path, PathBuf};
 
-use bk::app::Shortcut;
+use bk::app::use_dismiss_window;
 use bk::prelude::*;
+use bk::styles::{SearchFieldStyle, StateValue};
 use torin::prelude::Gaps;
 
 use crate::folder::natural_order;
 use crate::localize::tr;
-use crate::platform;
+use crate::window::home;
+use crate::{panels, platform};
 
-const ROWS_SHOWN: usize = 10;
+pub const ID: &str = "go-to-folder";
+// Finder's panel in macOS 27 is 360 × 145 pt with five recent paths listed (fushi-lab research/goto-folder).
+pub const PANEL_SIZE: (u32, u32) = (360, 145);
+const ROWS_SHOWN: usize = 5;
+const ROW_ROOM: usize = 62;
+const SEPARATOR: &str = "›";
+// The separator and the gap on each side of it, in characters.
+const SEPARATOR_ROOM: usize = 3;
+const LEADING_KEPT: usize = 2;
 
 /// The path Go to Folder means by `typed`: `~` is the home folder, and a relative path starts in `current`, or at
 /// home where the window shows no folder (Recents, a search); `.` and `..` are taken by name, as Finder's.
@@ -118,69 +128,204 @@ pub fn complete(typed: &str, completions: &[PathBuf]) -> Option<String> {
     }
 }
 
-/// Finder's Go to Folder panel: the path field, then the folders that complete it, or the recent ones while it is empty.
-#[derive(PartialEq)]
-pub struct GoToPanel {
-    pub text: State<String>,
-    pub chosen: State<Option<usize>>,
-    pub rows: Vec<PathBuf>,
-    pub on_key: Callback<NamedKey, ()>,
-    pub go: Callback<PathBuf, ()>,
-    pub close: Callback<(), ()>,
+/// A path as a row of Finder's panel: its names, the leading ones cut to one length until the row holds `room`
+/// characters, then the folder before the last name, which ends in "…"; the last name stays whole.
+// shortcut: counts characters, not drawn widths; upgrade when BK measures text for an app.
+pub fn breadcrumb(path: &Path, room: usize) -> Vec<String> {
+    let mut names: Vec<String> = path
+        .components()
+        .filter_map(|part| match part {
+            path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return vec![path.to_string_lossy().into_owned()];
+    }
+    let length = |names: &[String]| {
+        names.iter().map(|name| name.chars().count()).sum::<usize>()
+            + (names.len() - 1) * SEPARATOR_ROOM
+    };
+    let leading = names.len().saturating_sub(2);
+    let longest = names[..leading]
+        .iter()
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for kept in (LEADING_KEPT..longest).rev() {
+        if length(&names) <= room {
+            break;
+        }
+        names[..leading]
+            .iter_mut()
+            .for_each(|name| *name = name.chars().take(kept).collect());
+    }
+    let over = length(&names).saturating_sub(room);
+    if let [.., parent, _] = names.as_mut_slice() {
+        let whole = parent.chars().count();
+        let kept = whole.saturating_sub(over + 1).max(LEADING_KEPT);
+        if over > 0 && kept + 1 < whole {
+            let start: String = parent.chars().take(kept).collect();
+            *parent = format!("{}…", start.trim_end());
+        }
+    }
+    names
 }
+
+/// What opens Finder's Go to Folder panel: the opening window's folder, and `go`, which shows a path there and gets
+/// the text as typed for the alert of a missing one.
+#[derive(Clone, PartialEq)]
+pub struct GoToFolder {
+    pub current: PathBuf,
+    pub go: Callback<(PathBuf, String), ()>,
+}
+
+/// Finder's Go to Folder panel: the path field, then the folders that complete it, or the recent paths while it is empty.
+#[derive(PartialEq)]
+pub struct GoToPanel(pub GoToFolder);
 
 impl Component for GoToPanel {
     fn render(&self) -> impl IntoElement {
-        let chosen = *self.chosen.read();
-        let shown = self
-            .rows
-            .iter()
-            .take(ROWS_SHOWN)
-            .enumerate()
-            .map(|(index, path)| {
-                let (go, path) = (self.go.clone(), path.clone());
-                let name = path.file_name().map_or_else(
-                    || path.to_string_lossy().into_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::Center)
-                    .spacing(6.0)
-                    .padding(Gaps::new_all(4.0))
-                    .corner_radius(5.0)
-                    .background_style(match chosen == Some(index) {
-                        true => ShapeStyle::Role(Role::SelectedContent),
-                        false => ShapeStyle::Clear,
-                    })
-                    .child(Image::system(Symbol::Folder).size(16.0))
-                    .child(Text::new(name).line_limit(1))
-                    .on_press(move |_| go.call(path.clone()))
-                    .into_element()
-            });
-        let close = self.close.clone();
+        panels::use_panel(ID);
+        let mut text = use_state(String::new);
+        let mut chosen = use_state(|| None::<usize>);
+        // Typing makes new completions, so the arrow-key row no longer points at what was chosen.
+        use_side_effect(move || {
+            text.read();
+            if chosen.peek().is_some() {
+                chosen.set(None);
+            }
+        });
+        let recents = use_app_storage("go_to_folder", Vec::<PathBuf>::new());
+        let dismiss = use_dismiss_window();
+        let scroll = use_scroll_controller();
+        let GoToFolder { current, go } = self.0.clone();
+        let home = use_hook(home);
+        let typed = text.read().clone();
+        let rows = match typed.is_empty() {
+            true => recents.read().clone(),
+            false => completions(&typed, &home, &current),
+        };
+        let row_height = SUBHEADLINE.line_height as f32 + SPACE_1;
+        let leave = Callback::new({
+            let dismiss = dismiss.clone();
+            move |target: PathBuf| {
+                go.call((target, text.peek().clone()));
+                dismiss.dismiss();
+            }
+        });
+        let on_key = Callback::new({
+            let (rows, leave) = (rows.clone(), leave.clone());
+            move |key: NamedKey| match key {
+                NamedKey::ArrowDown | NamedKey::ArrowUp if !rows.is_empty() => {
+                    let next = match (key, *chosen.peek()) {
+                        (NamedKey::ArrowDown, at) => {
+                            Some(at.map_or(0, |at| (at + 1).min(rows.len() - 1)))
+                        }
+                        (_, at) => at.and_then(|at| at.checked_sub(1)),
+                    };
+                    chosen.set(next);
+                    if let Some(at) = next {
+                        scroll.reveal_y(at as f32 * row_height, (at + 1) as f32 * row_height);
+                    }
+                }
+                NamedKey::Tab => {
+                    let typed = text.peek().clone();
+                    if let Some(completed) = complete(&typed, &rows) {
+                        text.set(completed);
+                    }
+                }
+                NamedKey::Enter => {
+                    let row = chosen.peek().and_then(|at| rows.get(at).cloned());
+                    leave.call(row.unwrap_or_else(|| resolve(&text.peek(), &home, &current)));
+                }
+                _ => {}
+            }
+        });
+        let shown = *chosen.read();
+        let list = rows.iter().enumerate().map(|(index, path)| {
+            let (leave, path) = (leave.clone(), path.clone());
+            let names = breadcrumb(&path, ROW_ROOM);
+            let last = names.len() - 1;
+            rect()
+                .width(Size::fill())
+                .height(Size::px(row_height))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::Center)
+                .spacing(SPACE_1)
+                .padding(Gaps::new(0.0, SPACE_2, 0.0, SPACE_2))
+                .corner_radius(SPACE_1)
+                .background_style(match shown == Some(index) {
+                    true => ShapeStyle::Role(Role::SelectedContent),
+                    false => ShapeStyle::Clear,
+                })
+                .children(names.into_iter().enumerate().flat_map(|(at, name)| {
+                    let name = Text::new(name).font(SUBHEADLINE).line_limit(1);
+                    let separator = Text::new(SEPARATOR)
+                        .font(SUBHEADLINE)
+                        .foreground_style(ShapeStyle::Role(Role::SecondaryLabel));
+                    [
+                        Some(name.into_element()),
+                        (at < last).then(|| separator.into_element()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                }))
+                .on_press(move |_| leave.call(path.clone()))
+                .into_element()
+        });
+        let listed = !rows.is_empty();
         VStack::new()
-            .width(Size::px(460.0))
-            .spacing(8.0)
-            .child(
-                SearchField::new(self.text, tr!("go-to-placeholder"))
-                    .width(Size::fill())
-                    .auto_focus(true)
-                    .on_navigate(self.on_key.clone()),
-            )
-            .children(shown)
+            .width(Size::px(PANEL_SIZE.0 as f32))
+            .spacing(0.0)
+            .on_global_key_down(move |event: Event<KeyboardEventData>| {
+                if event.key == Key::Named(NamedKey::Escape) {
+                    dismiss.dismiss();
+                }
+            })
             .child(
                 rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::End)
+                    .padding(Gaps::new(SPACE_1, SPACE_2, SPACE_1, SPACE_2))
                     .child(
-                        Button::new(tr!("cancel-button"))
-                            .keyboard_shortcut(Shortcut::CANCEL_ACTION)
-                            .on_press(move |_| close.call(())),
+                        SearchField::new(text, tr!("go-to-placeholder"))
+                            .width(Size::fill())
+                            .auto_focus(true)
+                            .on_navigate(on_key)
+                            .style(|style| SearchFieldStyle {
+                                icon_size: 0.0,
+                                icon_gap: 0.0,
+                                glyph: (0.0, 0.0),
+                                background: StateValue::new(ShapeStyle::Clear),
+                                border: StateValue::new(ShapeStyle::Clear),
+                                ..style
+                            }),
                     ),
             )
+            .maybe_child(listed.then(Divider::new))
+            .maybe_child((listed && typed.is_empty()).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(SPACE_2, SPACE_3, 0.0, SPACE_3))
+                    .child(
+                        Text::new(tr!("go-to-recents"))
+                            .font(CAPTION_2)
+                            .foreground_style(ShapeStyle::Role(Role::SecondaryLabel)),
+                    )
+            }))
+            .maybe_child(listed.then(|| {
+                rect().padding(Gaps::new_all(SPACE_1)).child(
+                    ScrollView::new()
+                        .width(Size::fill())
+                        .height(Size::px(rows.len().min(ROWS_SHOWN) as f32 * row_height))
+                        .controller(scroll)
+                        .child(
+                            VStack::new()
+                                .width(Size::fill())
+                                .spacing(0.0)
+                                .children(list),
+                        ),
+                )
+            }))
     }
 }
 
@@ -226,6 +371,27 @@ mod tests {
             resolve("~no-such-user-fushi", home, current),
             current.join("~no-such-user-fushi")
         );
+    }
+
+    #[test]
+    fn breadcrumb_cuts_the_leading_names_then_the_last_folder() {
+        let path = Path::new(
+            "/Ext-SSD/Música/Canciones/Esta es/03 Gané - Recreación/Capa electro-dubstep.wav",
+        );
+        assert_eq!(
+            breadcrumb(path, 200).join(" › "),
+            "Ext-SSD › Música › Canciones › Esta es › 03 Gané - Recreación › Capa electro-dubstep.wav"
+        );
+        assert_eq!(
+            breadcrumb(path, 72).join(" › "),
+            "Ext › Mús › Can › Est › 03 Gané - Recreación › Capa electro-dubstep.wav"
+        );
+        assert_eq!(
+            breadcrumb(path, 58).join(" › "),
+            "Ex › Mú › Ca › Es › 03 Gané -… › Capa electro-dubstep.wav"
+        );
+        assert_eq!(breadcrumb(Path::new("/"), 58), ["/"]);
+        assert_eq!(breadcrumb(Path::new("/etc"), 2), ["etc"]);
     }
 
     #[test]

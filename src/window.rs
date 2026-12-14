@@ -1234,20 +1234,36 @@ impl Component for FinderWindow {
                 false => {}
             }
         });
-        let go_to_shown = use_state(|| false);
         let rename_shown = use_state(|| false);
         let rename_items = use_state(Vec::<PathBuf>::new);
-        let go_to_text = use_state(String::new);
-        let go_to_row = use_state(|| None::<usize>);
-        // Typing makes new completions, so the arrow-key row no longer points at what was chosen.
-        use_side_effect(move || {
-            go_to_text.read();
-            let mut row = go_to_row;
-            if row.peek().is_some() {
-                row.set(None);
+        let go_to_recents = use_app_storage("go_to_folder", Vec::<PathBuf>::new());
+        let go_to_folder = Callback::new({
+            let (home, go_to_window) = (home.clone(), open_window.clone());
+            move |(target, typed): (PathBuf, String)| match go_to::destination(&target) {
+                Some((folder, select)) => {
+                    let mut recents = go_to_recents;
+                    let mut kept = recents.peek().clone();
+                    kept.retain(|known| *known != target);
+                    kept.insert(0, target);
+                    kept.truncate(RECENT_FOLDERS_KEPT);
+                    recents.set(kept);
+                    // The desktop only ever shows ~/Desktop: with no window in front, Finder opens one.
+                    match desktop {
+                        true => go_to_window.open_value(Open {
+                            folder: Location::Local(folder),
+                            select,
+                            smart_folder: false,
+                            desktop: false,
+                        }),
+                        false => files.select_in(folder, select),
+                    }
+                }
+                None => files.notice(
+                    tr!("folder-not-found", name = go_to::shown_name(&typed, &home)),
+                    "",
+                ),
             }
         });
-        let go_to_recents = use_app_storage("go_to_folder", Vec::<PathBuf>::new());
         let connect_shown = use_state(|| false);
         let connect_address = use_state(String::new);
         let connecting = use_state(|| None::<String>);
@@ -1790,10 +1806,12 @@ impl Component for FinderWindow {
                     false => open_window.open_value(PreviewOptions),
                 },
                 _ if id == GO_TO_FOLDER.id => {
-                    let (mut text, mut row, mut shown) = (go_to_text, go_to_row, go_to_shown);
-                    text.set(String::new());
-                    row.set(None);
-                    shown.set(true);
+                    if !panels::is_open(go_to::ID) {
+                        open_window.open_value(go_to::GoToFolder {
+                            current: files.current(),
+                            go: go_to_folder.clone(),
+                        });
+                    }
                 }
                 _ if id == CONNECT_TO_SERVER.id => {
                     let (mut address, mut busy, mut shown) =
@@ -3009,87 +3027,6 @@ impl Component for FinderWindow {
                     }),
                 }
                 .into_element()
-            })
-            .sheet(go_to_shown, {
-                let (home, current) = (home.clone(), current.clone());
-                move || {
-                    let typed = go_to_text.read().clone();
-                    let rows = match typed.is_empty() {
-                        true => go_to_recents.read().clone(),
-                        false => go_to::completions(&typed, &home, &current),
-                    };
-                    let go = Callback::new({
-                        let home = home.clone();
-                        move |target: PathBuf| {
-                            let mut shown = go_to_shown;
-                            shown.set(false);
-                            match go_to::destination(&target) {
-                                Some((folder, select)) => {
-                                    let mut recents = go_to_recents;
-                                    let mut kept = recents.peek().clone();
-                                    kept.retain(|known| *known != folder);
-                                    kept.insert(0, folder.clone());
-                                    kept.truncate(RECENT_FOLDERS_KEPT);
-                                    recents.set(kept);
-                                    files.select_in(folder, select);
-                                }
-                                None => files.notice(
-                                    tr!(
-                                        "folder-not-found",
-                                        name = go_to::shown_name(&go_to_text.peek(), &home)
-                                    ),
-                                    "",
-                                ),
-                            }
-                        }
-                    });
-                    let on_key = Callback::new({
-                        let (rows, go, home, current) =
-                            (rows.clone(), go.clone(), home.clone(), current.clone());
-                        move |key: NamedKey| {
-                            let (mut text, mut row) = (go_to_text, go_to_row);
-                            let shown = rows.len().min(10);
-                            match key {
-                                NamedKey::ArrowDown if shown > 0 => {
-                                    let next = row.peek().map_or(0, |at| (at + 1).min(shown - 1));
-                                    row.set(Some(next));
-                                }
-                                NamedKey::ArrowUp => {
-                                    let previous = row.peek().and_then(|at| at.checked_sub(1));
-                                    row.set(previous);
-                                }
-                                NamedKey::Tab => {
-                                    let typed = text.peek().clone();
-                                    if let Some(completed) = go_to::complete(&typed, &rows) {
-                                        text.set(completed);
-                                        row.set(None);
-                                    }
-                                }
-                                NamedKey::Enter => {
-                                    let chosen = row.peek().and_then(|at| rows.get(at).cloned());
-                                    let typed = text.peek().clone();
-                                    go.call(chosen.unwrap_or_else(|| {
-                                        go_to::resolve(&typed, &home, &current)
-                                    }));
-                                }
-                                _ => {}
-                            }
-                        }
-                    });
-                    let close = Callback::new(move |()| {
-                        let mut shown = go_to_shown;
-                        shown.set(false);
-                    });
-                    go_to::GoToPanel {
-                        text: go_to_text,
-                        chosen: go_to_row,
-                        rows,
-                        on_key,
-                        go,
-                        close,
-                    }
-                    .into_element()
-                }
             })
             .sheet(connect_shown, move || {
                 let close = move || {
