@@ -138,6 +138,10 @@ export, which has no `.cargo/config.toml`, and copy its `Cargo.lock` back. A
 change inside BK is checked there with `./dev.sh check` and pushed before
 Fushi's commit that needs it.
 
+Dependencies build at `opt-level = 1` in `[profile.dev]`: in the Linux box a
+clean debug build takes 21 % less time than at 2, and the headless smoke test
+runs as fast.
+
 ## Documentation (English only)
 
 Applies to `README.md`, `docs/` and `.claude/`.

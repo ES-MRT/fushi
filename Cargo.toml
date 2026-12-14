@@ -26,7 +26,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
-opt-level = 2
+opt-level = 1
 
 [profile.release]
 lto = "thin"
