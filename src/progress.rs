@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bk::app::use_menu_action;
@@ -13,6 +13,7 @@ use torin::prelude::{Gaps, Position};
 
 use crate::localize::tr;
 use crate::menus::SHOW_PROGRESS_WINDOW;
+use crate::platform::lock;
 use crate::{format, icons, panels, tags};
 
 pub const PROGRESS_ID: &str = "progress";
@@ -70,10 +71,6 @@ fn answer(question: &Rc<Question>, id: &'static str, all: bool) {
     (question.reply)(id, all);
 }
 
-fn jobs() -> std::sync::MutexGuard<'static, Vec<Arc<Job>>> {
-    JOBS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Lists a new operation; it stays listed until `end`.
 pub fn start(title: String, item: PathBuf) -> Arc<Job> {
     let job = Arc::new(Job {
@@ -86,18 +83,18 @@ pub fn start(title: String, item: PathBuf) -> Arc<Job> {
         preparing: Mutex::new(None),
         target: Mutex::new(None),
     });
-    jobs().push(job.clone());
+    lock(&JOBS).push(job.clone());
     job
 }
 
 pub fn end(job: &Arc<Job>) {
-    jobs().retain(|listed| !Arc::ptr_eq(listed, job));
+    lock(&JOBS).retain(|listed| !Arc::ptr_eq(listed, job));
 }
 
 /// How far the job writing `path` has come, for the pie Finder draws on an item while it is copied in.
 pub fn incoming(path: &Path) -> Option<f32> {
-    jobs().iter().find_map(|job| {
-        let target = job.target.lock().unwrap_or_else(PoisonError::into_inner);
+    lock(&JOBS).iter().find_map(|job| {
+        let target = lock(&job.target);
         let total = job.total.load(Ordering::Relaxed).max(1);
         (target.as_deref() == Some(path))
             .then(|| (job.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0))
@@ -115,35 +112,26 @@ pub fn pie(done: f32) -> String {
 }
 
 pub fn listed(job: &Arc<Job>) -> bool {
-    jobs().iter().any(|listed| Arc::ptr_eq(listed, job))
+    lock(&JOBS).iter().any(|listed| Arc::ptr_eq(listed, job))
 }
 
 impl Job {
     /// Shows `heading` while the work counts what it has to do; `set_total` ends it.
     pub fn prepare(&self, heading: String) {
-        *self
-            .preparing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(heading);
+        *lock(&self.preparing) = Some(heading);
     }
 
     pub fn set_total(&self, bytes: u64) {
         self.total.store(bytes, Ordering::Relaxed);
-        *self
-            .preparing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *lock(&self.preparing) = None;
     }
 
     pub fn set_target(&self, path: Option<PathBuf>) {
-        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = path;
+        *lock(&self.target) = path;
     }
 
     fn preparing(&self) -> Option<String> {
-        self.preparing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.preparing).clone()
     }
 
     /// Counts `bytes` done; false once Stop was pressed, so the work ends there.
@@ -204,7 +192,7 @@ pub struct ProgressWindow;
 impl Component for ProgressWindow {
     fn render(&self) -> impl IntoElement {
         panels::use_panel(PROGRESS_ID);
-        let listed = jobs().clone();
+        let listed = lock(&JOBS).clone();
         use_timeline(true, Duration::from_millis(100));
         let controls = WindowControls::get();
         use_hook(move || controls.set_title(tr!("progress-title")));

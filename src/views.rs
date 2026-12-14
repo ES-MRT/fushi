@@ -2229,6 +2229,24 @@ fn is_folder(item: &Item) -> bool {
 struct Cached {
     items: Vec<Item>,
     fresh: bool,
+    sorted: Option<(SortOrder, Vec<Item>)>,
+}
+
+impl Cached {
+    // The views ask on every render: the items are sorted once per order, not per call.
+    fn in_order(&mut self, order: Option<SortOrder>) -> Vec<Item> {
+        let Some(order) = order else {
+            return self.items.clone();
+        };
+        if self.sorted.as_ref().is_none_or(|(by, _)| *by != order) {
+            let mut sorted = self.items.clone();
+            sort(&mut sorted, Some(order));
+            self.sorted = Some((order, sorted));
+        }
+        self.sorted
+            .as_ref()
+            .map_or_else(Vec::new, |(_, sorted)| sorted.clone())
+    }
 }
 type ListingKey = (PathBuf, bool);
 static LISTINGS: LazyLock<Mutex<HashMap<ListingKey, Cached>>> = LazyLock::new(Mutex::default);
@@ -2245,10 +2263,10 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
         return Vec::new();
     }
     let key = (folder.to_path_buf(), show_hidden);
-    let (mut items, fresh) = lock(&LISTINGS)
-        .get(&key)
+    let (items, fresh) = lock(&LISTINGS)
+        .get_mut(&key)
         .map_or((Vec::new(), false), |cached| {
-            (cached.items.clone(), cached.fresh)
+            (cached.in_order(order), cached.fresh)
         });
     if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
         let asked = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed);
@@ -2259,13 +2277,17 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
                 listings.clear();
             }
             let fresh = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed) == asked;
-            listings.insert(key.clone(), Cached { items, fresh });
+            let cached = Cached {
+                items,
+                fresh,
+                sorted: None,
+            };
+            listings.insert(key.clone(), cached);
             drop(listings);
             lock(&LISTING_ASKED).remove(&key);
             platform::wake_all(&LISTING_WAKERS);
         });
     }
-    sort(&mut items, order);
     items
 }
 
@@ -3424,7 +3446,11 @@ mod tests {
     fn prime(folders: &[&Path]) {
         for folder in folders {
             let items = folder::list(folder, false).unwrap();
-            let cached = Cached { items, fresh: true };
+            let cached = Cached {
+                items,
+                fresh: true,
+                sorted: None,
+            };
             lock(&LISTINGS).insert((folder.to_path_buf(), false), cached);
         }
     }

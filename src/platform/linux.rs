@@ -34,10 +34,7 @@ use crate::platform::recents as xbel;
 use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
 use crate::platform::{lock, wake_all};
-
-fn home() -> PathBuf {
-    env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
-}
+use crate::window::home;
 
 /// A text file, lossy: freedesktop files are UTF-8, but one bad byte must not hide the whole file.
 fn read_text(path: &Path) -> Option<String> {
@@ -855,7 +852,6 @@ pub fn tags(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Writes `tags` to the item; no tags removes the attribute.
 pub fn set_tags(path: &Path, tags: &[String]) -> io::Result<()> {
     set_attribute(path, crate::tags::TAGS, tags.join(",").as_bytes())
 }
@@ -1901,7 +1897,7 @@ pub fn utilities() -> Option<PathBuf> {
 /// Where «This Computer» search looks: LocalSearch indexes the home folder (linux-integration.md §9), and a walk of
 /// the whole tree would read system folders the user never searches.
 pub fn this_computer() -> PathBuf {
-    crate::window::home()
+    home()
 }
 
 /// The whole computer's name in the scope bar and its Settings choice: a Linux computer is not a Mac.

@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use bk::WindowGlass;
 use bk::app::{COPY, OpenWindowAction, Publisher, use_dismiss_window, use_published};
@@ -1044,10 +1045,25 @@ fn generic_icon(item: &Item, size: f32) -> Image {
     .size(size)
 }
 
+// A folder's date changes with its entries, so the count is read once per change, not per render, and by name alone.
+fn folder_count(item: &Item) -> usize {
+    thread_local! {
+        static COUNTED: RefCell<Option<(PathBuf, Option<SystemTime>, usize)>> = const { RefCell::new(None) };
+    }
+    COUNTED.with_borrow_mut(|counted| match counted {
+        Some((path, modified, count)) if *path == item.path && *modified == item.modified => *count,
+        _ => {
+            let count = folder::names(&item.path, false).map_or(0, |names| names.len());
+            *counted = Some((item.path.clone(), item.modified, count));
+            count
+        }
+    })
+}
+
 // The name, the size (a folder's with its count) and the date: Finder 27.2 shows no kind line.
 fn generic_lines(item: &Item, ink: ShapeStyle, secondary: ShapeStyle) -> VStack {
     let details = if item.is_dir {
-        let count = folder::list(&item.path, false).map_or(0, |items| items.len());
+        let count = folder_count(item);
         tr!(
             "quick-look-folder",
             size = format::byte_count(item.size),

@@ -4153,7 +4153,6 @@ impl Files {
         *self.revision.write() += 1;
     }
 
-    /// Records the changes that happened as one undo step, selects their items, and reports the error that stopped the rest.
     /// Runs `work` on a thread of its own, listed as `title` in the progress window, which opens if it runs long.
     fn background(
         self,
@@ -4661,8 +4660,6 @@ impl Files {
         }
     }
 
-    /// Adds the tag `name` to `paths`, or takes it from them when all have it, as one undo step titled with the tag as
-    /// Finder's (N79, N77); returns whether it was added.
     /// ⌃0: the selected items lose every tag, one undo step (Finder's N79.2).
     fn clear_tags(self) {
         let paths = self.selected();

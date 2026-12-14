@@ -88,10 +88,6 @@ fn main() -> Result<(), RunError> {
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
     }
-    // The name index Fushi kept before Malaysia's search service took it over: nothing reads it now.
-    if let Some(cache) = ctappearance::xdg::cache_home() {
-        let _ = std::fs::remove_dir_all(cache.join("fushi").join("index"));
-    }
     let app = Application::new(ID)
         .window("Fushi", || FinderWindow(None))
         .options(|window| {

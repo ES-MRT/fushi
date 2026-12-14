@@ -54,7 +54,7 @@ const SCHEMES: [(&str, Scheme); 7] = [
     ("archive", Scheme::Archive),
 ];
 
-// GIO's names for the virtual places, and the forms Fushi used as magic paths before Location.
+// GIO's names for the virtual places, and their short forms.
 const RECENT_URIS: [&str; 3] = ["recent:///", "recent:", "recents:"];
 const TRASH_URIS: [&str; 3] = ["trash:///", "trash:/", "trash:"];
 const COMPUTER_URIS: [&str; 2] = ["computer:///", "computer:"];
