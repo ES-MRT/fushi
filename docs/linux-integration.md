@@ -642,8 +642,9 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   thread from the current folder (or home for "This Mac") and streams its
   results. Names come first from the desktop's search service through
   `bk::search` (Malaysia's `org.malaysia.Search1`, which owns the name index;
-  Spotlight's `NSMetadataQuery` on macOS); files that appear while the search
-  is open arrive live. LocalSearch's `Endpoint.Query` then adds contents when
+  Spotlight's `NSMetadataQuery` on macOS); while the search is open, items
+  that appear, are renamed, moved, retagged or deleted change in the results
+  live, a changed item read and checked again. LocalSearch's `Endpoint.Query` then adds contents when
   `org.freedesktop.Tracker3.Miner.Files` runs: `search::fts_terms` turns each
   typed word into a prefix term, so no FTS operator reaches the index. When the
   service is absent, does not answer in time or does not yet cover the folder,
@@ -653,19 +654,26 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   the folder; tokens are not built.
 - **Keywords.** `search::parse` reads Finder's `kind:`, `tag:`, `name:`,
   `date:`/`modified:` and `created:` out of the typed text. LocalSearch gets
-  the remaining words. The search service narrows by `kind:folder` and a tag;
-  every result must still meet every criterion (`platform::search::meets`):
+  the remaining words. The search service gets the words and criteria as a
+  Spotlight predicate (`platform::search::spotlight_predicate`): on Linux the
+  part Malaysia's index compares (names, tags, `kind:folder`, modified dates),
+  on macOS all of it, with `kMDItemTextContent` for contents. Every result must
+  still meet every criterion (`platform::search::meets`):
   the kind by the file's shared-mime-info type (on macOS, its uniform type),
   the tag by `user.xdg.tags`, the dates by `statx` times. `OR` between keywords
   and `-` before one make Any groups and negations, checked on every result as
-  the other criteria. A saved search on macOS keeps its Spotlight predicate
-  (`kMDItemContentTypeTree`, `kMDItemUserTags`, `kMDItemFSName`,
-  `kMDItemFSContentChangeDate`, `kMDItemFSCreationDate`).
-- **Saved searches.** Fushi's own `.fushi-search` key files (desktop-entry
-  syntax: group `[Fushi Search]`, `Version`, `Query` with the field's text and
-  keywords, `Scope` as a file URI) under `$XDG_DATA_HOME/fushi/saved-searches`;
-  Nautilus dropped its saved searches and Dolphin keeps `baloosearch:` URLs in
-  `user-places.xbel`, so there is no shared format. The sidebar lists them from
+  the other criteria.
+- **Saved searches.** Finder's `.savedSearch` property list on both systems
+  (`platform::search::save_search`): `RawQuery` and `RawQueryDict` with the
+  whole Spotlight predicate (`kMDItemContentTypeTree`, `kMDItemUserTags`,
+  `kMDItemFSName`, `kMDItemTextContent`, `kMDItemFSContentChangeDate`,
+  `kMDItemFSCreationDate`), `SearchCriteria` with `FXScopeArrayOfPaths`, and
+  Fushi's `FushiQuery` and `FushiScope` with the field's text, so it opens as
+  typed and Finder opens it too. On Linux they live under
+  `$XDG_DATA_HOME/fushi/saved-searches`, read with `quick-xml`; a file without
+  Fushi's keys opens as the keywords its `RawQuery` can express. Nautilus
+  dropped its saved searches and Dolphin keeps `baloosearch:` URLs in
+  `user-places.xbel`, so there is no shared Linux format. The sidebar lists them from
   Fushi's settings (`saved_searches`), not GTK's bookmarks.
 
 ## 10. Get Info

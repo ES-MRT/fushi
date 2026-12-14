@@ -1,7 +1,7 @@
 //! Live updates: Finder shows at once what other apps change in the folders on screen.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -350,8 +350,8 @@ pub fn volume_at(volumes: &[Volume], item: &Path) -> Option<Volume> {
         .cloned()
 }
 
-/// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found; empty for an empty
-/// query. Its items come without Kind and tags, which a view reads for the rows it shows (`use_shown_details`), unless
+/// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found, and live after it, with
+/// what is gone dropped; empty for an empty query. Its items come without Kind and tags, which a view reads for the rows it shows (`use_shown_details`), unless
 /// `complete` asks for them on the search's thread, for a view that orders by them. A new query, scope or `complete`
 /// starts it again.
 pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Arc<[Item]>>> {
@@ -377,7 +377,7 @@ pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Ar
         let (generation, results) = (generation.clone(), Mutex::new(Vec::new()));
         let search = (!query.is_empty()).then(|| {
             let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
-            platform::search(parsed, scope.clone(), move |batch, _ended| {
+            platform::search(parsed, scope.clone(), move |batch, gone, _ended| {
                 let items: Arc<[Item]> = match complete {
                     true => batch.into_iter().map(folder::complete).collect(),
                     false => batch.into(),
@@ -385,7 +385,10 @@ pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Ar
                 if let (Some(sender), Ok(mut all)) = (&sender, results.lock())
                     && generation.load(Ordering::Relaxed) == current
                 {
-                    all.push(items);
+                    forget(&mut all, &gone.into_iter().collect());
+                    if !items.is_empty() {
+                        all.push(items);
+                    }
                     sender.send(all.clone());
                 }
             })
@@ -393,6 +396,23 @@ pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Ar
         *searching.borrow_mut() = ((query, scope, complete), search);
     }
     found
+}
+
+// Drops `gone` from the batches, rebuilding only a batch that held one of them.
+fn forget(batches: &mut Vec<Arc<[Item]>>, gone: &HashSet<PathBuf>) {
+    if gone.is_empty() {
+        return;
+    }
+    for batch in batches.iter_mut() {
+        if batch.iter().any(|item| gone.contains(&item.path)) {
+            *batch = batch
+                .iter()
+                .filter(|item| !gone.contains(&item.path))
+                .cloned()
+                .collect();
+        }
+    }
+    batches.retain(|batch| !batch.is_empty());
 }
 
 #[cfg(test)]

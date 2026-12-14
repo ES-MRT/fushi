@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use quick_xml::events::Event;
+
 use crate::folder_style::Adornment;
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
@@ -1659,24 +1661,72 @@ pub fn computer_name() -> String {
         })
 }
 
-/// Fushi's saved searches on Linux: `.fushi-search` key files under `$XDG_DATA_HOME/fushi/saved-searches`; GNOME and
-/// KDE have no shared format worth matching (docs/linux-integration.md, section 9).
-pub const SAVED_SEARCH_EXTENSION: &str = "fushi-search";
+/// Fushi's saved searches on Linux: Finder's `.savedSearch` property lists under
+/// `$XDG_DATA_HOME/fushi/saved-searches`; GNOME and KDE have no shared format worth matching
+/// (docs/linux-integration.md, section 9).
+pub const SAVED_SEARCH_EXTENSION: &str = "savedSearch";
+
+/// The search field's text holds Fushi's own criteria, so Malaysia's search service gets only what it compares.
+pub const SEARCH_SERVICE_READS_ALL: bool = false;
 
 pub fn saved_searches_dir() -> PathBuf {
     data_home().join("fushi").join("saved-searches")
 }
 
-pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
-    fs::write(
-        path,
-        walk::saved_search_file(text, &bk::portal::file_uri(scope)),
-    )
+pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
+    let strings = plist_strings(&fs::read_to_string(path).ok()?);
+    let today = crate::search::day_of(std::time::SystemTime::now());
+    walk::saved_search(|key| strings.get(key).cloned(), today)
 }
 
-pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
-    let (text, scope) = walk::read_saved_search_file(&fs::read_to_string(path).ok()?)?;
-    Some((text, bk::portal::file_path(&scope)?))
+// An XML property list's strings by key path, the first of an array under the array's key: `RawQueryDict/RawQuery`,
+// `RawQueryDict/SearchScopes`.
+fn plist_strings(xml: &str) -> HashMap<String, String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let (mut containers, mut key, mut text) = (Vec::<(bool, String)>::new(), String::new(), None);
+    let mut strings = HashMap::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => match element.local_name().as_ref() {
+                b"dict" => containers.push((false, key.clone())),
+                b"array" => containers.push((true, key.clone())),
+                b"key" | b"string" => text = Some(String::new()),
+                _ => {}
+            },
+            Ok(Event::Text(chunk)) => {
+                if let (Some(text), Ok(chunk)) = (&mut text, chunk.decode()) {
+                    text.push_str(&chunk);
+                }
+            }
+            Ok(Event::GeneralRef(reference)) => {
+                if let (Some(text), Some(entity)) = (&mut text, xdg::entity(&reference)) {
+                    text.push_str(&entity);
+                }
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                b"dict" | b"array" => _ = containers.pop(),
+                b"key" => key = text.take().unwrap_or_default(),
+                b"string" => {
+                    let in_array = containers.last().is_some_and(|(array, _)| *array);
+                    let mut path: Vec<&str> = containers
+                        .iter()
+                        .skip(1)
+                        .map(|(_, name)| name.as_str())
+                        .collect();
+                    if !in_array {
+                        path.push(&key);
+                    }
+                    strings
+                        .entry(path.join("/"))
+                        .or_insert(text.take().unwrap_or_default());
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    strings
 }
 
 /// Linux has no hidden-extension flag (docs/linux-integration.md §10): every name shows its extension.

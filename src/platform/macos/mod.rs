@@ -30,7 +30,6 @@ use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
 use crate::platform::{App, Ask, ShowRequest, Volume};
 use crate::platform::{lock, wake_all};
-use crate::search::{Comparison, Criterion, DateField, Kind, Query, iso_date};
 use crate::tags::TagColor;
 
 pub fn places(home: &Path) -> Vec<Place> {
@@ -807,79 +806,13 @@ pub fn mime_type(path: &Path) -> String {
     }
 }
 
-/// Spotlight's content search is not asked yet: `bk::search` finds names only.
+/// Spotlight reads contents through the predicate's `kMDItemTextContent`, so nothing is added here.
 pub fn content_matches(_query: &str, _scope: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
-// Every word and criterion of `query` as a Spotlight predicate, as a `.savedSearch`'s `RawQuery` holds it.
-fn spotlight_predicate(query: &Query) -> String {
-    let words = query.words.iter().map(|word| {
-        format!(
-            "(kMDItemFSName == \"*{0}*\"cd || kMDItemTextContent == \"{0}*\"cdw)",
-            spotlight_text(word)
-        )
-    });
-    words
-        .chain(query.criteria.iter().map(criterion_predicate))
-        .collect::<Vec<_>>()
-        .join(" && ")
-}
-
-// User text sits inside a quoted Spotlight string: escaped, it cannot end the string or add a wildcard.
-fn spotlight_text(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('*', "\\*")
-        .replace('?', "\\?")
-}
-
-fn criterion_predicate(criterion: &Criterion) -> String {
-    match criterion {
-        Criterion::Kind(Kind::Document) => {
-            "(kMDItemContentTypeTree == \"public.composite-content\" || kMDItemContentTypeTree == \"public.text\")"
-                .to_owned()
-        }
-        Criterion::Kind(kind) => format!("kMDItemContentTypeTree == \"{}\"", content_type(*kind)),
-        Criterion::Tag(tag) => format!("kMDItemUserTags == \"{}\"cd", spotlight_text(tag)),
-        Criterion::Name(name) => format!("kMDItemFSName == \"*{}*\"cd", spotlight_text(name)),
-        Criterion::Date(field, comparison, day) => {
-            let attribute = match field {
-                DateField::Modified => "kMDItemFSContentChangeDate",
-                DateField::Created => "kMDItemFSCreationDate",
-            };
-            let at = |sign: &str, day: i64| format!("{attribute} {sign} $time.iso({})", iso_date(day));
-            match comparison {
-                Comparison::Before => at("<", *day),
-                Comparison::OnOrBefore => at("<", day + 1),
-                Comparison::On => format!("({} && {})", at(">=", *day), at("<", day + 1)),
-                Comparison::OnOrAfter => at(">=", *day),
-                Comparison::After => at(">=", day + 1),
-            }
-        }
-        Criterion::Not(inner) => format!("!({})", criterion_predicate(inner)),
-        Criterion::Any(any) => format!(
-            "({})",
-            any.iter().map(criterion_predicate).collect::<Vec<_>>().join(" || ")
-        ),
-    }
-}
-
-// The uniform type each `kind:` names; a file's `kMDItemContentTypeTree` holds every type it conforms to.
-fn content_type(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Application => "com.apple.application",
-        Kind::Archive => "public.archive",
-        Kind::Document => "public.composite-content",
-        Kind::Folder => "public.folder",
-        Kind::Image => "public.image",
-        Kind::Movie => "public.movie",
-        Kind::Music => "public.audio",
-        Kind::Pdf => "com.adobe.pdf",
-        Kind::Presentation => "public.presentation",
-        Kind::Text => "public.text",
-    }
-}
+/// Spotlight reads every attribute and the contents, so a search hands it the whole predicate.
+pub const SEARCH_SERVICE_READS_ALL: bool = true;
 
 /// Finder keeps a Smart Folder as a `.savedSearch` property list, in `~/Library/Saved Searches` unless the save sheet
 /// picks another folder.
@@ -889,20 +822,7 @@ pub fn saved_searches_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Saved Searches")
 }
 
-/// Writes a search to `path`: Finder's `RawQuery` and scope keys, so Finder opens it, and the search field's text and
-/// scope under Fushi's own keys, so Fushi opens it as typed.
-pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
-    let today = crate::search::day_of(std::time::SystemTime::now());
-    let predicate = spotlight_predicate(&crate::search::parse(text, today));
-    std::fs::write(
-        path,
-        saved_search_plist(text, &scope.to_string_lossy(), &predicate),
-    )
-}
-
-/// A `.savedSearch`'s text and scope: Fushi's own keys as typed, else Finder's `RawQuery` turned into the keywords
-/// Fushi's search reads (`predicate_keywords`) and its first search scope. The file may be XML or binary; `plutil`
-/// reads both.
+/// A `.savedSearch`'s text and scope (`search::saved_search`); the file may be XML or binary, and `plutil` reads both.
 pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
     let output = Command::new("plutil")
         .args(["-convert", "json", "-o", "-"])
@@ -910,179 +830,15 @@ pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
         .output()
         .ok()?;
     let plist: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    if let (Some(text), Some(scope)) = (plist["FushiQuery"].as_str(), plist["FushiScope"].as_str())
-    {
-        return Some((text.to_owned(), PathBuf::from(scope)));
-    }
+    let string = |key: &str| {
+        let value = key.split('/').fold(&plist, |at, part| match &at[part] {
+            serde_json::Value::Array(items) => items.first().unwrap_or(&serde_json::Value::Null),
+            value => value,
+        });
+        value.as_str().map(str::to_owned)
+    };
     let today = crate::search::day_of(std::time::SystemTime::now());
-    let text = predicate_keywords(plist["RawQuery"].as_str()?, today);
-    let scope = plist["RawQueryDict"]["SearchScopes"][0]
-        .as_str()
-        .or(plist["SearchCriteria"]["FXScopeArrayOfPaths"][0].as_str());
-    Some((text, saved_scope(scope)))
-}
-
-// A saved search's scope: a folder path, the user's files (`kMDQueryScopeHome`, `kMDQueryScopeMyFiles`) as home, else
-// the whole computer.
-fn saved_scope(scope: Option<&str>) -> PathBuf {
-    match scope {
-        Some(path) if path.starts_with('/') => PathBuf::from(path),
-        Some("kMDQueryScopeHome" | "kMDQueryScopeMyFiles") => {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        }
-        _ => this_computer(),
-    }
-}
-
-/// A Finder `RawQuery` as the keywords Fushi's search reads: each top-level `&&` clause on a kind, a name, the
-/// contents, a tag or a modified or created date, an `||` group of them as `OR`, and `!=` or `!(…)` as `-`. A clause
-/// Fushi cannot express (another attribute, or a group with one) is left out whole, so the search finds more than
-/// Finder's would, never less.
-fn predicate_keywords(raw: &str, today: i64) -> String {
-    raw.split("&&")
-        .filter_map(|clause| clause_keyword(clause.trim(), today))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn clause_keyword(clause: &str, today: i64) -> Option<String> {
-    let clause = clause
-        .strip_prefix('(')
-        .and_then(|inner| inner.strip_suffix(')'))
-        .unwrap_or(clause)
-        .trim();
-    if let Some(negated) = clause.strip_prefix('!') {
-        return match negated.contains("||") {
-            true => None,
-            false => clause_keyword(negated.trim(), today).map(|keyword| format!("-{keyword}")),
-        };
-    }
-    if clause.contains("||") {
-        let any: Option<Vec<String>> = clause
-            .split("||")
-            .map(|one| clause_keyword(one.trim(), today))
-            .collect();
-        return any.map(|any| any.join(" OR "));
-    }
-    if let Some((attribute, value)) = clause.split_once("!=") {
-        return clause_keyword(&format!("{attribute}={value}"), today)
-            .map(|keyword| format!("-{keyword}"));
-    }
-    let (at, sign) = [">=", "<=", "!=", "==", "=", "<", ">"]
-        .iter()
-        .find_map(|sign| Some((clause.find(sign)?, *sign)))?;
-    let attribute = clause[..at].trim();
-    let value = clause[at + sign.len()..].trim();
-    // A quoted value may carry Spotlight's modifiers after its closing quote (`"x*"cdw`).
-    let value = match value.strip_prefix('"') {
-        Some(quoted) => &quoted[..quoted.rfind('"')?],
-        None => value,
-    };
-    let text = value.trim_matches('*').replace('"', "");
-    let equals = sign == "=" || sign == "==";
-    match attribute {
-        "kMDItemContentTypeTree" if equals => kind_of(value).map(|kind| format!("kind:{kind}")),
-        "kMDItemDisplayName" | "kMDItemFSName" if equals && !text.is_empty() => {
-            Some(format!("name:\"{text}\""))
-        }
-        "kMDItemTextContent" | "**" | "*" if equals && !text.is_empty() => {
-            Some(format!("\"{text}\""))
-        }
-        "kMDItemUserTags" if equals && !text.is_empty() => Some(format!("tag:\"{text}\"")),
-        "kMDItemFSContentChangeDate" | "kMDItemContentModificationDate" => {
-            date_keyword("modified", sign, value, today)
-        }
-        "kMDItemFSCreationDate" | "kMDItemContentCreationDate" => {
-            date_keyword("created", sign, value, today)
-        }
-        _ => None,
-    }
-}
-
-// The `kind:` value of a uniform type `content_type` names.
-fn kind_of(content_type: &str) -> Option<&'static str> {
-    Some(match content_type {
-        "com.apple.application" | "com.apple.application-bundle" => "application",
-        "public.archive" => "archive",
-        "public.composite-content" | "public.content" => "document",
-        "public.folder" => "folder",
-        "public.image" => "image",
-        "public.movie" => "movie",
-        "public.audio" => "music",
-        "com.adobe.pdf" => "pdf",
-        "public.presentation" => "presentation",
-        "public.text" => "text",
-        _ => return None,
-    })
-}
-
-// A date clause's keyword: `$time.iso(YYYY-MM-DD…)`, `$time.today` or `$time.today(N)` (days from today).
-fn date_keyword(key: &str, sign: &str, value: &str, today: i64) -> Option<String> {
-    let day = match value.strip_prefix("$time.iso(") {
-        Some(iso) => iso.get(..10)?.to_owned(),
-        None => {
-            let offset = match value.strip_prefix("$time.today") {
-                Some("") => 0,
-                Some(rest) => rest
-                    .strip_prefix('(')?
-                    .strip_suffix(')')?
-                    .trim()
-                    .parse::<i64>()
-                    .ok()?,
-                None => return None,
-            };
-            crate::search::iso_date(today + offset)
-        }
-    };
-    let sign = match sign {
-        "=" | "==" => "",
-        "!=" => return None,
-        sign => sign,
-    };
-    Some(format!("{key}:{sign}{day}"))
-}
-
-fn saved_search_plist(text: &str, scope: &str, predicate: &str) -> String {
-    let (text, scope, predicate) = (escape_xml(text), escape_xml(scope), escape_xml(predicate));
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CompatibleVersion</key>
-	<integer>1</integer>
-	<key>FushiQuery</key>
-	<string>{text}</string>
-	<key>FushiScope</key>
-	<string>{scope}</string>
-	<key>RawQuery</key>
-	<string>{predicate}</string>
-	<key>RawQueryDict</key>
-	<dict>
-		<key>RawQuery</key>
-		<string>{predicate}</string>
-		<key>SearchScopes</key>
-		<array>
-			<string>{scope}</string>
-		</array>
-	</dict>
-	<key>SearchCriteria</key>
-	<dict>
-		<key>FXScopeArrayOfPaths</key>
-		<array>
-			<string>{scope}</string>
-		</array>
-	</dict>
-</dict>
-</plist>
-"#
-    )
-}
-
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    crate::platform::search::saved_search(string, today)
 }
 
 /// Finder's Last Opened: Spotlight's `kMDItemLastUsedDate`, which only opening an item sets.
@@ -1617,87 +1373,6 @@ pub fn set_custom_icon(path: &Path, png: Option<&[u8]>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn negations_and_any_groups_become_spotlight_operators() {
-        let query = crate::search::parse("kind:pdf OR kind:image -tag:Rojo", 0);
-        assert_eq!(
-            spotlight_predicate(&query),
-            "(kMDItemContentTypeTree == \"com.adobe.pdf\" || kMDItemContentTypeTree == \"public.image\") && \
-             !(kMDItemUserTags == \"Rojo\"cd)"
-        );
-    }
-
-    #[test]
-    fn a_saved_search_keeps_finders_keys_and_reads_back_as_typed() {
-        let path = std::env::temp_dir().join(format!("fushi-{}.savedSearch", std::process::id()));
-        save_search(&path, "a<b & c kind:pdf", Path::new("/tmp/Fotos & más")).unwrap();
-        let plist = std::fs::read_to_string(&path).unwrap();
-        assert!(plist.contains("<key>RawQuery</key>"));
-        assert!(plist.contains("kMDItemContentTypeTree == \"com.adobe.pdf\""));
-        assert_eq!(
-            read_saved_search(&path),
-            Some(("a<b & c kind:pdf".into(), PathBuf::from("/tmp/Fotos & más")))
-        );
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn a_finder_raw_query_becomes_the_keywords_fushi_can_express() {
-        let crate::search::Criterion::Date(_, _, today) =
-            crate::search::parse("modified:2026-11-30", 0).criteria[0]
-        else {
-            unreachable!()
-        };
-        assert_eq!(
-            predicate_keywords(
-                r#"(kMDItemContentTypeTree = "public.image"cd) && (kMDItemFSContentChangeDate >= $time.today(-7)) && (kMDItemDisplayName = "*viaje*"cdw) && (kMDItemUserTags = "Rojo"cd)"#,
-                today
-            ),
-            r#"kind:image modified:>=2026-11-23 name:"viaje" tag:"Rojo""#
-        );
-        assert_eq!(
-            predicate_keywords(
-                r#"(kMDItemLastUsedDate = "*") && ((kMDItemContentTypeTree = public.content) || (kMDItemContentTypeTree = public.archive))"#,
-                today
-            ),
-            "kind:document OR kind:archive"
-        );
-        assert_eq!(
-            predicate_keywords(
-                r#"(kMDItemContentTypeTree = public.content) || (kMDItemContentTypeTree = "com.microsoft.*"cdw)"#,
-                today
-            ),
-            ""
-        );
-        assert_eq!(
-            predicate_keywords(
-                "kMDItemFSCreationDate < $time.iso(2026-01-05T00:00:00Z)",
-                today
-            ),
-            "created:<2026-01-05"
-        );
-        assert_eq!(
-            predicate_keywords(
-                r#"((kMDItemContentTypeTree = public.image) || (kMDItemContentTypeTree = "com.adobe.pdf"cd)) && (kMDItemUserTags != "Rojo"cd) && !(kMDItemDisplayName = "*borrador*"cd)"#,
-                today
-            ),
-            r#"kind:image OR kind:pdf -tag:"Rojo" -name:"borrador""#
-        );
-        assert_eq!(saved_scope(Some("kMDQueryScopeComputer")), this_computer());
-    }
-
-    #[test]
-    fn a_query_with_criteria_becomes_a_spotlight_predicate() {
-        let query = crate::search::parse("a*b kind:pdf tag:Rojo modified:2026-11-30", 0);
-        assert_eq!(
-            spotlight_predicate(&query),
-            "(kMDItemFSName == \"*a\\*b*\"cd || kMDItemTextContent == \"a\\*b*\"cdw) && \
-             kMDItemContentTypeTree == \"com.adobe.pdf\" && kMDItemUserTags == \"Rojo\"cd && \
-             (kMDItemFSContentChangeDate >= $time.iso(2026-11-30) && \
-             kMDItemFSContentChangeDate < $time.iso(2026-12-01))"
-        );
-    }
 
     #[test]
     fn a_hidden_extension_shows_only_while_all_extensions_are_shown() {

@@ -22,7 +22,7 @@ mod mime;
 mod mimeapps;
 #[cfg(any(target_os = "linux", test))]
 mod recents;
-// macOS has no LocalSearch: its walk keeps the saved-search and SPARQL helpers it never calls.
+// macOS has no LocalSearch: its walk keeps the SPARQL helpers it never calls.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod search;
 #[cfg(any(target_os = "linux", test))]
@@ -52,7 +52,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
-pub use search::{Search, gather, search};
+pub use search::{Search, gather, save_search, search};
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{
@@ -66,7 +66,7 @@ pub use sys::{
     tags, thumbnail, utilities, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
-pub use sys::{SAVED_SEARCH_EXTENSION, read_saved_search, save_search, saved_searches_dir};
+pub use sys::{SAVED_SEARCH_EXTENSION, read_saved_search, saved_searches_dir};
 pub use sys::{date_added, metadata_date, metadata_text, version};
 pub use sys::{has_terminal, open_in_terminal};
 pub use sys::{locked, set_locked, set_stationery, stationery};
