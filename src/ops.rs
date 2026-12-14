@@ -93,22 +93,44 @@ pub fn is_stopped(error: &io::Error) -> bool {
 
 /// Copies `from` to the new path `to`: a folder with its contents, a symlink as a link; it never replaces an item.
 /// Only a taken `to` fails with `AlreadyExists`, so `create_free` never loops on a clash deeper inside. It hands
-/// `keep_going` the size of each file it copies; when that answers false the copy stops with `Stopped` and what it
-/// made of `to` is removed.
+/// `keep_going` the size of each file it copies; when that answers false the copy stops with `Stopped`. A copy that
+/// stops or fails removes what it made of `to`, so no half item stays under the real name.
 pub fn copy_item_counted(
     from: &Path,
     to: &Path,
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<()> {
+    copy_or_clean(from, to, keep_going, false)
+}
+
+/// `copy_item_counted` that keeps what it made of `to` when stopped, for a resumable copy.
+pub fn copy_item_resumable(
+    from: &Path,
+    to: &Path,
+    keep_going: &dyn Fn(u64) -> bool,
+) -> io::Result<()> {
+    copy_or_clean(from, to, keep_going, true)
+}
+
+fn copy_or_clean(
+    from: &Path,
+    to: &Path,
+    keep_going: &dyn Fn(u64) -> bool,
+    keep_stopped: bool,
+) -> io::Result<()> {
+    let taken = fs::symlink_metadata(to).is_ok();
     let copied = copy_tree(from, to, keep_going);
-    if copied.as_ref().is_err_and(is_stopped) {
-        let _ = remove_item(to);
+    if let Err(error) = &copied {
+        // A `to` that was there, or that appeared before the copy made it, is someone else's item.
+        let ours = !taken && error.kind() != io::ErrorKind::AlreadyExists;
+        if ours && !(keep_stopped && is_stopped(error)) {
+            let _ = remove_item(to);
+        }
     }
     copied
 }
 
-/// `copy_item_counted` that keeps what it made of `to` when stopped, for a resumable copy.
-pub fn copy_tree(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Result<()> {
+fn copy_tree(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
     if metadata.is_symlink() {
         symlink(fs::read_link(from)?, to)
@@ -585,6 +607,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_copy_that_fails_midway_leaves_nothing_and_never_removes_a_taken_name() {
+        let dir = scratch("midway");
+        let from = dir.join("from");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("a"), "a").unwrap();
+        // A socket is refused, so the folder's copy fails after it began.
+        std::os::unix::net::UnixListener::bind(from.join("s")).unwrap();
+        for copy in [copy_item_counted, copy_item_resumable] {
+            let failed = copy(&from, &dir.join("to"), &|_| true).unwrap_err();
+            assert_eq!(failed.kind(), io::ErrorKind::Unsupported);
+            assert!(!dir.join("to").exists());
+        }
+        fs::write(dir.join("taken"), "keep").unwrap();
+        for source in [from.as_path(), &dir.join("missing")] {
+            assert!(copy_item_counted(source, &dir.join("taken"), &|_| true).is_err());
+            assert_eq!(fs::read_to_string(dir.join("taken")).unwrap(), "keep");
+        }
+        fs::create_dir(dir.join("big")).unwrap();
+        fs::write(dir.join("big/a"), "a").unwrap();
+        let stop = |_: u64| false;
+        assert!(is_stopped(
+            &copy_item_resumable(&dir.join("big"), &dir.join("kept"), &stop).unwrap_err()
+        ));
+        assert!(dir.join("kept").is_dir());
+        assert!(copy_item_counted(&dir.join("big"), &dir.join("gone"), &stop).is_err());
+        assert!(!dir.join("gone").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

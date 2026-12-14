@@ -6,8 +6,8 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
 
 use bk::app::{
     COPY, MAIN_WINDOW, OpenWindowAction, PASTE, Publisher, REDO, SELECT_ALL, UNDO, set_default,
@@ -886,14 +886,13 @@ impl Component for FinderWindow {
                 None => history.write().push(chosen),
             }
         });
-        let (finished_sender, finished) = use_hook(|| {
-            let (sender, receiver) = mpsc::channel::<Finished>();
-            (sender, Rc::new(receiver))
+        let window = use_hook(|| WAKES.fetch_add(1, Ordering::Relaxed) + 1);
+        let woken = use_published(0, move |publisher| {
+            platform::lock(&WINDOWS).push((window, publisher))
         });
-        let wake_slot = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<u64>>>)));
-        let woken = use_published(0, {
-            let slot = wake_slot.clone();
-            move |publisher| *slot.borrow_mut() = Some(Arc::new(publisher))
+        use_drop(move || {
+            platform::lock(&WINDOWS).retain(|(open, _)| *open != window);
+            wake(window);
         });
         let files = Files {
             history,
@@ -916,13 +915,7 @@ impl Component for FinderWindow {
             prompt: use_state(|| Prompt::Notice(String::new(), String::new())),
             alert_shown: use_state(|| false),
             queued: use_state(Vec::new),
-            runner: use_state(|| Runner {
-                finished: finished_sender.clone(),
-                wake: wake_slot
-                    .borrow()
-                    .clone()
-                    .expect("use_published starts at once"),
-            }),
+            runner: use_state(|| Runner { window }),
             preferences,
         };
         // The panes trade places: the window's state takes the other pane's folder and selection and gives it its own.
@@ -1267,7 +1260,7 @@ impl Component for FinderWindow {
             let open_window = open_window.clone();
             move || {
                 woken.read();
-                while let Ok(done) = finished.try_recv() {
+                for done in finished_for(window) {
                     files.take(done, &open_window);
                 }
             }
@@ -3661,7 +3654,7 @@ fn place(
     let stopped_at = RefCell::new(None);
     let put = |to: &Path| match moving {
         true => ops::move_item(from, to, keep_going),
-        false => ops::copy_tree(from, to, keep_going)
+        false => ops::copy_item_resumable(from, to, keep_going)
             .inspect_err(|error| {
                 if ops::is_stopped(error) {
                     stopped_at.replace(Some(to.to_path_buf()));
@@ -3830,11 +3823,10 @@ struct Files {
     preferences: Memo<Preferences>,
 }
 
-/// Where an operation on a thread sends what it finished, and how it wakes its window to take it.
+/// The window an operation on a thread reports to.
 #[derive(Clone)]
 struct Runner {
-    finished: mpsc::Sender<Finished>,
-    wake: Arc<Publisher<u64>>,
+    window: u64,
 }
 
 /// What an operation on a thread hands back to its window.
@@ -3885,11 +3877,34 @@ pub fn record(step: Step) {
 
 static WAKES: AtomicU64 = AtomicU64::new(0);
 static EMPTYING: AtomicBool = AtomicBool::new(false);
+// App-wide, as the Undo stacks: what an operation finished outlives the window that started it.
+static FINISHED: Mutex<Vec<(u64, Finished)>> = Mutex::new(Vec::new());
+static WINDOWS: Mutex<Vec<(u64, Publisher<u64>)>> = Mutex::new(Vec::new());
+
+/// Wakes `window` to take what finished, or the first open window when it has closed.
+fn wake(window: u64) {
+    let windows = platform::lock(&WINDOWS);
+    let waker = windows.iter().find(|(open, _)| *open == window);
+    if let Some((_, waker)) = waker.or(windows.first()) {
+        waker.send(WAKES.fetch_add(1, Ordering::Relaxed) + 1);
+    }
+}
+
+/// What finished for `window`, and for windows that have closed.
+fn finished_for(window: u64) -> Vec<Finished> {
+    let open: Vec<u64> = platform::lock(&WINDOWS).iter().map(|(id, _)| *id).collect();
+    let mut finished = platform::lock(&FINISHED);
+    let (taken, left) = std::mem::take(&mut *finished)
+        .into_iter()
+        .partition(|(owner, _)| *owner == window || !open.contains(owner));
+    *finished = left;
+    taken.into_iter().map(|(_, done)| done).collect()
+}
 
 impl Runner {
     fn send(&self, finished: Finished) {
-        let _ = self.finished.send(finished);
-        self.wake.send(WAKES.fetch_add(1, Ordering::Relaxed) + 1);
+        platform::lock(&FINISHED).push((self.window, finished));
+        wake(self.window);
     }
 }
 
@@ -4976,21 +4991,21 @@ impl Files {
         // A step that would put back an erased item could bring back another one trashed under its name.
         self.undo.write().retain(|step| !step.trashes());
         self.redo.write().retain(|step| !step.trashes());
-        EMPTYING.store(true, Ordering::Relaxed);
         let Some(first) = trashes.first().cloned() else {
             return;
         };
+        EMPTYING.store(true, Ordering::Relaxed);
         self.background(tr!("emptying-trash").to_owned(), first, move |_| {
-            Finished::Emptied(
-                trashes
-                    .iter()
-                    .try_for_each(|files| trash::empty_trash(files)),
-            )
+            let emptied = trashes
+                .iter()
+                .try_for_each(|files| trash::empty_trash(files));
+            // Reset here, on the thread: no window has to live to take the result.
+            EMPTYING.store(false, Ordering::Relaxed);
+            Finished::Emptied(emptied)
         });
     }
 
     fn emptied(self, emptied: io::Result<()>) {
-        EMPTYING.store(false, Ordering::Relaxed);
         if let Err(error) = emptied {
             self.notice(tr!("operation-failed"), error.to_string());
         }
