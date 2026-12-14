@@ -896,24 +896,21 @@ pub fn metadata_text(path: &Path, key: &str) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join(", "))
 }
 
-// shortcut: an mdfind child, unsorted; upgrade to NSMetadataQuery sorted by kMDItemLastUsedDate when Recents needs Finder's order.
+// shortcut: unsorted; sort by kMDItemLastUsedDate when Recents needs Finder's order.
 /// Finder's Recents: the files Spotlight saw opened in the last 30 days.
 pub fn recents() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else {
         return Vec::new();
     };
-    Command::new("mdfind")
-        .arg("-onlyin")
-        .arg(home)
-        .arg("kMDItemLastUsedDate >= $time.today(-30)")
-        .output()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(PathBuf::from)
-                .collect()
-        })
+    let Ok(mut query) = bk::search::Query::parse("kMDItemLastUsedDate >= $time.today(-30)") else {
+        return Vec::new();
+    };
+    query.scope = Some(PathBuf::from(home));
+    crate::platform::search::gather(&query)
         .unwrap_or_default()
+        .into_iter()
+        .map(|item| item.path)
+        .collect()
 }
 
 /// macOS has no FileManager1: Finder's reveal comes from Apple Events, so nothing is served.
