@@ -1,24 +1,168 @@
-//! Search by name without an index: the walk of docs/linux-integration.md section 9 (v1), and the rows LocalSearch
-//! writes when an index answers first.
+//! Search: names from the desktop's search service (`bk::search`), contents from LocalSearch, and the walk of
+//! docs/linux-integration.md section 9 where the service does not answer.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use bk::search::{MetadataItem, MetadataQuery, Update};
+
+use crate::folder::{self, Item};
+use crate::platform::sys;
 use crate::search::{self, Comparison, Criterion, DateField, Kind};
 
 /// How often a walk hands over what it found.
 const BATCH: Duration = Duration::from_millis(100);
+/// How long a caller waits for the search service's first answer before it walks instead.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// A search under way; dropping it stops its query and its walk at the next folder.
+pub struct Search(Arc<AtomicBool>);
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Finds what under `scope` (home for This Mac) matches `query`, on its own thread: `found` gets each batch, then an
+/// empty one with `true` once the first answer is complete, then what appears later while the search lives. The
+/// search service answers names; LocalSearch adds what only contents match; the walk covers what the service does
+/// not, so a search never stays blank without it, as Nautilus pairs its engines (docs/linux-integration.md, section
+/// 9). Every result meets the query's criteria.
+pub fn search(
+    query: search::Query,
+    scope: PathBuf,
+    found: impl Fn(Vec<Item>, bool) + Send + 'static,
+) -> Search {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = cancelled.clone();
+    std::thread::spawn(move || {
+        let meets = |path: &Path| meets(path, &query.criteria, sys::mime_type, sys::tags);
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut hand_over = |items: Vec<Item>| {
+            let fresh: Vec<Item> = items
+                .into_iter()
+                .filter(|item| meets(&item.path) && seen.insert(item.path.clone()))
+                .collect();
+            if !fresh.is_empty() {
+                found(fresh, false);
+            }
+        };
+        let known = match has_tag(&query) {
+            true => bk::search::tags(None).unwrap_or_default(),
+            false => Vec::new(),
+        };
+        let (sender, updates) = mpsc::channel();
+        let _names = MetadataQuery::start(&names_query(&query, &scope, &known), move |update| {
+            let _ = sender.send(update);
+        });
+        let mut complete = false;
+        while let Some(update) = next(&updates, &stop, ANSWER) {
+            match update {
+                Update::Added(items) => {
+                    hand_over(items.into_iter().filter_map(found_item).collect())
+                }
+                Update::Gathered { complete: covered } => {
+                    complete = covered;
+                    break;
+                }
+                Update::Failed(_) => break,
+                Update::Changed(_) | Update::Removed(_) => {}
+            }
+        }
+        // shortcut: LocalSearch gets the words only and its rows are checked against the criteria here; push the
+        // criteria into the SPARQL when a criteria-only search over a big index shows the cost.
+        if !query.words.is_empty() && !stop.load(Ordering::Relaxed) {
+            let contents = sys::content_matches(&query.words.join(" "), &scope);
+            hand_over(
+                contents
+                    .iter()
+                    .filter_map(|path| folder::found_at(path))
+                    .collect(),
+            );
+        }
+        if !complete {
+            let named = |path: &Path| name_has_words(path, &query.words);
+            walk(&scope, &stop, named, |batch| {
+                hand_over(
+                    batch
+                        .iter()
+                        .filter_map(|path| folder::found_at(path))
+                        .collect(),
+                )
+            });
+        }
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        found(Vec::new(), true);
+        // shortcut: only new items arrive live; a removed or renamed one stays listed until the search runs again.
+        while let Some(update) = next(&updates, &stop, Duration::MAX) {
+            if let Update::Added(items) = update {
+                hand_over(items.into_iter().filter_map(found_item).collect());
+            }
+        }
+    });
+    Search(cancelled)
+}
+
+/// What the search service finds for `query`, once its index covers all of `query.scope`; none without the service,
+/// with a partial index or when it does not answer in time, so the caller walks instead.
+pub fn gather(query: &bk::search::Query) -> Option<Vec<MetadataItem>> {
+    let (sender, updates) = mpsc::channel();
+    let _running = MetadataQuery::start(query, move |update| {
+        let _ = sender.send(update);
+    });
+    let mut items = Vec::new();
+    while let Ok(update) = updates.recv_timeout(ANSWER) {
+        match update {
+            Update::Added(added) => items.extend(added),
+            Update::Gathered { complete } => return complete.then_some(items),
+            Update::Failed(_) => return None,
+            Update::Changed(_) | Update::Removed(_) => {}
+        }
+    }
+    None
+}
+
+// The next update, checking `stop` between waits; none once the search stops, the query ends or `wait` passes.
+fn next(updates: &mpsc::Receiver<Update>, stop: &AtomicBool, wait: Duration) -> Option<Update> {
+    let started = Instant::now();
+    while !stop.load(Ordering::Relaxed) && started.elapsed() < wait {
+        match updates.recv_timeout(BATCH) {
+            Ok(update) => return Some(update),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
+}
+
+// A file from its size and mtime with no stat; a folder or a link is stat'ed, as the service keeps no folder date
+// and a link's own type.
+fn found_item(item: MetadataItem) -> Option<Item> {
+    match item.kind {
+        bk::search::Kind::File => folder::found(&item.path, false, item.size, item.modified),
+        _ => folder::found_at(&item.path),
+    }
+}
+
+fn has_tag(query: &search::Query) -> bool {
+    query
+        .criteria
+        .iter()
+        .any(|criterion| matches!(criterion, Criterion::Tag(_)))
+}
 
 /// The entries under `scope` that `matches` takes, shallow ones first. The walk skips hidden entries, follows no
-/// links, stays on `scope`'s device and does not enter the folders in `skip` (those the name index answers for);
-/// it stops between folders once `cancelled` holds.
+/// links and stays on `scope`'s device; it stops between folders once `cancelled` holds.
 pub fn walk(
     scope: &Path,
     cancelled: &AtomicBool,
-    skip: &[PathBuf],
     matches: impl Fn(&Path) -> bool,
     mut found: impl FnMut(Vec<PathBuf>),
 ) {
@@ -40,7 +184,6 @@ pub fn walk(
             }
             // The type comes with the entry; only a folder needs a stat for its device.
             if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && !skip.contains(&entry.path())
                 && entry
                     .metadata()
                     .is_ok_and(|metadata| metadata.dev() == device)
@@ -58,10 +201,10 @@ pub fn walk(
     }
 }
 
-/// The name index's query for a search under `scope`: its words, and the criteria the index can narrow by itself
-/// (`kind:folder`, and a tag when `known` spells it one way only, as a tag criterion ignores case). The criteria
-/// are still checked on each hit.
-pub fn index_query(query: &search::Query, scope: &Path, known: &[String]) -> crate::index::Query {
+/// The search service's query for a search under `scope`: its words, and the criteria the service can narrow by
+/// itself (`kind:folder`, and a tag when `known` spells it one way only, as a tag criterion ignores case). The
+/// criteria are still checked on each hit.
+fn names_query(query: &search::Query, scope: &Path, known: &[String]) -> bk::search::Query {
     let folders = query.criteria.contains(&Criterion::Kind(Kind::Folder));
     let tag = query.criteria.iter().find_map(|criterion| match criterion {
         Criterion::Tag(tag) => {
@@ -75,16 +218,15 @@ pub fn index_query(query: &search::Query, scope: &Path, known: &[String]) -> cra
         }
         _ => None,
     });
-    crate::index::Query {
+    bk::search::Query {
         text: query.words.join(" "),
-        kinds: if folders {
-            crate::index::Kind::Folder.bit()
-        } else {
-            0
+        kinds: match folders {
+            true => vec![bk::search::Kind::Folder],
+            false => Vec::new(),
         },
         tag,
         scope: Some(scope.to_path_buf()),
-        ..crate::index::Query::default()
+        ..bk::search::Query::default()
     }
 }
 
@@ -301,7 +443,6 @@ mod tests {
         walk(
             &root,
             &AtomicBool::new(false),
-            &[],
             |path| name_has_words(path, &words),
             |batch| results.extend(batch),
         );
@@ -318,35 +459,21 @@ mod tests {
         walk(
             &root,
             &AtomicBool::new(true),
-            &[],
             |_| true,
             |batch| nothing.extend(batch),
         );
         assert!(nothing.is_empty());
-        let mut outside = Vec::new();
-        walk(
-            &root,
-            &AtomicBool::new(false),
-            &[root.join("Notes")],
-            |path| name_has_words(path, &words),
-            |batch| outside.extend(batch),
-        );
-        assert_eq!(
-            outside.len(),
-            2,
-            "Notes itself matches; what it holds is left to the index"
-        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn the_index_query_carries_words_folders_and_a_known_tag() {
+    fn the_names_query_carries_words_folders_and_a_known_tag() {
         let query = |words: &[&str], criteria: Vec<Criterion>| search::Query {
             words: words.iter().map(|word| (*word).to_owned()).collect(),
             criteria,
         };
         let known = ["Work".to_owned(), "red".to_owned(), "Red".to_owned()];
-        let asked = index_query(
+        let asked = names_query(
             &query(
                 &["tax", "2024"],
                 vec![Criterion::Kind(Kind::Folder), Criterion::Tag("WORK".into())],
@@ -355,20 +482,20 @@ mod tests {
             &known,
         );
         assert_eq!(asked.text, "tax 2024");
-        assert_eq!(asked.kinds, crate::index::Kind::Folder.bit());
+        assert_eq!(asked.kinds, [bk::search::Kind::Folder]);
         assert_eq!(asked.tag.as_deref(), Some("Work"));
         assert_eq!(asked.scope.as_deref(), Some(Path::new("/home/ana")));
-        let unsure = index_query(
+        let unsure = names_query(
             &query(&[], vec![Criterion::Tag("red".into())]),
             Path::new("/"),
             &known,
         );
         assert_eq!(
             (unsure.tag, unsure.kinds),
-            (None, 0),
+            (None, Vec::new()),
             "two spellings: each hit's tags decide"
         );
-        let negated = index_query(
+        let negated = names_query(
             &query(
                 &[],
                 vec![Criterion::Not(Box::new(Criterion::Kind(Kind::Folder)))],
@@ -376,7 +503,7 @@ mod tests {
             Path::new("/"),
             &known,
         );
-        assert_eq!(negated.kinds, 0);
+        assert!(negated.kinds.is_empty());
     }
 
     #[test]

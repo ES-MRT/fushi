@@ -6,8 +6,6 @@ mod file_manager1;
 mod inotify;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
-mod linux_index;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -19,15 +17,13 @@ mod desktop_entry;
 #[cfg(any(target_os = "linux", test))]
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
-#[cfg(any(target_os = "linux", test))]
-mod index_rules;
-#[cfg(any(target_os = "linux", test))]
 mod mime;
 #[cfg(any(target_os = "linux", test))]
 mod mimeapps;
 #[cfg(any(target_os = "linux", test))]
 mod recents;
-#[cfg(any(target_os = "linux", test))]
+// macOS has no LocalSearch: its walk keeps the saved-search and SPARQL helpers it never calls.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod search;
 #[cfg(any(target_os = "linux", test))]
 mod thumbnail;
@@ -38,12 +34,8 @@ mod xdg;
 
 #[cfg(target_os = "linux")]
 use linux as sys;
-#[cfg(target_os = "linux")]
-use linux_index as index_sys;
 #[cfg(target_os = "macos")]
 use macos as sys;
-#[cfg(target_os = "macos")]
-use macos::index as index_sys;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
@@ -60,16 +52,16 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
-pub use index_sys::{IndexWatch, idle_priority, index_volume, on_battery, search_service};
+pub use search::{Search, gather, search};
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{
-    FILE_ICONS, FOLDER_SYMBOLS, FORBIDDEN_IN_NAMES, SYMBOL_EM, Search, Watcher, add_icon_waker,
-    attribute, bookmarks_file, can_connect, changed_icons, computer_name, connect, copy_attributes,
+    FILE_ICONS, FOLDER_SYMBOLS, FORBIDDEN_IN_NAMES, SYMBOL_EM, Watcher, add_icon_waker, attribute,
+    bookmarks_file, can_connect, changed_icons, computer_name, connect, copy_attributes,
     disk_volumes, display_name, eject, folder_adornment, has_custom_icon, hidden_flag, icon,
     icon_revision, icon_theme_dirs, is_package, kind, last_opened, named_icon, network_items, open,
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
-    rename_new, search, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
+    rename_new, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
     set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
     tags, thumbnail, utilities, watch, watch_volumes,
 };

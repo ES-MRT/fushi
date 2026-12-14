@@ -10,7 +10,6 @@ mod folder_style;
 mod format;
 mod go_to;
 mod icons;
-mod index;
 mod info;
 mod live;
 mod localize;
@@ -74,9 +73,6 @@ fn main() -> Result<(), RunError> {
     if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER_PDF) {
         std::process::exit(simple::thumbnailing::sandbox::render_pdf(&arguments[2..]));
     }
-    if arguments.get(1).map(String::as_str) == Some(index::LOCATE) {
-        std::process::exit(index::locate(&arguments[2..]));
-    }
     bk::i18n::use_app_language(ID);
     match launch(ID) {
         Ok(Launch::Forwarded) => return Ok(()),
@@ -92,10 +88,9 @@ fn main() -> Result<(), RunError> {
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
     }
-    // Crawls at idle priority and keeps up with changes; search and tags read it, unless Malaysia's search service
-    // indexes instead (docs/indexing.md).
-    if !platform::search_service() {
-        index::start();
+    // The name index Fushi kept before Malaysia's search service took it over: nothing reads it now.
+    if let Some(cache) = ctappearance::xdg::cache_home() {
+        let _ = std::fs::remove_dir_all(cache.join("fushi").join("index"));
     }
     let app = Application::new(ID)
         .window("Fushi", || FinderWindow(None))
@@ -234,14 +229,11 @@ fn main() -> Result<(), RunError> {
             .into_iter()
             .filter(|id| *id != menus::NETWORK.id || platform::BROWSES_NETWORK),
         );
-    let ran = match platform::OWNS_DESKTOP {
+    match platform::OWNS_DESKTOP {
         true => app.scene(desktop_scene()),
         false => app,
     }
-    .run();
-    // The last window closed or Quit: what the index learned since its last save goes to disk.
-    index::flush();
-    ran
+    .run()
 }
 
 /// Finder's desktop: `~/Desktop` and the volumes on a grid above the wallpaper, one per screen (docs/desktop.md).

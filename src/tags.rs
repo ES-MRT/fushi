@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -140,12 +140,9 @@ pub fn toggled(lists: Vec<Vec<String>>, tag: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Writes `tags` to the item (none removes them) and has the index read its folder again, so tag lists show the
-/// change before a live event or a periodic check does.
+/// Writes `tags` to the item; none removes them.
 pub fn set_tags(path: &Path, tags: &[String]) -> io::Result<()> {
-    platform::set_tags(path, tags)?;
-    crate::index::refresh(path);
-    Ok(())
+    platform::set_tags(path, tags)
 }
 
 /// Applies a tag dot to `paths`, stopping at the first item that cannot hold tags.
@@ -185,39 +182,33 @@ pub fn all_have(paths: &[PathBuf], tag: &str) -> bool {
             .all(|path| tags(path).iter().any(|kept| kept == tag))
 }
 
-/// The items under `root` that have `tag`, shallow ones first, from the name index (docs/indexing.md); a walk that
-/// skips hidden items and packages and follows no links answers where the index does not reach.
+/// The items under `root` that have `tag`, from the search service (`bk::search`); a walk that skips hidden items
+/// and packages and follows no links answers, shallow ones first, where the service does not cover `root`.
 pub fn tagged(root: &Path, tag: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let query = crate::index::Query {
+    let query = bk::search::Query {
         tag: Some(tag.to_owned()),
         scope: Some(root.to_path_buf()),
-        ..crate::index::Query::default()
+        ..bk::search::Query::default()
     };
-    let covered = crate::index::search(&query, |hits| {
-        found.extend(hits.into_iter().map(|hit| hit.path));
-        true
-    });
-    if covered {
-        return found;
+    if let Some(items) = platform::gather(&query) {
+        return items.into_iter().map(|item| item.path).collect();
     }
-    // The index answered for the volumes it covers inside `root`; the walk reads the rest.
-    let mut seen: HashSet<PathBuf> = found.iter().cloned().collect();
-    walk(root, &crate::index::covered(), |path, tags| {
-        if tags.iter().any(|kept| kept == tag) && seen.insert(path.to_path_buf()) {
+    let mut found = Vec::new();
+    walk(root, |path, tags| {
+        if tags.iter().any(|kept| kept == tag) {
             found.push(path.to_path_buf());
         }
     });
     found
 }
 
-/// Every tag the items under `root` carry, shallow ones first: from the name index, else a walk.
+/// Every tag the items under `root` carry: from the search service, else a walk, shallow ones first.
 pub fn known(root: &Path) -> Vec<String> {
-    if let Some(names) = crate::index::tags_within(root) {
+    if let Some(names) = bk::search::tags(Some(root)) {
         return names;
     }
     let mut names: Vec<String> = Vec::new();
-    walk(root, &[], |_, tags| {
+    walk(root, |_, tags| {
         for tag in tags {
             if !names.contains(&tag) {
                 names.push(tag);
@@ -253,9 +244,8 @@ pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
         .count()
 }
 
-/// Calls `visit` with each item under `root` and its tags, shallow ones first, without entering the folders in
-/// `skip`.
-fn walk(root: &Path, skip: &[PathBuf], mut visit: impl FnMut(&Path, Vec<String>)) {
+/// Calls `visit` with each item under `root` and its tags, shallow ones first.
+fn walk(root: &Path, mut visit: impl FnMut(&Path, Vec<String>)) {
     // A dead network mount under home would block the walk for good: it stays on the home device, as search does.
     let Ok(device) = fs::metadata(root).map(|metadata| metadata.dev()) else {
         return;
@@ -274,11 +264,7 @@ fn walk(root: &Path, skip: &[PathBuf], mut visit: impl FnMut(&Path, Vec<String>)
                 continue;
             }
             visit(&path, tags(&path));
-            if metadata.is_dir()
-                && metadata.dev() == device
-                && !platform::is_package(&path)
-                && !skip.contains(&path)
-            {
+            if metadata.is_dir() && metadata.dev() == device && !platform::is_package(&path) {
                 folders.push_back(path);
             }
         }

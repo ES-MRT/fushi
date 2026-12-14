@@ -71,7 +71,7 @@ Every folder lives in a scratch directory outside both repositories, here `$S`.
    - `listbench copy SRC DST`: the two calls `ops::copy_tree` makes for a file, `OpenOptions::new().write(true).create_new(true).open(DST)` then `std::fs::copy(SRC, DST)`;
    - `listbench clone SRC DST`: `std::fs::copy` alone, for comparison;
    - `listbench walk QUERY SCOPE`: `search::walk`, the first batch and the end.
-3. The macOS search body runs `mdfind -onlyin SCOPE QUERY` (`src/platform/macos/mod.rs`, `search`). The time to its first output line was taken with a Python `subprocess` timer around that same command.
+3. The macOS search body ran `mdfind -onlyin SCOPE QUERY` when this was measured; it now asks `bk::search`'s `NSMetadataQuery`. The time to its first output line was taken with a Python `subprocess` timer around that same command.
 4. The release binary went into a bundle as `scripts/bench.sh` builds it (the `Info.plist` of `src/platform/macos/run.sh`, ad-hoc signed) and ran with a private `TMPDIR`, so it was its own instance.
 5. `fpaint launch BIN FOLDER TMPDIR` (a Swift probe) spawns Fushi on a folder, polls the window list every 2 ms for its window, then records the window with ScreenCaptureKit and logs when content pixels appear. One second after the paint, `footprint -p PID` gives the memory (`phys_footprint`).
 6. Frame time: `fpaint resize PID 3 900 920 X Y` writes the window's `AXSize` back and forth for 3 s in a part of the screen no other window covers, while [cap2](finder-behavior/probe/cap2.swift) records the window and [fa](finder-behavior/probe/fa.swift) counts the changed frames. Each `AXSize` write returns when Fushi has handled the resize, so its duration is one relayout and draw. No mouse or keyboard event was posted.

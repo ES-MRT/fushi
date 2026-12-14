@@ -7,11 +7,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
@@ -33,7 +32,6 @@ use crate::platform::recents as xbel;
 use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
 use crate::platform::{lock, wake_all};
-use crate::search::Query;
 
 fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
@@ -72,7 +70,7 @@ static TYPES: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::d
 static APP_TARGETS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
 /// The MIME type of `path`, following links: `inode/*` for non-regular files, else shared-mime-info's checking order.
-fn mime_type(path: &Path) -> String {
+pub fn mime_type(path: &Path) -> String {
     if let Some(known) = lock(&TYPES).get(path) {
         return known.clone();
     }
@@ -1577,97 +1575,13 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
     Ok(Watcher::new(stop))
 }
 
-/// A search under way; dropping it stops the walk at the next folder.
-pub struct Search(Arc<AtomicBool>);
-
-impl Drop for Search {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Finds what under `scope` (home for This Mac) matches `query`, on its own thread: `found` gets each batch, then an
-/// empty one with `true` when the search ends. LocalSearch's index answers the words first when it runs, matching
-/// names and contents; the walk adds the names the index left out, as Nautilus pairs its LocalSearch and simple
-/// engines (docs/linux-integration.md, section 9). Every result meets the query's criteria.
-pub fn search(
-    query: Query,
-    scope: PathBuf,
-    found: impl Fn(Vec<Item>, bool) + Send + 'static,
-) -> Search {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let stop = cancelled.clone();
-    std::thread::spawn(move || {
-        let meets = |path: &Path| walk::meets(path, &query.criteria, mime_type, tags);
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        // Fushi's name index answers first, from RAM (docs/indexing.md); the walk covers only what it does not.
-        let names = walk::index_query(&query, &scope, &crate::index::known_tags());
-        let covered = crate::index::search(&names, |hits| {
-            let fresh: Vec<Item> = hits
-                .into_iter()
-                .filter(|hit| meets(&hit.path))
-                .filter_map(found_item)
-                .collect();
-            seen.extend(fresh.iter().map(|item| item.path.clone()));
-            if !fresh.is_empty() {
-                found(fresh, false);
-            }
-            !stop.load(Ordering::Relaxed)
-        });
-        // LocalSearch adds what only contents match.
-        // shortcut: LocalSearch gets the words only and its rows are checked against the criteria here; push the
-        // criteria into the SPARQL when a criteria-only search over a big index shows the cost.
-        let indexed: Vec<Item> = match query.words.is_empty() || stop.load(Ordering::Relaxed) {
-            true => Vec::new(),
-            false => localsearch(&query.words.join(" "), &scope)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|path| !seen.contains(path) && meets(path))
-                .filter_map(|path| folder::found_at(&path))
-                .collect(),
-        };
-        seen.extend(indexed.iter().map(|item| item.path.clone()));
-        if !indexed.is_empty() {
-            found(indexed, false);
-        }
-        if !covered {
-            let matches = |path: &Path| walk::name_has_words(path, &query.words) && meets(path);
-            walk::walk(&scope, &stop, &crate::index::covered(), matches, |batch| {
-                let fresh: Vec<Item> = batch
-                    .into_iter()
-                    .filter(|path| seen.insert(path.clone()))
-                    .filter_map(|path| folder::found_at(&path))
-                    .collect();
-                if !fresh.is_empty() {
-                    found(fresh, false);
-                }
-            });
-        }
-        if !stop.load(Ordering::Relaxed) {
-            found(Vec::new(), true);
-        }
-    });
-    Search(cancelled)
-}
-
-// A file the index found, from its size and mtime with no stat; a folder or a link is stat'ed, as the index keeps a
-// folder's ctime in its stamp and a link's own type.
-fn found_item(hit: crate::index::Hit) -> Option<Item> {
-    match hit.kind {
-        crate::index::Kind::File => {
-            let modified = u64::try_from(hit.stamp)
-                .ok()
-                .filter(|&stamp| stamp > 0)
-                .map(|stamp| UNIX_EPOCH + Duration::from_nanos(stamp));
-            folder::found(&hit.path, false, hit.size, modified)
-        }
-        _ => folder::found_at(&hit.path),
-    }
-}
-
 /// LocalSearch's `Endpoint.Query` (docs/linux-integration.md, section 9): the indexed files under `scope` whose
-/// names contain `query` or whose contents match its words (`fts:match`, as Nautilus's LocalSearch engine); an error
+/// names contain `query` or whose contents match its words (`fts:match`, as Nautilus's LocalSearch engine); none
 /// when no index runs.
+pub fn content_matches(query: &str, scope: &Path) -> Vec<PathBuf> {
+    localsearch(query, scope).unwrap_or_default()
+}
+
 fn localsearch(query: &str, scope: &Path) -> zbus::Result<Vec<PathBuf>> {
     // The query is user text: escaped as a SPARQL string literal, it cannot change the query around it.
     let literal = |text: &str| {

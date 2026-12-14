@@ -1,5 +1,3 @@
-pub mod index;
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -27,7 +25,6 @@ use objc2_foundation::{
 };
 use simple::thumbnailing::sandbox;
 
-use crate::folder::{self, Item};
 use crate::folder_style::Adornment;
 use crate::places::{Place, PlaceKind};
 use crate::platform::burst::Burst;
@@ -802,68 +799,17 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
     watch(vec![PathBuf::from("/Volumes")], move |_| changed(volumes()))
 }
 
-/// A Spotlight search under way; dropping it ends `mdfind`.
-pub struct Search(Option<std::process::Child>);
-
-impl Drop for Search {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+/// The MIME type of `path` as far as `QUICK_LOOK_TYPES` names its uniform type: a search's `kind:` reads it.
+pub fn mime_type(path: &Path) -> String {
+    match path.is_dir() {
+        true => "inode/directory".to_owned(),
+        false => content_types(path).into_iter().next().unwrap_or_default(),
     }
 }
 
-/// Finds what under `scope` (home for This Mac) matches `query` in its name or contents, through Spotlight
-/// (`mdfind`), as a Finder search does: `found` gets each batch, then an empty one with `true` when the search ends.
-pub fn search(
-    query: Query,
-    scope: PathBuf,
-    found: impl Fn(Vec<Item>, bool) + Send + 'static,
-) -> Search {
-    let mut mdfind = Command::new("mdfind");
-    // `-onlyin /` stops at the boot volume: the whole computer is a query with no scope, over every indexed volume.
-    if scope != this_computer() {
-        mdfind.arg("-onlyin").arg(&scope);
-    }
-    let child = mdfind
-        .arg(spotlight_query(&query))
-        .stdout(std::process::Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        found(Vec::new(), true);
-        return Search(None);
-    };
-    if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let (mut batch, mut since) = (Vec::new(), Instant::now());
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                batch.extend(folder::found_at(Path::new(&line)));
-                if since.elapsed() >= std::time::Duration::from_millis(100) {
-                    found(std::mem::take(&mut batch), false);
-                    since = Instant::now();
-                }
-            }
-            if !batch.is_empty() {
-                found(batch, false);
-            }
-            found(Vec::new(), true);
-        });
-    }
-    Search(Some(child))
-}
-
-/// `query` as `mdfind` takes it: the words alone as Spotlight's free text (names and contents, as Finder's field),
-/// else a predicate over Spotlight's attributes with every criterion (File Metadata Query Expression Syntax).
-fn spotlight_query(query: &Query) -> String {
-    match query.criteria.is_empty() {
-        true => query.words.join(" "),
-        false => spotlight_predicate(query),
-    }
+/// Spotlight's content search is not asked yet: `bk::search` finds names only.
+pub fn content_matches(_query: &str, _scope: &Path) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 // Every word and criterion of `query` as a Spotlight predicate, as a `.savedSearch`'s `RawQuery` holds it.
@@ -1745,15 +1691,11 @@ mod tests {
     fn a_query_with_criteria_becomes_a_spotlight_predicate() {
         let query = crate::search::parse("a*b kind:pdf tag:Rojo modified:2026-11-30", 0);
         assert_eq!(
-            spotlight_query(&query),
+            spotlight_predicate(&query),
             "(kMDItemFSName == \"*a\\*b*\"cd || kMDItemTextContent == \"a\\*b*\"cdw) && \
              kMDItemContentTypeTree == \"com.adobe.pdf\" && kMDItemUserTags == \"Rojo\"cd && \
              (kMDItemFSContentChangeDate >= $time.iso(2026-11-30) && \
              kMDItemFSContentChangeDate < $time.iso(2026-12-01))"
-        );
-        assert_eq!(
-            spotlight_query(&crate::search::parse("two words", 0)),
-            "two words"
         );
     }
 

@@ -150,6 +150,14 @@ pub fn own_shift(owner: u32, group: u32, user: u32, groups: &[u32]) -> u32 {
     }
 }
 
+/// `measure` of every one of `paths` from the search service's index, at once; none unless it covers them all.
+fn quick_sizes(paths: &[PathBuf]) -> Option<Vec<(u64, u64, u64)>> {
+    bk::search::folder_sizes(paths)
+        .into_iter()
+        .map(|size| size.map(|size| (size.size, size.disk_size, size.items)))
+        .collect()
+}
+
 /// Bytes, bytes on disk and items of `path` and all it holds, the folder included; a symlink counts as itself.
 pub fn measure(path: &Path) -> (u64, u64, u64) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
@@ -464,9 +472,9 @@ impl Component for InfoWindow {
             let path = path.clone();
             move |publisher| {
                 std::thread::spawn(move || {
-                    // The name index answers at once; the walk then gives the exact count, hidden items included.
-                    if let Some(quick) = crate::index::measure(&path) {
-                        publisher.send(Some(quick));
+                    // The search service answers at once; the walk then gives the exact count, hidden items included.
+                    if let Some(quick) = quick_sizes(std::slice::from_ref(&path)) {
+                        publisher.send(Some(quick[0]));
                     }
                     publisher.send(Some(measure(&path)));
                 });
@@ -1097,12 +1105,8 @@ impl Component for SummaryWindow {
                             (total.0 + item.0, total.1 + item.1, total.2 + item.2)
                         })
                     };
-                    // As for one item: the index first when it covers every item, then the walk.
-                    let quick: Option<Vec<_>> = paths
-                        .iter()
-                        .map(|path| crate::index::measure(path))
-                        .collect();
-                    if let Some(quick) = quick {
+                    // As for one item: the search service first when it covers every item, then the walk.
+                    if let Some(quick) = quick_sizes(&paths) {
                         publisher.send(Some(sum(quick)));
                     }
                     publisher.send(Some(sum(paths.iter().map(|path| measure(path)).collect())));

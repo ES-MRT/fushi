@@ -309,10 +309,6 @@ impl Component for FinderWindow {
         let other_column_space = use_state(|| None::<Vec<usize>>);
         let other_expanded = use_state(HashSet::<PathBuf>::new);
         let shown_place = history.read().current().clone();
-        // A folder on screen brings its volume into the name index (docs/indexing.md); one message per new folder.
-        if let Location::Local(folder) = &shown_place {
-            crate::index::add_root(folder);
-        }
         let listed_revision = *revision.read();
         let recents = use_task(
             (shown_place == Location::Recent).then_some(listed_revision),

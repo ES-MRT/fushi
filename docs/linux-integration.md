@@ -607,7 +607,8 @@ has them ([xattr.7]).
   Orange, Yellow, Green, Blue, Purple, Gray) in its own config.
 - Copies keep the attributes (section 7). On a file system without them, tags
   are lost; Fushi says so once.
-- The sidebar's tag list finds files with the search walk of section 9.
+- The sidebar's tag list and «All Tags» ask the search service (`bk::search`),
+  and walk the folder like section 9 where it does not answer.
 - Customize Folder keeps a folder's figure or emoji in `user.fushi.folder`; the
   color is its last color tag. For Dolphin, Nautilus and Nemo, Fushi also
   names the look in `.directory` `Icon=` and GVfs `metadata::custom-icon-name`
@@ -637,24 +638,29 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 
 **Fushi.**
 
-- **Engines.** `platform::search` (`src/platform/search.rs`) asks LocalSearch's
-  `Endpoint.Query` first when `org.freedesktop.Tracker3.Miner.Files` runs, then
-  walks for what the index left out, as Nautilus pairs its LocalSearch and
-  simple engines. The walk runs on a worker thread from the current folder (or
-  home for "This Mac") and streams its results. The query matches names, and contents through `fts:match`;
-  `search::fts_terms` turns each typed word into a prefix term, so no FTS
-  operator reaches the index. macOS asks Spotlight (`mdfind -onlyin`, names and
-  contents). The window shows the results of the typed text for This Mac in
-  place of the folder; tokens are not built.
+- **Engines.** `platform::search` (`src/platform/search.rs`) runs on a worker
+  thread from the current folder (or home for "This Mac") and streams its
+  results. Names come first from the desktop's search service through
+  `bk::search` (Malaysia's `org.malaysia.Search1`, which owns the name index;
+  Spotlight's `NSMetadataQuery` on macOS); files that appear while the search
+  is open arrive live. LocalSearch's `Endpoint.Query` then adds contents when
+  `org.freedesktop.Tracker3.Miner.Files` runs: `search::fts_terms` turns each
+  typed word into a prefix term, so no FTS operator reaches the index. When the
+  service is absent, does not answer in time or does not yet cover the folder,
+  a walk reads names from the disk, as Nautilus pairs its LocalSearch and
+  simple engines, so a search never stays blank. Fushi keeps no index of its
+  own. The window shows the results of the typed text for This Mac in place of
+  the folder; tokens are not built.
 - **Keywords.** `search::parse` reads Finder's `kind:`, `tag:`, `name:`,
   `date:`/`modified:` and `created:` out of the typed text. LocalSearch gets
-  the remaining words; its rows and the walk's entries must meet every
-  criterion (`platform::search::meets`): the kind by the file's shared-mime-info
-  type, the tag by `user.xdg.tags`, the dates by `statx` times. macOS turns
-  them into a Spotlight predicate (`kMDItemContentTypeTree`, `kMDItemUserTags`,
-  `kMDItemFSName`, `kMDItemFSContentChangeDate`, `kMDItemFSCreationDate`).
-  `OR` between keywords and `-` before one make Any groups and negations;
-  Linux checks them on every row and entry, as the other criteria.
+  the remaining words. The search service narrows by `kind:folder` and a tag;
+  every result must still meet every criterion (`platform::search::meets`):
+  the kind by the file's shared-mime-info type (on macOS, its uniform type),
+  the tag by `user.xdg.tags`, the dates by `statx` times. `OR` between keywords
+  and `-` before one make Any groups and negations, checked on every result as
+  the other criteria. A saved search on macOS keeps its Spotlight predicate
+  (`kMDItemContentTypeTree`, `kMDItemUserTags`, `kMDItemFSName`,
+  `kMDItemFSContentChangeDate`, `kMDItemFSCreationDate`).
 - **Saved searches.** Fushi's own `.fushi-search` key files (desktop-entry
   syntax: group `[Fushi Search]`, `Version`, `Query` with the field's text and
   keywords, `Scope` as a file URI) under `$XDG_DATA_HOME/fushi/saved-searches`;
