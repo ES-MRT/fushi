@@ -1123,15 +1123,15 @@ pub fn installed_apps() -> Vec<PathBuf> {
     // A packaged app's entry is often a link into the package; the file itself carries no alias badge.
     apps.into_iter()
         .filter(|entry| usable(entry))
-        .map(|entry| {
-            let target = entry
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| entry.path.clone());
-            lock(&APP_TARGETS).insert(target.clone());
-            target
-        })
+        .map(|entry| app_target(&entry.path))
         .collect()
+}
+
+/// The file the menu entry `path` links to, trusted from now on by `app_entry`.
+fn app_target(path: &Path) -> PathBuf {
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    lock(&APP_TARGETS).insert(target.clone());
+    target
 }
 
 /// The terminal xdg-terminal-exec picks: the first installed one its `xdg-terminals.list` files name
@@ -2089,5 +2089,24 @@ mod tests {
         set_custom_icon(&folder, None).unwrap();
         assert!(!folder.join(DIRECTORY).exists() && !folder.join(FOLDER_IMAGE).exists());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_menu_entry_linked_into_its_package_launches_by_its_name_and_a_loose_entry_does_not() {
+        let root = env::temp_dir().join(format!("fushi-app-target-{}", std::process::id()));
+        let (menu, store) = (root.join("data/applications"), root.join("store"));
+        fs::create_dir_all(&menu).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let entry = "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\n";
+        fs::write(store.join("foot.desktop"), entry).unwrap();
+        fs::write(store.join("loose.desktop"), entry).unwrap();
+        std::os::unix::fs::symlink(store.join("foot.desktop"), menu.join("foot.desktop")).unwrap();
+        let target = app_target(&menu.join("foot.desktop"));
+        assert_eq!(
+            app_entry(&target).map(|entry| entry.name).as_deref(),
+            Some("Foot")
+        );
+        assert!(app_entry(&store.join("loose.desktop")).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }
