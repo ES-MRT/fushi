@@ -52,7 +52,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
-pub use search::{Search, gather, save_search, search};
+pub use search::{Search, gather, name_has_words, save_search, search};
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{

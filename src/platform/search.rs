@@ -1,5 +1,5 @@
-//! Search: names from the desktop's search service (`bk::search`), contents from LocalSearch, and the walk of
-//! docs/linux-integration.md section 9 where the service does not answer.
+//! Search: names and contents from the desktop's search service (`bk::search`), contents from LocalSearch where it
+//! runs, and the walk of docs/linux-integration.md section 9 where the service does not answer.
 
 use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -33,9 +33,9 @@ impl Drop for Search {
 /// Finds what under `scope` (home for This Mac) matches `query`, on its own thread: `found` gets each batch of new
 /// items with the paths gone since the last one, then an empty batch with `true` once the first answer is complete,
 /// then what changes later while the search lives: an item renamed, moved, retagged or rewritten comes back gone and
-/// new. The search service answers names; LocalSearch adds what only contents match; the walk covers what the service
-/// does not, so a search never stays blank without it, as Nautilus pairs its engines (docs/linux-integration.md,
-/// section 9). Every result meets the query's criteria.
+/// new. The search service answers names and contents; LocalSearch adds the contents it alone indexes; the walk
+/// covers what the service does not, so a search never stays blank without it, as Nautilus pairs its engines
+/// (docs/linux-integration.md, section 9). Every result meets the query's criteria.
 pub fn search(
     query: search::Query,
     scope: PathBuf,
@@ -310,17 +310,13 @@ fn is_kind(mime: &str, kind: Kind) -> bool {
     }
 }
 
-/// Every word and criterion of `query` as a Spotlight predicate, as a `.savedSearch`'s `RawQuery` holds it; without
-/// `everything`, only names and what Malaysia's search service holds (`service_holds`), as `meets` checks the rest.
+/// Every word (in a name or in the contents) and criterion of `query` as a Spotlight predicate, as a `.savedSearch`'s
+/// `RawQuery` holds it; without `everything`, only the criteria Malaysia's search service holds (`service_holds`), as
+/// `meets` checks the rest.
 pub fn spotlight_predicate(query: &Query, everything: bool) -> String {
     let words = query.words.iter().map(|word| {
         let text = spotlight_text(word);
-        match everything {
-            true => {
-                format!("(kMDItemFSName == \"*{text}*\"cd || kMDItemTextContent == \"{text}*\"cdw)")
-            }
-            false => format!("kMDItemFSName == \"*{text}*\"cd"),
-        }
+        format!("(kMDItemFSName == \"*{text}*\"cd || kMDItemTextContent == \"{text}*\"cdw)")
     });
     let criteria = query
         .criteria
@@ -675,14 +671,14 @@ mod tests {
     }
 
     #[test]
-    fn the_names_query_holds_names_tags_folders_and_modified_dates_only() {
+    fn the_service_query_holds_words_in_names_or_contents_tags_folders_and_modified_dates_only() {
         let query = search::parse(
             "tax tag:Work kind:folder kind:pdf modified:>=2026-11-30 created:2026-01-01",
             0,
         );
         assert_eq!(
             spotlight_predicate(&query, false),
-            "kMDItemFSName == \"*tax*\"cd && kMDItemUserTags == \"Work\"cd && \
+            "(kMDItemFSName == \"*tax*\"cd || kMDItemTextContent == \"tax*\"cdw) && kMDItemUserTags == \"Work\"cd && \
              kMDItemContentTypeTree == \"public.folder\" && kMDItemFSContentChangeDate >= $time.iso(2026-11-30)"
         );
         let asked = names_query(&query, Path::new("/home/ana"));

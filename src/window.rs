@@ -419,10 +419,10 @@ impl Component for FinderWindow {
             // Names follow «Mostrar extensiones…»: set before listing, so a change lists again.
             platform::show_all_extensions(preferences.read().show_all_extensions);
             let folder = history.read().current().clone();
-            let mut items = if !query.read().is_empty()
+            let searching = !query.read().is_empty()
                 || !criteria.read().is_empty()
-                || !tokens.read().is_empty()
-            {
+                || !tokens.read().is_empty();
+            let mut items = if searching {
                 found
                     .read()
                     .iter()
@@ -483,6 +483,10 @@ impl Component for FinderWindow {
             };
             let order = *listed_order.read();
             views::sort(&mut items, order);
+            if searching && order.is_none() {
+                let words = crate::search::parse(&query.read(), 0).words;
+                items.sort_by_key(|item| !platform::name_has_words(&item.path, &words));
+            }
             let by_name = order.is_none_or(|order| order.column == views::NAME);
             let folders_on_top = match desktop {
                 true => preferences.read().desktop_folders_on_top,
