@@ -3,9 +3,14 @@
 //! into its index's query: Spotlight on macOS, LocalSearch (or the walk) on Linux.
 
 use std::borrow::Cow;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::VecDeque;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bk::compact::SuggestionSection;
+use bk::search::Time;
 
 use crate::localize::tr;
 
@@ -23,8 +28,9 @@ pub enum Criterion {
     Tag(String),
     /// Text the name contains, without case.
     Name(String),
-    /// A date field against a day, in days since 1970-01-01 (UTC).
-    Date(DateField, Comparison, i64),
+    /// A date field against a day, in days since 1970-01-01 (UTC); a day counted from today (`today-7`, `thisweek`)
+    /// also keeps its Spotlight `$time` value, which a saved search holds instead of the date.
+    Date(DateField, Comparison, i64, Option<Time>),
     /// Spotlight's `-kind:pdf`: what does not meet the criterion.
     Not(Box<Criterion>),
     /// Spotlight's `kind:pdf OR kind:image`, Finder's «Alguna de las siguientes es verdadera»: any of them.
@@ -72,7 +78,7 @@ pub fn day_of(time: SystemTime) -> i64 {
 }
 
 /// The typed text as a query. A keyword Fushi does not know, or a value it cannot read, stays a word, as Spotlight
-/// searches for text it does not parse. `today` reads `date:today` and `date:yesterday`.
+/// searches for text it does not parse. `today` gives the days counted from it (`date:today`, `modified:>=today-7`).
 // shortcut: English keywords and kind names only; Spotlight also takes the system language's (`tipo:imagen`). Add
 // the localized ones from the .ftl files when the suggestion menu writes tokens.
 pub fn parse(text: &str, today: i64) -> Query {
@@ -176,13 +182,35 @@ fn date(field: DateField, value: &str, today: i64) -> Option<Criterion> {
     .into_iter()
     .find_map(|(sign, comparison)| Some((comparison, value.strip_prefix(sign)?)))
     .unwrap_or((Comparison::On, value));
-    let day = match day.to_lowercase().as_str() {
-        "today" => today,
-        "yesterday" => today - 1,
-        day => civil_day(day)?,
+    let (year, _, day_of_month) = civil(today);
+    let (day, time) = match day.to_lowercase().as_str() {
+        "yesterday" => (today - 1, Some(Time::Today(-1))),
+        // 1970-01-01 was a Thursday: a week starts on Monday, as the ISO calendar's.
+        "thisweek" => (today - (today + 3).rem_euclid(7), Some(Time::ThisWeek(0))),
+        "thismonth" => (today - (day_of_month - 1), Some(Time::ThisMonth(0))),
+        "thisyear" => (
+            civil_day(&format!("{year}-01-01"))?,
+            Some(Time::ThisYear(0)),
+        ),
+        day => match day.strip_prefix("today") {
+            Some("") => (today, Some(Time::Today(0))),
+            Some(offset) => {
+                let offset = offset
+                    .strip_prefix('+')
+                    .or(offset.starts_with('-').then_some(offset))?
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|offset| offset.abs() <= MOST_DAYS)?;
+                (today + offset, Some(Time::Today(offset)))
+            }
+            None => (civil_day(day)?, None),
+        },
     };
-    Some(Criterion::Date(field, comparison, day))
+    Some(Criterion::Date(field, comparison, day, time))
 }
+
+// The farthest a day counts from today, as Spotlight's own `$time` offsets end (ctappearance::query).
+const MOST_DAYS: i64 = 1_000_000_000;
 
 /// Days since 1970-01-01 as `YYYY-MM-DD`.
 pub fn iso_date(day: i64) -> String {
@@ -216,7 +244,8 @@ fn civil_day(text: &str) -> Option<i64> {
         parts.next()?.ok()?,
         parts.next()?.ok()?,
     );
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    // A year past four digits would overflow the day count.
+    if !(-9999..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     let year = if month <= 2 { year - 1 } else { year };
@@ -313,7 +342,9 @@ impl Row {
     }
 
     /// The row as the keyword `parse` reads; None while it narrows nothing (Kind «cualquiera», an empty value).
-    pub fn keyword(&self, today: i64) -> Option<String> {
+    // shortcut: the day is no longer read, as a date row counts from the day the search runs; drop the parameter
+    // with its one caller's argument in window.rs.
+    pub fn keyword(&self, _today: i64) -> Option<String> {
         let quoted = |value: &str| format!("\"{}\"", value.replace('"', ""));
         let value = self.value.trim();
         match self.attribute {
@@ -324,8 +355,8 @@ impl Row {
                 .map(|kind| format!("kind:{}", kind_keyword(kind))),
             Attribute::Name => (!value.is_empty()).then(|| format!("name:{}", quoted(value))),
             Attribute::Contents => (!value.is_empty()).then(|| quoted(value)),
-            Attribute::Modified => date_keyword("modified", self, today),
-            Attribute::Created => date_keyword("created", self, today),
+            Attribute::Modified => date_keyword("modified", self),
+            Attribute::Created => date_keyword("created", self),
         }
     }
 }
@@ -450,24 +481,78 @@ fn kind_keyword(kind: Kind) -> &'static str {
     }
 }
 
-fn date_keyword(key: &str, row: &Row, today: i64) -> Option<String> {
-    let (year, _, day) = civil(today);
+// A date counted from today stays counted (`today-7`, `thisweek`), so a saved search moves with the calendar.
+fn date_keyword(key: &str, row: &Row) -> Option<String> {
     let value = row.value.trim();
-    let since = |first: i64| Some(format!("{key}:>={}", iso_date(first)));
-    match DATE_OPERATORS.get(row.operator)? {
+    Some(match DATE_OPERATORS.get(row.operator)? {
         DateOperator::WithinLast => {
-            let count: i64 = value.parse().ok().filter(|count| *count > 0)?;
-            since(today - count * UNIT_DAYS.get(row.unit)?)
+            let days = value
+                .parse::<i64>()
+                .ok()
+                .filter(|count| *count > 0)?
+                .checked_mul(*UNIT_DAYS.get(row.unit)?)
+                .filter(|days| *days <= MOST_DAYS)?;
+            format!("{key}:>=today-{days}")
         }
-        DateOperator::Exactly => civil_day(value).map(|_| format!("{key}:{value}")),
-        DateOperator::Before => civil_day(value).map(|_| format!("{key}:<{value}")),
-        DateOperator::After => civil_day(value).map(|_| format!("{key}:>{value}")),
-        DateOperator::Today => Some(format!("{key}:today")),
-        DateOperator::Yesterday => Some(format!("{key}:yesterday")),
-        // 1970-01-01 was a Thursday: a week starts on Monday, as the ISO calendar's.
-        DateOperator::ThisWeek => since(today - (today + 3).rem_euclid(7)),
-        DateOperator::ThisMonth => since(today - (day - 1)),
-        DateOperator::ThisYear => since(civil_day(&format!("{year}-01-01"))?),
+        DateOperator::Exactly => civil_day(value).map(|_| format!("{key}:{value}"))?,
+        DateOperator::Before => civil_day(value).map(|_| format!("{key}:<{value}"))?,
+        DateOperator::After => civil_day(value).map(|_| format!("{key}:>{value}"))?,
+        DateOperator::Today => format!("{key}:today"),
+        DateOperator::Yesterday => format!("{key}:yesterday"),
+        DateOperator::ThisWeek => format!("{key}:>=thisweek"),
+        DateOperator::ThisMonth => format!("{key}:>=thismonth"),
+        DateOperator::ThisYear => format!("{key}:>=thisyear"),
+    })
+}
+
+/// How often a walk hands over what it found.
+const BATCH: Duration = Duration::from_millis(100);
+
+/// The entries under `scope` that `matches` takes, shallow ones first, a batch at a time. The walk skips hidden
+/// entries and the insides of packages, follows no links and stays on `scope`'s device, where a dead network mount
+/// would block it for good; it stops between folders once `cancelled` holds.
+pub fn walk(
+    scope: &Path,
+    cancelled: &AtomicBool,
+    mut matches: impl FnMut(&Path) -> bool,
+    mut found: impl FnMut(Vec<PathBuf>),
+) {
+    let Ok(device) = scope.metadata().map(|metadata| metadata.dev()) else {
+        return;
+    };
+    let mut folders = VecDeque::from([scope.to_path_buf()]);
+    let (mut batch, mut since) = (Vec::new(), Instant::now());
+    while let Some(folder) = folders.pop_front() {
+        if cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            // The type comes with the entry; only a folder needs a stat, for its device and its hidden flag.
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let metadata = folder.then(|| entry.metadata().ok()).flatten();
+            if metadata.as_ref().is_some_and(crate::platform::hidden_flag) {
+                continue;
+            }
+            if matches(&path) {
+                batch.push(path.clone());
+            }
+            if metadata.is_some_and(|metadata| metadata.dev() == device)
+                && !crate::platform::is_package(&path)
+            {
+                folders.push_back(path);
+            }
+        }
+        if !batch.is_empty() && since.elapsed() >= BATCH {
+            found(std::mem::take(&mut batch));
+            since = Instant::now();
+        }
+    }
+    if !batch.is_empty() {
+        found(batch);
     }
 }
 
@@ -489,8 +574,13 @@ mod tests {
                 Criterion::Kind(Kind::Pdf),
                 Criterion::Tag("Rojo".into()),
                 Criterion::Name("old notes".into()),
-                Criterion::Date(DateField::Modified, Comparison::OnOrAfter, today - 29),
-                Criterion::Date(DateField::Created, Comparison::On, today - 1),
+                Criterion::Date(DateField::Modified, Comparison::OnOrAfter, today - 29, None),
+                Criterion::Date(
+                    DateField::Created,
+                    Comparison::On,
+                    today - 1,
+                    Some(Time::Today(-1))
+                ),
             ]
         );
         assert_eq!(parse("kind:spaceship", today).words, ["kind:spaceship"]);
@@ -539,7 +629,7 @@ mod tests {
             row(Attribute::Modified, 0, "2", 1)
                 .keyword(today)
                 .as_deref(),
-            Some("modified:>=2026-11-16")
+            Some("modified:>=today-14")
         );
         assert_eq!(
             row(Attribute::Created, 2, "2026-01-05", 0)
@@ -549,15 +639,19 @@ mod tests {
         );
         assert_eq!(
             row(Attribute::Modified, 6, "", 0).keyword(today).as_deref(),
-            Some("modified:>=2026-11-30")
+            Some("modified:>=thisweek")
         );
         assert_eq!(
             row(Attribute::Modified, 7, "", 0).keyword(today).as_deref(),
-            Some("modified:>=2026-11-01")
+            Some("modified:>=thismonth")
         );
         assert_eq!(
             row(Attribute::Modified, 8, "", 0).keyword(today).as_deref(),
-            Some("modified:>=2026-01-01")
+            Some("modified:>=thisyear")
+        );
+        assert_eq!(
+            row(Attribute::Modified, 0, "99999999999999999", 3).keyword(today),
+            None
         );
         let parsed = parse(
             &row(Attribute::Name, 0, "old notes", 0)
@@ -566,6 +660,52 @@ mod tests {
             today,
         );
         assert_eq!(parsed.criteria, [Criterion::Name("old notes".into())]);
+    }
+
+    #[test]
+    fn a_day_counted_from_today_moves_with_the_day_the_search_runs() {
+        let day = |text: &str, today: &str| match parse(text, civil_day(today).unwrap()).criteria[..]
+        {
+            [Criterion::Date(_, Comparison::OnOrAfter, day, ref time)] => {
+                (iso_date(day), time.clone())
+            }
+            _ => panic!("{text} is no date criterion"),
+        };
+        let week = (Some(Time::Today(-7)), Some(Time::ThisWeek(0)));
+        assert_eq!(
+            day("modified:>=today-7", "2026-12-14"),
+            ("2026-12-07".into(), week.0.clone())
+        );
+        assert_eq!(
+            day("modified:>=today-7", "2027-01-14"),
+            ("2027-01-07".into(), week.0)
+        );
+        // 2026-12-14 is a Monday, 2027-01-14 a Thursday.
+        assert_eq!(
+            day("created:>=thisweek", "2026-12-14"),
+            ("2026-12-14".into(), week.1.clone())
+        );
+        assert_eq!(
+            day("created:>=thisweek", "2027-01-14"),
+            ("2027-01-11".into(), week.1)
+        );
+        assert_eq!(
+            day("modified:>=thismonth", "2027-01-14"),
+            ("2027-01-01".into(), Some(Time::ThisMonth(0)))
+        );
+        assert_eq!(
+            day("modified:>=thisyear", "2027-01-14"),
+            ("2027-01-01".into(), Some(Time::ThisYear(0)))
+        );
+        assert_eq!(day("modified:>=today+1", "2026-12-31").0, "2027-01-01");
+        for word in [
+            "modified:today7",
+            "modified:today-x",
+            "modified:today-9223372036854775807",
+            "modified:999999999999999-01-01",
+        ] {
+            assert_eq!(parse(word, 0).words, [word]);
+        }
     }
 
     #[test]
@@ -611,6 +751,47 @@ mod tests {
             tokens_of("kind:pdf OR kind:image"),
             (Vec::new(), "kind:pdf OR kind:image".to_owned())
         );
+    }
+
+    #[test]
+    fn walk_matches_names_shallow_first_and_skips_hidden_entries() {
+        let root = std::env::temp_dir().join(format!("fushi-search-{}", std::process::id()));
+        for path in [
+            "Notes/old notes.txt",
+            "notes.md",
+            ".hidden/notes",
+            "Photos/a.png",
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let words = ["NOTES".to_owned()];
+        let mut results = Vec::new();
+        walk(
+            &root,
+            &AtomicBool::new(false),
+            |path| crate::platform::name_has_words(path, &words),
+            |batch| results.extend(batch),
+        );
+        let names: Vec<_> = results
+            .iter()
+            .map(|path| path.strip_prefix(&root).unwrap().to_owned())
+            .collect();
+        assert_eq!(names.len(), 3);
+        assert_eq!(names.last(), Some(&PathBuf::from("Notes/old notes.txt")));
+        assert!(
+            names.contains(&PathBuf::from("Notes")) && names.contains(&PathBuf::from("notes.md"))
+        );
+        let mut nothing = Vec::new();
+        walk(
+            &root,
+            &AtomicBool::new(true),
+            |_| true,
+            |batch| nothing.extend(batch),
+        );
+        assert!(nothing.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

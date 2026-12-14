@@ -1,16 +1,15 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use bk::styles::{Rgba, SYSTEM_COLORS, SYSTEM_COLORS_DARK, TAG_COLORS, TAG_COLORS_DARK};
 use serde::{Deserialize, Serialize};
 
 use crate::localize::tr;
-use crate::platform;
+use crate::platform::{self, lock};
 // An item's tags live where the system keeps them: Finder's record on macOS, `TAGS` on Linux.
 pub use crate::platform::tags;
 
@@ -39,22 +38,17 @@ pub enum TagColor {
 static FAVORITES: Mutex<Vec<(String, Option<TagColor>)>> = Mutex::new(Vec::new());
 
 pub fn set_favorites(favorites: Vec<(String, Option<TagColor>)>) {
-    *FAVORITES.lock().unwrap_or_else(PoisonError::into_inner) = favorites;
+    *lock(&FAVORITES) = favorites;
 }
 
 // shortcut: fewer than seven favorites leave the color dots in the empty places, where Finder shows fewer dots; drop
 // them once BK menus take a palette that changes its length.
 /// The tag dot `index` stands for: Settings' favorite there, else the color in that place.
 pub fn favorite(index: usize) -> (String, Option<TagColor>) {
-    FAVORITES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(index)
-        .cloned()
-        .unwrap_or_else(|| {
-            let color = COLORS[index % COLORS.len()];
-            (color.name(), Some(color))
-        })
+    lock(&FAVORITES).get(index).cloned().unwrap_or_else(|| {
+        let color = COLORS[index % COLORS.len()];
+        (color.name(), Some(color))
+    })
 }
 
 pub const COLORS: [TagColor; 7] = [
@@ -140,7 +134,6 @@ pub fn toggled(lists: Vec<Vec<String>>, tag: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Writes `tags` to the item; none removes them.
 pub fn set_tags(path: &Path, tags: &[String]) -> io::Result<()> {
     platform::set_tags(path, tags)
 }
@@ -223,7 +216,7 @@ static RETAGGING: Mutex<()> = Mutex::new(());
 
 /// Renames `tag` to `to` (removes it for `None`) on every item under `root` that has it; returns the items left as they were.
 pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
-    let _one_at_a_time = RETAGGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one_at_a_time = lock(&RETAGGING);
     tagged(root, tag)
         .iter()
         .filter(|path| {
@@ -244,31 +237,18 @@ pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
         .count()
 }
 
-/// Calls `visit` with each item under `root` and its tags, shallow ones first.
+/// Calls `visit` with each item under `root` and its tags, shallow ones first, on `search::walk`'s path.
 fn walk(root: &Path, mut visit: impl FnMut(&Path, Vec<String>)) {
-    // A dead network mount under home would block the walk for good: it stays on the home device, as search does.
-    let Ok(device) = fs::metadata(root).map(|metadata| metadata.dev()) else {
-        return;
-    };
-    let mut folders = VecDeque::from([root.to_path_buf()]);
-    while let Some(folder) = folders.pop_front() {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let (path, Ok(metadata)) = (entry.path(), entry.metadata()) else {
-                continue;
-            };
-            // The attribute calls follow links: a link's target lies elsewhere, perhaps on a dead mount.
-            if entry.file_name().to_string_lossy().starts_with('.')
-                || platform::hidden_flag(&metadata)
-                || metadata.is_symlink()
-            {
-                continue;
-            }
-            visit(&path, tags(&path));
-            if metadata.is_dir() && metadata.dev() == device && !platform::is_package(&path) {
-                folders.push_back(path);
-            }
+    let visited = |path: &Path| {
+        // The attribute calls follow links: a link's target lies elsewhere, perhaps on a dead mount.
+        if fs::symlink_metadata(path)
+            .is_ok_and(|metadata| !metadata.is_symlink() && !platform::hidden_flag(&metadata))
+        {
+            visit(path, tags(path));
         }
-    }
+        false
+    };
+    crate::search::walk(root, &AtomicBool::new(false), visited, |_| {});
 }
 
 pub fn comment(path: &Path) -> String {
@@ -295,7 +275,6 @@ pub fn set_colored(colored: Vec<(String, TagColor)>) {
     COLORED.set(colored);
 }
 
-/// Runs `read` on Settings ▸ Tags' tags with a color, by name.
 pub fn with_colored<T>(read: impl FnOnce(&[(String, TagColor)]) -> T) -> T {
     COLORED.with_borrow(|colored| read(colored))
 }

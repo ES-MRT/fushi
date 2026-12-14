@@ -2,32 +2,31 @@
 //! macOS), contents from LocalSearch where it runs, and the walk of docs/linux-integration.md section 9 where the
 //! service does not answer.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use bk::search::{MetadataItem, MetadataQuery, Update};
+use bk::search::{MetadataItem, MetadataQuery, Operator, Predicate, Time, Update, Value};
 
 use crate::folder::{self, Item};
 use crate::platform::sys;
 
 use crate::search::{self, Comparison, Criterion, DateField, Kind, Query, iso_date};
 
-/// How often a walk hands over what it found.
-const BATCH: Duration = Duration::from_millis(100);
 /// How long a caller waits for the search service's first answer before it walks instead.
 const ANSWER: Duration = Duration::from_secs(5);
 
 /// A search under way; dropping it stops its query and its walk at the next folder.
-pub struct Search(Arc<AtomicBool>);
+pub struct Search(Arc<AtomicBool>, mpsc::Sender<Option<Update>>);
 
 impl Drop for Search {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+        // Wakes the thread, which sleeps until the service's next update.
+        let _ = self.1.send(None);
     }
 }
 
@@ -44,6 +43,8 @@ pub fn search(
 ) -> Search {
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
+    let (sender, updates) = mpsc::channel();
+    let wake = sender.clone();
     std::thread::spawn(move || {
         let meets = |path: &Path| meets(path, &query.criteria, sys::mime_type, sys::tags);
         let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -57,12 +58,14 @@ pub fn search(
                 found(fresh, gone, false);
             }
         };
-        let (sender, updates) = mpsc::channel();
         let _names = MetadataQuery::start(&names_query(&query, &scope), move |update| {
-            let _ = sender.send(update);
+            let _ = sender.send(Some(update));
         });
         let mut complete = false;
-        while let Some(update) = next(&updates, &stop, ANSWER) {
+        let answered = Instant::now() + ANSWER;
+        while let Ok(Some(update)) =
+            updates.recv_timeout(answered.saturating_duration_since(Instant::now()))
+        {
             match update {
                 Update::Gathered { complete: covered } => {
                     complete = covered;
@@ -86,7 +89,7 @@ pub fn search(
         }
         if !complete {
             let named = |path: &Path| name_has_words(path, &query.words);
-            walk(&scope, &stop, named, |batch| {
+            search::walk(&scope, &stop, named, |batch| {
                 hand_over(
                     batch
                         .iter()
@@ -100,11 +103,11 @@ pub fn search(
             return;
         }
         found(Vec::new(), Vec::new(), true);
-        while let Some(update) = next(&updates, &stop, Duration::MAX) {
+        while let Ok(Some(update)) = updates.recv() {
             apply(update, &mut hand_over);
         }
     });
-    Search(cancelled)
+    Search(cancelled, wake)
 }
 
 // An update as new items and gone paths: a changed item is gone and new, so it is read again and checked again.
@@ -142,19 +145,6 @@ pub fn gather(query: &bk::search::Query) -> Option<Vec<MetadataItem>> {
     None
 }
 
-// The next update, checking `stop` between waits; none once the search stops, the query ends or `wait` passes.
-fn next(updates: &mpsc::Receiver<Update>, stop: &AtomicBool, wait: Duration) -> Option<Update> {
-    let started = Instant::now();
-    while !stop.load(Ordering::Relaxed) && started.elapsed() < wait {
-        match updates.recv_timeout(BATCH) {
-            Ok(update) => return Some(update),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        }
-    }
-    None
-}
-
 // A file from its size and mtime with no stat; a folder or a link is stat'ed, as the service keeps no folder date
 // and a link's own type.
 fn found_item(item: MetadataItem) -> Option<Item> {
@@ -164,53 +154,10 @@ fn found_item(item: MetadataItem) -> Option<Item> {
     }
 }
 
-/// The entries under `scope` that `matches` takes, shallow ones first. The walk skips hidden entries, follows no
-/// links and stays on `scope`'s device; it stops between folders once `cancelled` holds.
-pub fn walk(
-    scope: &Path,
-    cancelled: &AtomicBool,
-    matches: impl Fn(&Path) -> bool,
-    mut found: impl FnMut(Vec<PathBuf>),
-) {
-    let Ok(device) = scope.metadata().map(|metadata| metadata.dev()) else {
-        return;
-    };
-    let mut folders = VecDeque::from([scope.to_path_buf()]);
-    let (mut batch, mut since) = (Vec::new(), Instant::now());
-    while let Some(folder) = folders.pop_front() {
-        if cancelled.load(Ordering::Relaxed) {
-            return;
-        }
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if matches(&entry.path()) {
-                batch.push(entry.path());
-            }
-            // The type comes with the entry; only a folder needs a stat for its device.
-            if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && entry
-                    .metadata()
-                    .is_ok_and(|metadata| metadata.dev() == device)
-            {
-                folders.push_back(entry.path());
-            }
-        }
-        if !batch.is_empty() && since.elapsed() >= BATCH {
-            found(std::mem::take(&mut batch));
-            since = Instant::now();
-        }
-    }
-    if !batch.is_empty() {
-        found(batch);
-    }
-}
-
 /// The search service's query for a search under `scope`: the predicate this platform's service reads whole, or the
 /// part Malaysia's holds. The criteria are still checked on each hit.
 fn names_query(query: &search::Query, scope: &Path) -> bk::search::Query {
-    let predicate = spotlight_predicate(query, sys::SEARCH_SERVICE_READS_ALL);
+    let predicate = spotlight_predicate(query, sys::SEARCH_SERVICE_READS_ALL, false);
     bk::search::Query {
         predicate: bk::search::Query::parse(&predicate)
             .ok()
@@ -249,10 +196,11 @@ fn meets_one(
 ) -> bool {
     match criterion {
         Criterion::Kind(Kind::Folder) => path.is_dir(),
-        Criterion::Kind(kind) => !path.is_dir() && is_kind(&mime(path), *kind),
+        // A folder's type is `inode/directory`, which no other kind takes: no second stat to tell it apart.
+        Criterion::Kind(kind) => is_kind(&mime(path), *kind),
         Criterion::Tag(tag) => tags(path).iter().any(|name| name.eq_ignore_ascii_case(tag)),
         Criterion::Name(text) => name_has_words(path, std::slice::from_ref(text)),
-        Criterion::Date(field, comparison, day) => std::fs::metadata(path)
+        Criterion::Date(field, comparison, day, _) => std::fs::metadata(path)
             .and_then(|metadata| match field {
                 DateField::Modified => metadata.modified(),
                 DateField::Created => metadata.created(),
@@ -313,8 +261,9 @@ fn is_kind(mime: &str, kind: Kind) -> bool {
 
 /// Every word (in a name or in the contents) and criterion of `query` as a Spotlight predicate, as a `.savedSearch`'s
 /// `RawQuery` holds it; without `everything`, only the criteria Malaysia's search service holds (`service_holds`), as
-/// `meets` checks the rest.
-pub fn spotlight_predicate(query: &Query, everything: bool) -> String {
+/// `meets` checks the rest. With `relative`, a day counted from today stays a `$time` value, as a saved search needs;
+/// a running query takes the date, the same day `meets` compares.
+fn spotlight_predicate(query: &Query, everything: bool, relative: bool) -> String {
     let words = query.words.iter().map(|word| {
         let text = spotlight_text(word);
         format!("(kMDItemFSName == \"*{text}*\"cd || kMDItemTextContent == \"{text}*\"cdw)")
@@ -323,7 +272,7 @@ pub fn spotlight_predicate(query: &Query, everything: bool) -> String {
         .criteria
         .iter()
         .filter(|criterion| everything || service_holds(criterion))
-        .map(criterion_predicate);
+        .map(|criterion| criterion_predicate(criterion, relative));
     words.chain(criteria).collect::<Vec<_>>().join(" && ")
 }
 
@@ -332,7 +281,7 @@ fn service_holds(criterion: &Criterion) -> bool {
     match criterion {
         Criterion::Kind(kind) => *kind == Kind::Folder,
         Criterion::Tag(_) | Criterion::Name(_) => true,
-        Criterion::Date(field, _, _) => *field == DateField::Modified,
+        Criterion::Date(field, _, _, _) => *field == DateField::Modified,
         Criterion::Not(inner) => service_holds(inner),
         Criterion::Any(any) => any.iter().all(service_holds),
     }
@@ -346,7 +295,7 @@ fn spotlight_text(text: &str) -> String {
         .replace('?', "\\?")
 }
 
-fn criterion_predicate(criterion: &Criterion) -> String {
+fn criterion_predicate(criterion: &Criterion, relative: bool) -> String {
     match criterion {
         Criterion::Kind(Kind::Document) => {
             "(kMDItemContentTypeTree == \"public.composite-content\" || kMDItemContentTypeTree == \"public.text\")"
@@ -355,24 +304,36 @@ fn criterion_predicate(criterion: &Criterion) -> String {
         Criterion::Kind(kind) => format!("kMDItemContentTypeTree == \"{}\"", content_type(*kind)),
         Criterion::Tag(tag) => format!("kMDItemUserTags == \"{}\"cd", spotlight_text(tag)),
         Criterion::Name(name) => format!("kMDItemFSName == \"*{}*\"cd", spotlight_text(name)),
-        Criterion::Date(field, comparison, day) => {
+        Criterion::Date(field, comparison, day, time) => {
             let attribute = match field {
                 DateField::Modified => "kMDItemFSContentChangeDate",
                 DateField::Created => "kMDItemFSCreationDate",
             };
-            let at = |sign: &str, day: i64| format!("{attribute} {sign} $time.iso({})", iso_date(day));
+            // The day `days` after the criterion's: a week, month or year has no `$time` value a day later, so
+            // that one is written as its date.
+            let at = |sign: &str, days: i64| {
+                let time = match time.as_ref().filter(|_| relative) {
+                    Some(Time::Today(offset)) => Time::Today(offset + days),
+                    Some(time) if days == 0 => time.clone(),
+                    _ => Time::Iso(iso_date(day + days)),
+                };
+                format!("{attribute} {sign} {}", Value::Time(time))
+            };
             match comparison {
-                Comparison::Before => at("<", *day),
-                Comparison::OnOrBefore => at("<", day + 1),
-                Comparison::On => format!("({} && {})", at(">=", *day), at("<", day + 1)),
-                Comparison::OnOrAfter => at(">=", *day),
-                Comparison::After => at(">=", day + 1),
+                Comparison::Before => at("<", 0),
+                Comparison::OnOrBefore => at("<", 1),
+                Comparison::On => format!("({} && {})", at(">=", 0), at("<", 1)),
+                Comparison::OnOrAfter => at(">=", 0),
+                Comparison::After => at(">=", 1),
             }
         }
-        Criterion::Not(inner) => format!("!({})", criterion_predicate(inner)),
+        Criterion::Not(inner) => format!("!({})", criterion_predicate(inner, relative)),
         Criterion::Any(any) => format!(
             "({})",
-            any.iter().map(criterion_predicate).collect::<Vec<_>>().join(" || ")
+            any.iter()
+                .map(|one| criterion_predicate(one, relative))
+                .collect::<Vec<_>>()
+                .join(" || ")
         ),
     }
 }
@@ -397,7 +358,7 @@ fn content_type(kind: Kind) -> &'static str {
 /// search field's text and scope under Fushi's own keys, so Fushi opens it as typed.
 pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
     let today = search::day_of(std::time::SystemTime::now());
-    let predicate = spotlight_predicate(&search::parse(text, today), true);
+    let predicate = spotlight_predicate(&search::parse(text, today), true, true);
     std::fs::write(
         path,
         saved_search_plist(text, &scope.to_string_lossy(), &predicate),
@@ -406,13 +367,13 @@ pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
 
 /// A `.savedSearch`'s text and scope from its `string` values by key path (`RawQueryDict/SearchScopes` gives an
 /// array's first): Fushi's own keys as typed, else Finder's `RawQuery` turned into the keywords Fushi's search reads
-/// (`predicate_keywords`) and its first search scope.
+/// (`predicate_keywords`) and its first search scope. A scope that is no absolute path opens as the whole computer.
 pub fn saved_search(
     string: impl Fn(&str) -> Option<String>,
     today: i64,
 ) -> Option<(String, PathBuf)> {
     if let (Some(text), Some(scope)) = (string("FushiQuery"), string("FushiScope")) {
-        return Some((text, PathBuf::from(scope)));
+        return Some((text, saved_scope(Some(&scope))));
     }
     let text = predicate_keywords(&string("RawQuery")?, today);
     let scope = string("RawQueryDict/SearchScopes")
@@ -435,66 +396,136 @@ fn saved_scope(scope: Option<&str>) -> PathBuf {
 /// A Finder `RawQuery` as the keywords Fushi's search reads: each top-level `&&` clause on a kind, a name, the
 /// contents, a tag or a modified or created date, an `||` group of them as `OR`, and `!=` or `!(…)` as `-`. A clause
 /// Fushi cannot express (another attribute, or a group with one) is left out whole, so the search finds more than
-/// Finder's would, never less.
+/// Finder's would, never less; a query `bk::search` cannot read gives no keyword.
 fn predicate_keywords(raw: &str, today: i64) -> String {
-    raw.split("&&")
-        .filter_map(|clause| clause_keyword(clause.trim(), today))
+    let mut clauses = Vec::new();
+    if let Some(predicate) = bk::search::Query::parse(&finder_forms(raw))
+        .ok()
+        .and_then(|query| query.predicate)
+    {
+        all_clauses(predicate, &mut clauses);
+    }
+    clauses
+        .iter()
+        .filter_map(|clause| clause_keyword(clause, today))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn clause_keyword(clause: &str, today: i64) -> Option<String> {
-    let clause = clause
-        .strip_prefix('(')
-        .and_then(|inner| inner.strip_suffix(')'))
-        .unwrap_or(clause)
-        .trim();
-    if let Some(negated) = clause.strip_prefix('!') {
-        return match negated.contains("||") {
-            true => None,
-            false => clause_keyword(negated.trim(), today).map(|keyword| format!("-{keyword}")),
-        };
-    }
-    if clause.contains("||") {
-        let any: Option<Vec<String>> = clause
-            .split("||")
-            .map(|one| clause_keyword(one.trim(), today))
-            .collect();
-        return any.map(|any| any.join(" OR "));
-    }
-    if let Some((attribute, value)) = clause.split_once("!=") {
-        return clause_keyword(&format!("{attribute}={value}"), today)
-            .map(|keyword| format!("-{keyword}"));
-    }
-    let (at, sign) = [">=", "<=", "!=", "==", "=", "<", ">"]
-        .iter()
-        .find_map(|sign| Some((clause.find(sign)?, *sign)))?;
-    let attribute = clause[..at].trim();
-    let value = clause[at + sign.len()..].trim();
-    // A quoted value may carry Spotlight's modifiers after its closing quote (`"x*"cdw`).
-    let value = match value.strip_prefix('"') {
-        Some(quoted) => &quoted[..quoted.rfind('"')?],
-        None => value,
-    };
-    let text = value.trim_matches('*').replace('"', "");
-    let equals = sign == "=" || sign == "==";
-    match attribute {
-        "kMDItemContentTypeTree" if equals => kind_of(value).map(|kind| format!("kind:{kind}")),
-        "kMDItemDisplayName" | "kMDItemFSName" if equals && !text.is_empty() => {
-            Some(format!("name:\"{text}\""))
+// shortcut: Finder writes `**` for any attribute and a day offset as `-7d`, which `bk::search` at the pinned rev
+// refuses; they become `*` and `-7` here, outside quoted text. Drop this once bk's parser reads both.
+fn finder_forms(raw: &str) -> String {
+    let (mut plain, mut quoted, mut escaped) = (String::new(), false, false);
+    for char in raw.chars() {
+        let skip = !quoted
+            && match char {
+                '*' => plain.ends_with('*'),
+                ')' => {
+                    let day_offset = plain.rsplit_once("$time.").is_some_and(|(_, time)| {
+                        time.strip_suffix('d')
+                            .and_then(|time| time.rsplit_once('('))
+                            .is_some_and(|(_, days)| days.ends_with(|c: char| c.is_ascii_digit()))
+                    });
+                    if day_offset {
+                        plain.pop();
+                    }
+                    false
+                }
+                _ => false,
+            };
+        quoted ^= char == '"' && !escaped;
+        escaped = char == '\\' && !escaped;
+        if !skip {
+            plain.push(char);
         }
-        "kMDItemTextContent" | "**" | "*" if equals && !text.is_empty() => {
-            Some(format!("\"{text}\""))
-        }
-        "kMDItemUserTags" if equals && !text.is_empty() => Some(format!("tag:\"{text}\"")),
-        "kMDItemFSContentChangeDate" | "kMDItemContentModificationDate" => {
-            date_keyword("modified", sign, value, today)
-        }
-        "kMDItemFSCreationDate" | "kMDItemContentCreationDate" => {
-            date_keyword("created", sign, value, today)
-        }
-        _ => None,
     }
+    plain
+}
+
+// The clauses every result meets: `&&` groups opened up, at any depth.
+fn all_clauses(predicate: Predicate, clauses: &mut Vec<Predicate>) {
+    match predicate {
+        Predicate::All(parts) => parts
+            .into_iter()
+            .for_each(|part| all_clauses(part, clauses)),
+        one => clauses.push(one),
+    }
+}
+
+// Keywords have no parentheses: a group inside `||` or `!` cannot be said, and neither can a negated word.
+fn clause_keyword(clause: &Predicate, today: i64) -> Option<String> {
+    let negated = |keyword: String| (!keyword.starts_with('"')).then(|| format!("-{keyword}"));
+    match clause {
+        Predicate::All(_) => None,
+        Predicate::Any(parts) => {
+            let any: Vec<String> = parts
+                .iter()
+                .map(|part| match part {
+                    Predicate::Any(_) => None,
+                    part => clause_keyword(part, today),
+                })
+                .collect::<Option<_>>()?;
+            // `OR` joins criteria only. A word already looks in names and contents, so Finder's pair of them is it.
+            match any.iter().find(|keyword| keyword.starts_with('"')) {
+                Some(word) => any
+                    .iter()
+                    .all(|keyword| keyword == word || *keyword == format!("name:{word}"))
+                    .then(|| word.clone()),
+                None => Some(any.join(" OR ")),
+            }
+        }
+        Predicate::Not(inner) => match &**inner {
+            Predicate::Compare(_) => clause_keyword(inner, today).and_then(negated),
+            _ => None,
+        },
+        Predicate::Compare(comparison) => {
+            let equals = matches!(comparison.operator, Operator::Equal | Operator::NotEqual);
+            let keyword = match (&comparison.value, comparison.attribute.as_str()) {
+                (
+                    Value::Time(time),
+                    "kMDItemFSContentChangeDate" | "kMDItemContentModificationDate",
+                ) => date_keyword("modified", comparison.operator, time, today),
+                (Value::Time(time), "kMDItemFSCreationDate" | "kMDItemContentCreationDate") => {
+                    date_keyword("created", comparison.operator, time, today)
+                }
+                (Value::Text { pattern, .. }, "kMDItemContentTypeTree") if equals => {
+                    kind_of(pattern).map(|kind| format!("kind:{kind}"))
+                }
+                (Value::Text { pattern, .. }, attribute) if equals => {
+                    let text = contained_text(pattern)?;
+                    match attribute {
+                        "kMDItemDisplayName" | "kMDItemFSName" => Some(format!("name:\"{text}\"")),
+                        "kMDItemTextContent" | "*" => Some(format!("\"{text}\"")),
+                        "kMDItemUserTags" => Some(format!("tag:\"{text}\"")),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }?;
+            match comparison.operator {
+                Operator::NotEqual => negated(keyword),
+                _ => Some(keyword),
+            }
+        }
+    }
+}
+
+// The text a pattern looks for anywhere (`*x*`, `x*`); none for an empty one, or one with a wildcard inside, which
+// no keyword says.
+fn contained_text(pattern: &str) -> Option<String> {
+    let (mut text, mut escaped) = (String::new(), false);
+    for char in pattern.trim_matches('*').chars() {
+        match char {
+            '\\' if !escaped => escaped = true,
+            '*' | '?' if !escaped => return None,
+            '"' => escaped = false,
+            char => {
+                text.push(char);
+                escaped = false;
+            }
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 // The `kind:` value of a uniform type `content_type` names.
@@ -514,30 +545,28 @@ fn kind_of(content_type: &str) -> Option<&'static str> {
     })
 }
 
-// A date clause's keyword: `$time.iso(YYYY-MM-DD…)`, `$time.today` or `$time.today(N)` (days from today).
-fn date_keyword(key: &str, sign: &str, value: &str, today: i64) -> Option<String> {
-    let day = match value.strip_prefix("$time.iso(") {
-        Some(iso) => iso.get(..10)?.to_owned(),
-        None => {
-            let offset = match value.strip_prefix("$time.today") {
-                Some("") => 0,
-                Some(rest) => rest
-                    .strip_prefix('(')?
-                    .strip_suffix(')')?
-                    .trim()
-                    .parse::<i64>()
-                    .ok()?,
-                None => return None,
-            };
-            search::iso_date(today + offset)
-        }
+// A date clause's keyword: the day of `$time.iso(YYYY-MM-DD…)`, or one counted from today, which stays counted.
+fn date_keyword(key: &str, operator: Operator, time: &Time, today: i64) -> Option<String> {
+    let day = match time {
+        Time::Iso(iso) => iso.get(..10)?.to_owned(),
+        Time::Today(0) => "today".to_owned(),
+        Time::Today(offset) => format!("today{offset:+}"),
+        Time::ThisWeek(0) => "thisweek".to_owned(),
+        Time::ThisMonth(0) => "thismonth".to_owned(),
+        Time::ThisYear(0) => "thisyear".to_owned(),
+        _ => return None,
     };
-    let sign = match sign {
-        "=" | "==" => "",
-        "!=" => return None,
-        sign => sign,
+    let sign = match operator {
+        Operator::Equal => "",
+        Operator::NotEqual => return None,
+        Operator::Less => "<",
+        Operator::LessOrEqual => "<=",
+        Operator::Greater => ">",
+        Operator::GreaterOrEqual => ">=",
     };
-    Some(format!("{key}:{sign}{day}"))
+    let keyword = format!("{key}:{sign}{day}");
+    // A date Fushi's search cannot read would stay a word and find nothing.
+    (!search::parse(&keyword, today).criteria.is_empty()).then_some(keyword)
 }
 
 fn saved_search_plist(text: &str, scope: &str, predicate: &str) -> String {
@@ -631,54 +660,13 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn walk_matches_names_shallow_first_and_skips_hidden_entries() {
-        let root = std::env::temp_dir().join(format!("fushi-search-{}", std::process::id()));
-        for path in [
-            "Notes/old notes.txt",
-            "notes.md",
-            ".hidden/notes",
-            "Photos/a.png",
-        ] {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        let words = ["NOTES".to_owned()];
-        let mut results = Vec::new();
-        walk(
-            &root,
-            &AtomicBool::new(false),
-            |path| name_has_words(path, &words),
-            |batch| results.extend(batch),
-        );
-        let names: Vec<_> = results
-            .iter()
-            .map(|path| path.strip_prefix(&root).unwrap().to_owned())
-            .collect();
-        assert_eq!(names.len(), 3);
-        assert_eq!(names.last(), Some(&PathBuf::from("Notes/old notes.txt")));
-        assert!(
-            names.contains(&PathBuf::from("Notes")) && names.contains(&PathBuf::from("notes.md"))
-        );
-        let mut nothing = Vec::new();
-        walk(
-            &root,
-            &AtomicBool::new(true),
-            |_| true,
-            |batch| nothing.extend(batch),
-        );
-        assert!(nothing.is_empty());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn the_service_query_holds_words_in_names_or_contents_tags_folders_and_modified_dates_only() {
         let query = search::parse(
             "tax tag:Work kind:folder kind:pdf modified:>=2026-11-30 created:2026-01-01",
             0,
         );
         assert_eq!(
-            spotlight_predicate(&query, false),
+            spotlight_predicate(&query, false, false),
             "(kMDItemFSName == \"*tax*\"cd || kMDItemTextContent == \"tax*\"cdw) && kMDItemUserTags == \"Work\"cd && \
              kMDItemContentTypeTree == \"public.folder\" && kMDItemFSContentChangeDate >= $time.iso(2026-11-30)"
         );
@@ -730,7 +718,7 @@ mod tests {
                 Criterion::Kind(Kind::Document),
                 Criterion::Tag("rojo".into()),
                 Criterion::Name("REPORT".into()),
-                Criterion::Date(DateField::Modified, Comparison::OnOrAfter, today - 1),
+                Criterion::Date(DateField::Modified, Comparison::OnOrAfter, today - 1, None),
             ]
         ));
         assert!(!meets_all(&report, &[Criterion::Kind(Kind::Image)]));
@@ -753,7 +741,8 @@ mod tests {
             &[Criterion::Date(
                 DateField::Modified,
                 Comparison::Before,
-                today - 1
+                today - 1,
+                None
             )]
         ));
         fs::remove_dir_all(root).unwrap();
@@ -775,16 +764,13 @@ mod tests {
 
     #[test]
     fn a_finder_raw_query_becomes_the_keywords_fushi_can_express() {
-        let Criterion::Date(_, _, today) = search::parse("modified:2026-11-30", 0).criteria[0]
-        else {
-            unreachable!()
-        };
+        let today = 0;
         assert_eq!(
             predicate_keywords(
                 r#"(kMDItemContentTypeTree = "public.image"cd) && (kMDItemFSContentChangeDate >= $time.today(-7)) && (kMDItemDisplayName = "*viaje*"cdw) && (kMDItemUserTags = "Rojo"cd)"#,
                 today
             ),
-            r#"kind:image modified:>=2026-11-23 name:"viaje" tag:"Rojo""#
+            r#"kind:image modified:>=today-7 name:"viaje" tag:"Rojo""#
         );
         assert_eq!(
             predicate_keywords(
@@ -821,10 +807,88 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_query_is_read_by_its_groups_and_quotes_not_by_its_text() {
+        let keywords = |raw: &str| predicate_keywords(raw, 0);
+        // The nested group cannot be said, so the whole `||` is left out: more than Finder finds, never less.
+        assert_eq!(
+            keywords(
+                r#"(kMDItemUserTags = "Rojo"cd || (kMDItemContentTypeTree = "public.image" && kMDItemDisplayName = "*x*"cd))"#
+            ),
+            ""
+        );
+        assert_eq!(
+            keywords(r#"kMDItemDisplayName = "*a&&b||c*"cd"#),
+            r#"name:"a&&b||c""#
+        );
+        assert_eq!(
+            keywords(
+                r#"(kMDItemContentTypeTree = "public.image") || (kMDItemContentTypeTree = "com.adobe.pdf")"#
+            ),
+            "kind:image OR kind:pdf"
+        );
+        assert_eq!(
+            keywords(
+                r#"(kMDItemUserTags = "Rojo"cd && (kMDItemContentTypeTree = public.folder && !(kMDItemFSName = "*(old)*"c)))"#
+            ),
+            r#"tag:"Rojo" kind:folder -name:"(old)""#
+        );
+        // Finder's own forms: `**`, a day offset with `d`, `InRange`, and a word as a name-or-contents pair.
+        assert_eq!(
+            keywords(
+                r#"(** = "tax*"cdw) && InRange(kMDItemFSContentChangeDate,$time.today(-7d),$time.today(+1d)) && (kMDItemFSCreationDate >= $time.this_week)"#
+            ),
+            r#""tax" modified:>=today-7 modified:<=today+1 created:>=thisweek"#
+        );
+        assert_eq!(
+            keywords(r#"(kMDItemFSName == "*tax*"cd || kMDItemTextContent == "tax*"cdw)"#),
+            r#""tax""#
+        );
+        assert_eq!(
+            keywords(r#"kMDItemFSName == "*a*b*"cd && kMDItemUserTags == "7d)**""#),
+            r#"tag:"7d)""#
+        );
+        assert_eq!(keywords(r#"kMDItemFSName == "*x"#), "");
+    }
+
+    #[test]
+    fn a_saved_search_keeps_its_days_counted_from_today_and_no_relative_scope() {
+        let query = search::parse(
+            "modified:>=today-7 created:today modified:>=thismonth",
+            20_000,
+        );
+        assert_eq!(
+            spotlight_predicate(&query, true, true),
+            "kMDItemFSContentChangeDate >= $time.today(-7) && \
+             (kMDItemFSCreationDate >= $time.today(0) && kMDItemFSCreationDate < $time.today(1)) && \
+             kMDItemFSContentChangeDate >= $time.this_month(0)"
+        );
+        assert_eq!(
+            predicate_keywords(&spotlight_predicate(&query, true, true), 0),
+            "modified:>=today-7 created:>=today created:<today+1 modified:>=thismonth"
+        );
+        assert_eq!(
+            spotlight_predicate(&query, true, false),
+            "kMDItemFSContentChangeDate >= $time.iso(2024-09-27) && \
+             (kMDItemFSCreationDate >= $time.iso(2024-10-04) && kMDItemFSCreationDate < $time.iso(2024-10-05)) && \
+             kMDItemFSContentChangeDate >= $time.iso(2024-10-01)"
+        );
+        let saved = |scope: &str| {
+            let string = |key: &str| match key {
+                "FushiQuery" => Some("kind:pdf".to_owned()),
+                "FushiScope" => Some(scope.to_owned()),
+                _ => None,
+            };
+            saved_search(string, 0).unwrap().1
+        };
+        assert_eq!(saved("/home/ana"), PathBuf::from("/home/ana"));
+        assert_eq!(saved("../.."), crate::platform::this_computer());
+    }
+
+    #[test]
     fn a_query_with_criteria_becomes_a_spotlight_predicate() {
         let query = search::parse("a*b kind:pdf tag:Rojo modified:2026-11-30", 0);
         assert_eq!(
-            spotlight_predicate(&query, true),
+            spotlight_predicate(&query, true, false),
             "(kMDItemFSName == \"*a\\*b*\"cd || kMDItemTextContent == \"a\\*b*\"cdw) && \
              kMDItemContentTypeTree == \"com.adobe.pdf\" && kMDItemUserTags == \"Rojo\"cd && \
              (kMDItemFSContentChangeDate >= $time.iso(2026-11-30) && \
@@ -832,7 +896,7 @@ mod tests {
         );
         let query = search::parse("kind:pdf OR kind:image -tag:Rojo", 0);
         assert_eq!(
-            spotlight_predicate(&query, true),
+            spotlight_predicate(&query, true, false),
             "(kMDItemContentTypeTree == \"com.adobe.pdf\" || kMDItemContentTypeTree == \"public.image\") && \
              !(kMDItemUserTags == \"Rojo\"cd)"
         );

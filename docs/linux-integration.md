@@ -54,7 +54,7 @@ specs.
 | 6 | Reveal in Fushi | `org.freedesktop.FileManager1` | Served by Nautilus, Dolphin, Thunar; COSMIC spawns itself | Serve it on `zbus`; ship its D-Bus service file |
 | 7 | Copy, move, rename, duplicate, new folder, compress, undo, live updates | syscalls; clipboard MIME conventions; FileTransfer portal; inotify | GIO jobs, autoar, one undo step / KIO jobs, Ark, undo stack / own jobs, `zip`, notify | `std` + `renameat2` + xattr copy; ZIP with `flate2`; command undo; one inotify watch per open folder |
 | 8 | Tags, comments | `user.xdg.tags` (KDE), `user.xdg.comment` | Stars in a TinySPARQL DB / KFileMetaData xattrs / none | Tags in `user.xdg.tags`; colors in Fushi's config |
-| 9 | Search | LocalSearch (`Tracker3.Endpoint`); Baloo (no D-Bus query) | LocalSearch + walk / Baloo / parallel walk | LocalSearch for names and contents, then a walk of names |
+| 9 | Search | LocalSearch (`Tracker3.Endpoint`); Baloo (no D-Bus query) | LocalSearch + walk / Baloo / parallel walk | The desktop's search service (`bk::search`), LocalSearch for contents, then a walk of names |
 | 10 | Get Info | `statx`, `chmod`, `chown`, POSIX ACL xattrs, `statvfs` | No ACLs / ACL editor | `std` + `libc`; ACLs not read |
 | 11 | Connect to Server | GVfs, reachable only through GIO | GIO / KIO workers / GIO | `gio mount`; shares from GVfs's FUSE folder |
 | 12 | AirDrop, iCloud, Share | none; Email portal | none | Omit AirDrop and iCloud; Share ▸ Mail through the Email portal |
@@ -669,9 +669,17 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   `kMDItemFSName`, `kMDItemTextContent`, `kMDItemFSContentChangeDate`,
   `kMDItemFSCreationDate`), `SearchCriteria` with `FXScopeArrayOfPaths`, and
   Fushi's `FushiQuery` and `FushiScope` with the field's text, so it opens as
-  typed and Finder opens it too. On Linux they live under
-  `$XDG_DATA_HOME/fushi/saved-searches`, read with `quick-xml`; a file without
-  Fushi's keys opens as the keywords its `RawQuery` can express. Nautilus
+  typed and Finder opens it too. A day counted from today stays counted in
+  both: `modified:>=today-7` or `thisweek` in the text, `$time.today(-7)` or
+  `$time.this_week(0)` in the predicate ([File Metadata Query Expression
+  Syntax](https://developer.apple.com/library/archive/documentation/Carbon/Conceptual/SpotlightQuery/Concepts/QueryFormat.html)).
+  On Linux they live under `$XDG_DATA_HOME/fushi/saved-searches`, read with
+  `quick-xml`; on macOS `plutil` reads them. A file without Fushi's keys opens
+  as the keywords its `RawQuery` can express (`predicate_keywords`, on
+  `bk::search`'s parser): the `&&` clauses on a kind, a name, the contents, a
+  tag or a modified or created date, an `||` group of them as `OR`, a negation
+  as `-`; a clause with anything else is left out whole, so the search finds
+  more than Finder's, never less. Nautilus
   dropped its saved searches and Dolphin keeps `baloosearch:` URLs in
   `user-places.xbel`, so there is no shared Linux format. The sidebar lists them from
   Fushi's settings (`saved_searches`), not GTK's bookmarks.
@@ -681,8 +689,8 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 - **Times and size.** `std::fs::Metadata` gives size, blocks, mode, uid, gid
   and times. `created()` is `statx`'s birth time on Linux 4.11 and later
   ([std-metadata], [statx.2]).
-- **Owner and group.** `nix::unistd::User::from_uid` and `Group::from_gid`
-  give names ([nix]). Only root changes the owner. The owner may move a file to
+- **Owner and group.** `getpwuid_r` and `getgrgid_r` (`src/info.rs`)
+  give names. Only root changes the owner. The owner may move a file to
   any group it belongs to ([chown.2]). Fushi shows the owner read-only and lets
   the group change.
 - **Permissions.** `std::fs::set_permissions`.

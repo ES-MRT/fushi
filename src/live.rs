@@ -232,7 +232,6 @@ pub struct ShownDetails {
     read: State<Arc<HashMap<PathBuf, Details>>>,
 }
 
-// An item's Kind text and tags.
 type Details = (String, Vec<String>);
 
 impl ShownDetails {
