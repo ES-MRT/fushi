@@ -60,7 +60,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
-pub use index_sys::{IndexWatch, idle_priority, index_volume, on_battery};
+pub use index_sys::{IndexWatch, idle_priority, index_volume, on_battery, search_service};
 pub use sys::content_types;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{

@@ -59,6 +59,11 @@ pub fn idle_priority() {
     unsafe { libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG) };
 }
 
+/// macOS search is Spotlight's; Malaysia's search service never runs there.
+pub fn search_service() -> bool {
+    false
+}
+
 pub fn on_battery() -> bool {
     // SAFETY: a plain IOKit call with no arguments.
     let remaining = unsafe { IOPSGetTimeRemainingEstimate() };

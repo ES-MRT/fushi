@@ -28,7 +28,11 @@ and tag code that calls the index.
 ## What is indexed
 
 1. `index::start()` runs once at app start (`src/main.rs`). It adds the volume
-   that holds `$HOME`.
+   that holds `$HOME`. It does not run when Malaysia's search service
+   (`org.malaysia.Search1`) owns its bus name or is activatable
+   (`platform::search_service`): that service runs this same index, and two
+   copies would split the user's fanotify and inotify limits. Search, tags and
+   Get Info then walk the disk, as they do for a volume the index lacks.
 2. Each folder a window shows calls `index::add_root(folder)`
    (`src/window.rs`), which adds the volume that holds it. The call only sends
    the folder to the engine, once per folder. On the home's file system (same

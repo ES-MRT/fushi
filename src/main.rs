@@ -92,8 +92,11 @@ fn main() -> Result<(), RunError> {
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
     }
-    // Crawls at idle priority and keeps up with changes; search and tags read it (docs/indexing.md).
-    index::start();
+    // Crawls at idle priority and keeps up with changes; search and tags read it, unless Malaysia's search service
+    // indexes instead (docs/indexing.md).
+    if !platform::search_service() {
+        index::start();
+    }
     let app = Application::new(ID)
         .window("Fushi", || FinderWindow(None))
         .options(|window| {

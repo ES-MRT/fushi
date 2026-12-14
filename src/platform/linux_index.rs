@@ -464,3 +464,20 @@ impl IndexWatch {
         }
     }
 }
+
+/// Whether Malaysia's search service owns `org.malaysia.Search1` or the bus can start it (docs/indexing.md).
+pub fn search_service() -> bool {
+    const NAME: &str = "org.malaysia.Search1";
+    let Ok(connection) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(&connection) else {
+        return false;
+    };
+    let owned = zbus::names::BusName::try_from(NAME)
+        .is_ok_and(|name| bus.name_has_owner(name).unwrap_or(false));
+    owned
+        || bus
+            .list_activatable_names()
+            .is_ok_and(|names| names.iter().any(|name| name.as_str() == NAME))
+}
