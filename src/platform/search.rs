@@ -3,6 +3,7 @@
 //! service does not answer.
 
 use std::collections::{HashSet, VecDeque};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,6 @@ use bk::search::{MetadataItem, MetadataQuery, Update};
 
 use crate::folder::{self, Item};
 use crate::platform::sys;
-use std::io;
 
 use crate::search::{self, Comparison, Criterion, DateField, Kind, Query, iso_date};
 
@@ -760,16 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn negations_and_any_groups_become_spotlight_operators() {
-        let query = search::parse("kind:pdf OR kind:image -tag:Rojo", 0);
-        assert_eq!(
-            spotlight_predicate(&query, true),
-            "(kMDItemContentTypeTree == \"com.adobe.pdf\" || kMDItemContentTypeTree == \"public.image\") && \
-             !(kMDItemUserTags == \"Rojo\"cd)"
-        );
-    }
-
-    #[test]
     fn a_saved_search_keeps_finders_keys_and_reads_back_as_typed() {
         let path = std::env::temp_dir().join(format!("fushi-{}.savedSearch", std::process::id()));
         save_search(&path, "a<b & c kind:pdf", Path::new("/tmp/Fotos & más")).unwrap();
@@ -839,6 +829,12 @@ mod tests {
              kMDItemContentTypeTree == \"com.adobe.pdf\" && kMDItemUserTags == \"Rojo\"cd && \
              (kMDItemFSContentChangeDate >= $time.iso(2026-11-30) && \
              kMDItemFSContentChangeDate < $time.iso(2026-12-01))"
+        );
+        let query = search::parse("kind:pdf OR kind:image -tag:Rojo", 0);
+        assert_eq!(
+            spotlight_predicate(&query, true),
+            "(kMDItemContentTypeTree == \"com.adobe.pdf\" || kMDItemContentTypeTree == \"public.image\") && \
+             !(kMDItemUserTags == \"Rojo\"cd)"
         );
     }
 

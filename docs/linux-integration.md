@@ -651,8 +651,7 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   service is absent, does not answer in time or does not yet cover the folder,
   a walk reads names from the disk, as Nautilus pairs its LocalSearch and
   simple engines, so a search never stays blank. Fushi keeps no index of its
-  own. The window shows the results of the typed text for This Mac in place of
-  the folder; tokens are not built.
+  own. The window shows the results in place of the folder.
 - **Keywords.** `search::parse` reads Finder's `kind:`, `tag:`, `name:`,
   `date:`/`modified:` and `created:` out of the typed text. LocalSearch gets
   the remaining words. The search service gets the words and criteria as a
