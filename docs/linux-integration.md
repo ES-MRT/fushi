@@ -640,8 +640,9 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 
 - **Engines.** `platform::search` (`src/platform/search.rs`) runs on a worker
   thread from the current folder (or home for "This Mac") and streams its
-  results. Names come first from the desktop's search service through
-  `bk::search` (Malaysia's `org.malaysia.Search1`, which owns the name index;
+  results. Names and contents come first from the desktop's search service
+  through `bk::search` (Haibara, Malaysia's `org.malaysia.Haibara1`, which owns
+  the name and word indexes;
   Spotlight's `NSMetadataQuery` on macOS); while the search is open, items
   that appear, are renamed, moved, retagged or deleted change in the results
   live, a changed item read and checked again. LocalSearch's `Endpoint.Query` then adds contents when

@@ -1,5 +1,6 @@
-//! Search: names and contents from the desktop's search service (`bk::search`), contents from LocalSearch where it
-//! runs, and the walk of docs/linux-integration.md section 9 where the service does not answer.
+//! Search: names and contents from the desktop's search service (`bk::search`: Haibara on Malaysia, Spotlight on
+//! macOS), contents from LocalSearch where it runs, and the walk of docs/linux-integration.md section 9 where the
+//! service does not answer.
 
 use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
