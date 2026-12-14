@@ -342,9 +342,7 @@ impl Row {
     }
 
     /// The row as the keyword `parse` reads; None while it narrows nothing (Kind «cualquiera», an empty value).
-    // shortcut: the day is no longer read, as a date row counts from the day the search runs; drop the parameter
-    // with its one caller's argument in window.rs.
-    pub fn keyword(&self, _today: i64) -> Option<String> {
+    pub fn keyword(&self) -> Option<String> {
         let quoted = |value: &str| format!("\"{}\"", value.replace('"', ""));
         let value = self.value.trim();
         match self.attribute {
@@ -614,49 +612,43 @@ mod tests {
             unit,
         };
         assert_eq!(
-            row(Attribute::Kind, 8, "", 0).keyword(today).as_deref(),
+            row(Attribute::Kind, 8, "", 0).keyword().as_deref(),
             Some("kind:pdf")
         );
-        assert_eq!(row(Attribute::Kind, 0, "", 0).keyword(today), None);
+        assert_eq!(row(Attribute::Kind, 0, "", 0).keyword(), None);
         assert_eq!(
-            row(Attribute::Name, 0, "old notes", 0)
-                .keyword(today)
-                .as_deref(),
+            row(Attribute::Name, 0, "old notes", 0).keyword().as_deref(),
             Some("name:\"old notes\"")
         );
-        assert_eq!(row(Attribute::Contents, 0, " ", 0).keyword(today), None);
+        assert_eq!(row(Attribute::Contents, 0, " ", 0).keyword(), None);
         assert_eq!(
-            row(Attribute::Modified, 0, "2", 1)
-                .keyword(today)
-                .as_deref(),
+            row(Attribute::Modified, 0, "2", 1).keyword().as_deref(),
             Some("modified:>=today-14")
         );
         assert_eq!(
             row(Attribute::Created, 2, "2026-01-05", 0)
-                .keyword(today)
+                .keyword()
                 .as_deref(),
             Some("created:<2026-01-05")
         );
         assert_eq!(
-            row(Attribute::Modified, 6, "", 0).keyword(today).as_deref(),
+            row(Attribute::Modified, 6, "", 0).keyword().as_deref(),
             Some("modified:>=thisweek")
         );
         assert_eq!(
-            row(Attribute::Modified, 7, "", 0).keyword(today).as_deref(),
+            row(Attribute::Modified, 7, "", 0).keyword().as_deref(),
             Some("modified:>=thismonth")
         );
         assert_eq!(
-            row(Attribute::Modified, 8, "", 0).keyword(today).as_deref(),
+            row(Attribute::Modified, 8, "", 0).keyword().as_deref(),
             Some("modified:>=thisyear")
         );
         assert_eq!(
-            row(Attribute::Modified, 0, "99999999999999999", 3).keyword(today),
+            row(Attribute::Modified, 0, "99999999999999999", 3).keyword(),
             None
         );
         let parsed = parse(
-            &row(Attribute::Name, 0, "old notes", 0)
-                .keyword(today)
-                .unwrap(),
+            &row(Attribute::Name, 0, "old notes", 0).keyword().unwrap(),
             today,
         );
         assert_eq!(parsed.criteria, [Criterion::Name("old notes".into())]);

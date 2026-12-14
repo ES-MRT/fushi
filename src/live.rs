@@ -358,18 +358,23 @@ pub fn volume_at(volumes: &[Volume], item: &Path) -> Option<Volume> {
 /// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found, and live after it, with
 /// what is gone dropped; empty for an empty query. Its items come without Kind and tags, which a view reads for the
 /// rows it shows (`use_shown_details`), unless `complete` asks for them on the search's thread, for a view that orders
-/// by them. A new query, scope or `complete` starts it again.
-pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Arc<[Item]>>> {
+/// by them. A new query, day, scope or `complete` starts it again.
+pub fn use_search(
+    query: String,
+    today: i64,
+    scope: PathBuf,
+    complete: bool,
+) -> State<Vec<Arc<[Item]>>> {
     let searching = use_hook(|| Rc::new(RefCell::new(None::<platform::Search>)));
     use_requests(
-        (query, scope, complete),
+        (query, today, scope, complete),
         Vec::new(),
-        move |(query, scope, complete), answer| {
+        move |(query, today, scope, complete), answer| {
             answer.publish(Vec::new());
             let results = Mutex::new(Vec::new());
             // Replacing the old search drops it, which stops it.
             *searching.borrow_mut() = (!query.is_empty()).then(|| {
-                let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
+                let parsed = search::parse(&query, today);
                 platform::search(parsed, scope, move |batch, gone, _ended| {
                     let items: Arc<[Item]> = match complete {
                         true => batch.into_iter().map(folder::complete).collect(),

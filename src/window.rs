@@ -257,12 +257,20 @@ impl Component for FinderWindow {
                 keywords.write().truncate(shown);
             }
         });
+        // The day a search counts its dates from: a window left open past midnight searches again.
+        let today = use_state(|| search::day_of(std::time::SystemTime::now()));
+        let day_ticker = use_hook(move || {
+            bk::platform::Timers::get().every(std::time::Duration::from_secs(60), move || {
+                let mut today = today;
+                today.set_if_modified(search::day_of(std::time::SystemTime::now()));
+            })
+        });
+        use_drop(move || day_ticker.invalidate());
         let query = use_memo(move || {
-            let today = search::day_of(std::time::SystemTime::now());
             let keywords = criteria
                 .read()
                 .iter()
-                .filter_map(|row| row.keyword(today))
+                .filter_map(search::Row::keyword)
                 .collect::<Vec<_>>();
             token_keywords
                 .read()
@@ -375,8 +383,12 @@ impl Component for FinderWindow {
             .read()
             .is_some_and(|order| order.column == views::KIND)
             || grouping.read().is_some();
-        let found =
-            crate::live::use_search(query.read().clone(), scope.clone(), all_tags || all_kinds);
+        let found = crate::live::use_search(
+            query.read().clone(),
+            *today.read(),
+            scope.clone(),
+            all_tags || all_kinds,
+        );
         let volumes = crate::live::use_volumes();
         let silent = crate::live::use_silent_volumes(&volumes.read());
         let network = crate::live::use_network_items(
@@ -485,7 +497,7 @@ impl Component for FinderWindow {
             views::sort(&mut items, order);
             if searching && order.is_none() {
                 let words = crate::search::parse(&query.read(), 0).words;
-                items.sort_by_key(|item| !platform::name_has_words(&item.path, &words));
+                items.sort_by_cached_key(|item| !platform::name_has_words(&item.path, &words));
             }
             let by_name = order.is_none_or(|order| order.column == views::NAME);
             let folders_on_top = match desktop {
