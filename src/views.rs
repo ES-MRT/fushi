@@ -5,6 +5,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{self, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::SystemTime;
 
@@ -2233,6 +2234,8 @@ type ListingKey = (PathBuf, bool);
 static LISTINGS: LazyLock<Mutex<HashMap<ListingKey, Cached>>> = LazyLock::new(Mutex::default);
 static LISTING_ASKED: LazyLock<Mutex<HashSet<ListingKey>>> = LazyLock::new(Mutex::default);
 static LISTING_WAKERS: Mutex<Vec<Weak<WakeHandle>>> = Mutex::new(Vec::new());
+// Goes up with each `forget_listings`: a listing read before a change lands stale, so it is asked again.
+static LISTINGS_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
 // shortcut: emptied whole past this many folders, so a long browse refills the open columns once; an LRU if it shows.
 const LISTINGS_KEPT: usize = 256;
 
@@ -2248,13 +2251,15 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
             (cached.items.clone(), cached.fresh)
         });
     if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
+        let asked = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed);
         pool::run(Priority::Visible, move || {
             let items = folder::list(&key.0, key.1).unwrap_or_default();
             let mut listings = lock(&LISTINGS);
             if listings.len() >= LISTINGS_KEPT {
                 listings.clear();
             }
-            listings.insert(key.clone(), Cached { items, fresh: true });
+            let fresh = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed) == asked;
+            listings.insert(key.clone(), Cached { items, fresh });
             drop(listings);
             lock(&LISTING_ASKED).remove(&key);
             platform::wake_all(&LISTING_WAKERS);
@@ -2266,9 +2271,12 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
 
 /// After a change in a folder on screen: every disclosed or column folder lists again, its old items shown meanwhile.
 pub fn forget_listings() {
-    for cached in lock(&LISTINGS).values_mut() {
+    let mut listings = lock(&LISTINGS);
+    LISTINGS_FORGOTTEN.fetch_add(1, atomic::Ordering::Relaxed);
+    for cached in listings.values_mut() {
         cached.fresh = false;
     }
+    drop(listings);
     platform::wake_all(&LISTING_WAKERS);
 }
 
@@ -2287,7 +2295,6 @@ pub fn use_listings() -> State<u64> {
     landed
 }
 
-/// The folders the column view shows past its first column, for the live-update watch.
 /// The items a browser path chooses, column by column.
 pub fn column_items(items: &[Item], path: &[usize], listing: Listing) -> Vec<PathBuf> {
     (1..=path.len())

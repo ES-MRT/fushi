@@ -66,7 +66,9 @@ fn mime_dirs() -> Vec<PathBuf> {
 static MIME: LazyLock<Database> = LazyLock::new(|| Database::load(&mime_dirs()));
 
 // `watch` forgets the types of a folder's files when the folder goes on screen and each time it changes.
+// shortcut: emptied whole at TYPES_KEPT, as a search's `kind:` reads every file under home; an LRU if it shows.
 static TYPES: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+const TYPES_KEPT: usize = 200_000;
 
 // Targets of the menu entries `installed_apps` listed from an `applications` dir: a NixOS entry links into its package.
 static APP_TARGETS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
@@ -96,7 +98,11 @@ pub fn mime_type(path: &Path) -> String {
         Err(_) if path.is_symlink() => "inode/symlink".to_owned(),
         Err(_) => MIME.guess(&name, |_| Vec::new()),
     };
-    lock(&TYPES).insert(path.to_path_buf(), found.clone());
+    let mut types = lock(&TYPES);
+    if types.len() >= TYPES_KEPT {
+        types.clear();
+    }
+    types.insert(path.to_path_buf(), found.clone());
     found
 }
 
@@ -382,7 +388,10 @@ fn modified_seconds(path: &Path) -> Option<String> {
 }
 
 // The thumbnails the worker read or made, until a view takes them, and the ones asked and not answered yet.
+// shortcut: READY is emptied whole at READY_KEPT, as a view gone before taking its thumbnails never takes them; a
+// view still on screen asks again and reads them from the cache.
 static READY: LazyLock<Mutex<HashMap<IconKey, Vec<u8>>>> = LazyLock::new(Mutex::default);
+const READY_KEPT: usize = 2048;
 static ASKED: LazyLock<Mutex<HashSet<IconKey>>> = LazyLock::new(Mutex::default);
 
 /// `path`'s thumbnail once the worker read a current one from the cache (Thumbnail Managing Standard,
@@ -447,7 +456,12 @@ static THUMBNAILER: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
                 .or_else(|| make_thumbnail(path, size).then(|| cached_thumbnail(path, size))?);
             lock(&ASKED).remove(&key);
             if let Some(png) = png {
-                lock(&READY).insert(key.clone(), png);
+                let mut ready = lock(&READY);
+                if ready.len() >= READY_KEPT {
+                    ready.clear();
+                }
+                ready.insert(key.clone(), png);
+                drop(ready);
                 lock(&MADE).push(key);
                 wake_all(&ICON_WAKERS);
             }

@@ -109,7 +109,8 @@ pub fn on_any(roots: &[PathBuf], path: &Path) -> bool {
 /// Where a request's answers go: each `publish` lands while the request is still its hook's newest.
 pub struct Answer<T> {
     sender: Option<Arc<Publisher<T>>>,
-    latest: Arc<AtomicU64>,
+    // The newest ticket, locked across a publish: an answer checked before a newer request cannot land after it.
+    latest: Arc<Mutex<u64>>,
     ticket: u64,
 }
 
@@ -126,11 +127,12 @@ impl<T> Clone for Answer<T> {
 impl<T> Answer<T> {
     /// False once the hook asked for a newer key: the work still running stops.
     pub fn wanted(&self) -> bool {
-        self.latest.load(Ordering::Relaxed) == self.ticket
+        *lock(&self.latest) == self.ticket
     }
 
     pub fn publish(&self, value: T) {
-        if let Some(sender) = self.sender.as_ref().filter(|_| self.wanted()) {
+        let latest = lock(&self.latest);
+        if let Some(sender) = self.sender.as_ref().filter(|_| *latest == self.ticket) {
             sender.send(value);
         }
     }
@@ -149,10 +151,14 @@ where
         *slot.borrow_mut() = Some(Arc::new(sender))
     });
     let asked = use_hook(|| Rc::new(RefCell::new(None::<K>)));
-    let latest = use_hook(|| Arc::new(AtomicU64::new(0)));
+    let latest = use_hook(|| Arc::new(Mutex::new(0)));
     if asked.borrow().as_ref() != Some(&key) {
         *asked.borrow_mut() = Some(key.clone());
-        let ticket = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let ticket = {
+            let mut latest = lock(&latest);
+            *latest += 1;
+            *latest
+        };
         let sender = publisher.borrow().clone();
         start(
             key,
@@ -351,51 +357,35 @@ pub fn volume_at(volumes: &[Volume], item: &Path) -> Option<Volume> {
 }
 
 /// What `platform::search` finds for `query` under `scope`, a batch at a time as it is found, and live after it, with
-/// what is gone dropped; empty for an empty query. Its items come without Kind and tags, which a view reads for the rows it shows (`use_shown_details`), unless
-/// `complete` asks for them on the search's thread, for a view that orders by them. A new query, scope or `complete`
-/// starts it again.
+/// what is gone dropped; empty for an empty query. Its items come without Kind and tags, which a view reads for the
+/// rows it shows (`use_shown_details`), unless `complete` asks for them on the search's thread, for a view that orders
+/// by them. A new query, scope or `complete` starts it again.
 pub fn use_search(query: String, scope: PathBuf, complete: bool) -> State<Vec<Arc<[Item]>>> {
-    let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<Vec<Arc<[Item]>>>>>)));
-    let slot = publisher.clone();
-    let found = use_published(Vec::new(), move |sender| {
-        *slot.borrow_mut() = Some(Arc::new(sender))
-    });
-    let generation = use_hook(|| Arc::new(AtomicU64::new(0)));
-    let searching = use_hook(|| {
-        Rc::new(RefCell::new((
-            (String::new(), PathBuf::new(), false),
-            None::<platform::Search>,
-        )))
-    });
-    if searching.borrow().0 != (query.clone(), scope.clone(), complete) {
-        // A batch from a search the user typed past must not land over the new one's.
-        let current = generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let sender = publisher.borrow().clone();
-        if let Some(sender) = &sender {
-            sender.send(Vec::new());
-        }
-        let (generation, results) = (generation.clone(), Mutex::new(Vec::new()));
-        let search = (!query.is_empty()).then(|| {
-            let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
-            platform::search(parsed, scope.clone(), move |batch, gone, _ended| {
-                let items: Arc<[Item]> = match complete {
-                    true => batch.into_iter().map(folder::complete).collect(),
-                    false => batch.into(),
-                };
-                if let (Some(sender), Ok(mut all)) = (&sender, results.lock())
-                    && generation.load(Ordering::Relaxed) == current
-                {
+    let searching = use_hook(|| Rc::new(RefCell::new(None::<platform::Search>)));
+    use_requests(
+        (query, scope, complete),
+        Vec::new(),
+        move |(query, scope, complete), answer| {
+            answer.publish(Vec::new());
+            let results = Mutex::new(Vec::new());
+            // Replacing the old search drops it, which stops it.
+            *searching.borrow_mut() = (!query.is_empty()).then(|| {
+                let parsed = search::parse(&query, search::day_of(std::time::SystemTime::now()));
+                platform::search(parsed, scope, move |batch, gone, _ended| {
+                    let items: Arc<[Item]> = match complete {
+                        true => batch.into_iter().map(folder::complete).collect(),
+                        false => batch.into(),
+                    };
+                    let mut all = lock(&results);
                     forget(&mut all, &gone.into_iter().collect());
                     if !items.is_empty() {
                         all.push(items);
                     }
-                    sender.send(all.clone());
-                }
-            })
-        });
-        *searching.borrow_mut() = ((query, scope, complete), search);
-    }
-    found
+                    answer.publish(all.clone());
+                })
+            });
+        },
+    )
 }
 
 // Drops `gone` from the batches, rebuilding only a batch that held one of them.
