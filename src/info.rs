@@ -4,6 +4,8 @@ use std::fs;
 use std::mem::MaybeUninit;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bk::app::{
     COPY, CUT, PASTE, Publisher, use_app_storage, use_defaults, use_dismiss_window,
@@ -160,6 +162,11 @@ fn quick_sizes(paths: &[PathBuf]) -> Option<Vec<(u64, u64, u64)>> {
 
 /// Bytes, bytes on disk and items of `path` and all it holds, the folder included; a symlink counts as itself.
 pub fn measure(path: &Path) -> (u64, u64, u64) {
+    measure_until(path, &AtomicBool::new(false))
+}
+
+/// `measure` that stops descending once `stop` is set; what it returns then is partial.
+fn measure_until(path: &Path, stop: &AtomicBool) -> (u64, u64, u64) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return (0, 0, 0);
     };
@@ -170,10 +177,21 @@ pub fn measure(path: &Path) -> (u64, u64, u64) {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| measure(&entry.path()))
+        .take_while(|_| !stop.load(Ordering::Relaxed))
+        .map(|entry| measure_until(&entry.path(), stop))
         .fold((0, 0, 1), |total, item| {
             (total.0 + item.0, total.1 + item.1, total.2 + item.2)
         })
+}
+
+/// A flag set when the window closes, so its size count stops walking.
+fn use_closed() -> Arc<AtomicBool> {
+    let closed = use_hook(|| Arc::new(AtomicBool::new(false)));
+    use_drop({
+        let closed = closed.clone();
+        move || closed.store(true, Ordering::Relaxed)
+    });
+    closed
 }
 
 /// A count with a comma between thousands, as Finder writes exact byte counts ("27,660").
@@ -468,6 +486,7 @@ impl Component for InfoWindow {
         // The item as the window's document gives the title bar its icon, as Finder's (get-info.md, "Window").
         let document = use_document(|_| Ok(()));
         use_side_effect(move || document.set_url(Some(current.read().clone())));
+        let closed = use_closed();
         let measured = use_published(None, {
             let path = path.clone();
             move |publisher| {
@@ -476,7 +495,7 @@ impl Component for InfoWindow {
                     if let Some(quick) = quick_sizes(std::slice::from_ref(&path)) {
                         publisher.send(Some(quick[0]));
                     }
-                    publisher.send(Some(measure(&path)));
+                    publisher.send(Some(measure_until(&path, &closed)));
                 });
             }
         });
@@ -1096,6 +1115,7 @@ impl Component for SummaryWindow {
         let panes = use_panes();
         let controls = WindowControls::get();
         use_hook(move || controls.set_title(tr!("info-title-several")));
+        let closed = use_closed();
         let measured = use_published(None, {
             let paths = paths.clone();
             move |publisher| {
@@ -1109,7 +1129,8 @@ impl Component for SummaryWindow {
                     if let Some(quick) = quick_sizes(&paths) {
                         publisher.send(Some(sum(quick)));
                     }
-                    publisher.send(Some(sum(paths.iter().map(|path| measure(path)).collect())));
+                    let walked = paths.iter().map(|path| measure_until(path, &closed));
+                    publisher.send(Some(sum(walked.collect())));
                 });
             }
         });

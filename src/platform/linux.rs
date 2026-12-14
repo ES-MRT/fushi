@@ -821,7 +821,11 @@ fn set_directory_icon(path: &Path, icon: Option<&str>) -> io::Result<()> {
     let contents = read_text(&file).unwrap_or_default();
     let updated = xdg::set_key(&contents, DESKTOP_ENTRY, "Icon", icon);
     match updated.lines().any(|line| line.contains('=')) {
-        true => fs::write(file, updated),
+        // Replaced whole: a full disk or a kill mid-write must not cut the folder's KDE settings short.
+        true => {
+            let mode = fs::metadata(&file).map_or(0o644, |old| old.permissions().mode() & 0o777);
+            ctappearance::replace_file(&file, updated.as_bytes(), mode)
+        }
         false if file.exists() => fs::remove_file(file),
         false => Ok(()),
     }
@@ -911,7 +915,7 @@ pub fn set_custom_icon(path: &Path, png: Option<&[u8]>) -> io::Result<()> {
     let image = path.join(FOLDER_IMAGE);
     match png {
         Some(png) => {
-            fs::write(&image, png)?;
+            ctappearance::replace_file(&image, png, 0o644)?;
             set_directory_icon(path, Some(CUSTOM_IMAGE))?;
             set_gvfs(
                 path,

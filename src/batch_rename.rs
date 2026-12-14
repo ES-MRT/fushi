@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -101,6 +102,30 @@ pub fn plan(rule: &Rule, items: &[PathBuf]) -> Vec<(PathBuf, String)> {
             Some((path.clone(), renamed(rule, &name, is_dir, position, &date)))
         })
         .collect()
+}
+
+/// The renames `planned` asks for, ordered so that none meets a name another planned item still holds: that item goes
+/// first; items that trade names in a ring start with one parked under a hidden temporary name.
+pub fn steps(planned: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
+    let mut left: Vec<(PathBuf, PathBuf)> = planned
+        .iter()
+        .map(|(from, name)| (from.clone(), from.with_file_name(name)))
+        .filter(|(from, to)| from != to)
+        .collect();
+    let mut steps = Vec::new();
+    while let Some((first, _)) = left.first() {
+        let held: HashSet<&PathBuf> = left.iter().map(|(from, _)| from).collect();
+        match left.iter().position(|(_, to)| !held.contains(to)) {
+            Some(free) => steps.push(left.remove(free)),
+            None => {
+                let name = first.file_name().unwrap_or_default().to_string_lossy();
+                let parked = first.with_file_name(format!(".{name}.renaming"));
+                steps.push((first.clone(), parked.clone()));
+                left[0].0 = parked;
+            }
+        }
+    }
+    steps
 }
 
 /// Finder's Rename window for several items: Replace Text, Add Text or Format, a live example, Cancel and Rename.
@@ -261,6 +286,39 @@ impl Component for RenamePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_free_each_name_before_it_is_taken_and_park_one_item_of_a_ring() {
+        let planned = |pairs: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+            pairs
+                .iter()
+                .map(|(from, to)| (PathBuf::from(format!("/d/{from}")), (*to).to_owned()))
+                .collect()
+        };
+        let step = |from: &str, to: &str| {
+            (
+                PathBuf::from(format!("/d/{from}")),
+                PathBuf::from(format!("/d/{to}")),
+            )
+        };
+        assert_eq!(
+            steps(&planned(&[
+                ("x 1", "x 2"),
+                ("x 2", "x 3"),
+                ("x 3", "x 4"),
+                ("same", "same")
+            ])),
+            [step("x 3", "x 4"), step("x 2", "x 3"), step("x 1", "x 2")]
+        );
+        assert_eq!(
+            steps(&planned(&[("a", "b"), ("b", "a")])),
+            [
+                step("a", ".a.renaming"),
+                step("b", "a"),
+                step(".a.renaming", "b")
+            ]
+        );
+    }
 
     #[test]
     fn each_rule_names_items_as_finder() {

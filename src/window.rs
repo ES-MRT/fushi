@@ -1057,7 +1057,10 @@ impl Component for FinderWindow {
             let listing = (*sort_order.read(), *show_hidden.read());
             let chosen = views::column_items(&items.read(), &column_path.read(), listing);
             let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
-            parent.filter(|_| *mode.read() == ViewMode::Columns)
+            // The count runs on a task thread, where a volume that does not answer would hold it for good.
+            parent.filter(|parent| {
+                *mode.read() == ViewMode::Columns && !crate::live::on_any(&silent.read(), parent)
+            })
         });
         let deeper_count = use_task(
             (deeper_folder.read().clone(), *show_hidden.read()),
@@ -4334,21 +4337,25 @@ impl Files {
             .first()
             .map(|(path, _)| platform::display_name(path))
             .unwrap_or_default();
-        let mut error = None;
-        let changes: Vec<Change> = planned
-            .iter()
-            .filter(|(from, name)| {
-                from.file_name()
-                    .is_some_and(|old| old.to_string_lossy() != name.as_str())
-            })
-            .map_while(|(from, name)| {
-                let to = from.with_file_name(name);
-                let renamed = match name.is_empty() || ops::refusal(name).is_some() {
-                    true => Err(io::ErrorKind::InvalidInput.into()),
-                    false => ops::rename_item(from, &to),
-                };
-                renamed
-                    .map(|()| Change::Moved(from.clone(), to))
+        let refused = planned.iter().any(|(from, name)| {
+            let changes = from
+                .file_name()
+                .is_some_and(|old| old.to_string_lossy() != name.as_str());
+            changes && (name.is_empty() || ops::refusal(name).is_some())
+        });
+        let mut error = refused.then(|| {
+            let refused = io::ErrorKind::InvalidInput.into();
+            (tr!("rename-failed").to_owned(), refused)
+        });
+        let steps = match refused {
+            true => Vec::new(),
+            false => batch_rename::steps(&planned),
+        };
+        let changes: Vec<Change> = steps
+            .into_iter()
+            .map_while(|(from, to)| {
+                ops::rename_item(&from, &to)
+                    .map(|()| Change::Moved(from, to))
                     .map_err(|failed| error = Some((tr!("rename-failed").to_owned(), failed)))
                     .ok()
             })
@@ -4357,7 +4364,8 @@ impl Files {
             Step {
                 action: "rename",
                 name,
-                count: changes.len(),
+                // A parked item takes two renames.
+                count: changes.len().min(planned.len()),
                 changes,
             },
             error,

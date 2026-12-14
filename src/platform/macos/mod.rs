@@ -259,6 +259,9 @@ static THUMBNAILS: LazyLock<Mutex<HashMap<IconKey, Option<Vec<u8>>>>> =
 type PictureKey = (PathBuf, u32, bool);
 static PICTURES: LazyLock<Mutex<HashMap<PictureKey, Option<Vec<u8>>>>> =
     LazyLock::new(Mutex::default);
+// shortcut: each map is emptied whole at THUMBNAILS_KEPT, as Linux's READY; a view on screen asks again and
+// QuickLook answers from its own cache. An LRU if a folder of more pictures than this flickers.
+const THUMBNAILS_KEPT: usize = 2048;
 // The thumbnails made since the views last asked, and how to wake each view still open.
 static MADE: Mutex<Vec<IconKey>> = Mutex::new(Vec::new());
 static ICON_WAKERS: Mutex<Vec<Weak<bk::platform::WakeHandle>>> = Mutex::new(Vec::new());
@@ -273,6 +276,9 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
         let mut made = lock(&THUMBNAILS);
         if let Some(found) = made.get(&key) {
             return found.clone();
+        }
+        if made.len() >= THUMBNAILS_KEPT {
+            made.clear();
         }
         made.insert(key.clone(), None);
     }
@@ -291,6 +297,9 @@ pub fn picture(path: &Path, size: u32, filled: bool) -> Option<Vec<u8>> {
         let mut made = lock(&PICTURES);
         if let Some(found) = made.get(&key) {
             return found.clone();
+        }
+        if made.len() >= THUMBNAILS_KEPT {
+            made.clear();
         }
         made.insert(key.clone(), None);
     }
