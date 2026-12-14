@@ -299,6 +299,26 @@ fn finish(out: &mut Counter<impl Write>, entries: &[Entry]) -> io::Result<()> {
     out.flush()
 }
 
+/// The moment an MS-DOS time and date name in local time; none for a date ZIP left empty or the system refuses.
+fn from_dos_time((time, date): (u16, u16)) -> Option<SystemTime> {
+    if date == 0 {
+        return None;
+    }
+    // SAFETY: `tm` is plain C data, valid when zeroed.
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    local.tm_year = i32::from(date >> 9) + 80;
+    local.tm_mon = i32::from(date >> 5 & 0xF) - 1;
+    local.tm_mday = i32::from(date & 0x1F);
+    local.tm_hour = i32::from(time >> 11);
+    local.tm_min = i32::from(time >> 5 & 0x3F);
+    local.tm_sec = i32::from(time & 0x1F) * 2;
+    local.tm_isdst = -1;
+    // SAFETY: mktime reads and normalizes only `local`.
+    let seconds = unsafe { libc::mktime(&mut local) };
+    let seconds = u64::try_from(seconds).ok()?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+}
+
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
@@ -342,7 +362,7 @@ fn central_directory(file: &mut (impl Read + Seek)) -> io::Result<Vec<Entry>> {
                 name,
                 flags: u16_at(&fixed, 8),
                 method: u16_at(&fixed, 10),
-                time: (0, 0),
+                time: (u16_at(&fixed, 12), u16_at(&fixed, 14)),
                 crc: u32_at(&fixed, 16),
                 compressed: u32_at(&fixed, 20),
                 size: u32_at(&fixed, 24),
@@ -368,7 +388,7 @@ pub fn safe_name(name: &[u8]) -> Option<PathBuf> {
 pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
     let mut file = BufReader::new(File::open(archive)?);
     let entries = central_directory(&mut file)?;
-    let mut links = Vec::new();
+    let (mut links, mut folders) = (Vec::new(), Vec::new());
     for entry in &entries {
         let relative = safe_name(&entry.name).ok_or_else(broken)?;
         if relative.starts_with("__MACOSX") {
@@ -378,6 +398,7 @@ pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
         let kind = entry.mode & KIND;
         if kind == DIRECTORY || entry.name.ends_with(b"/") {
             fs::create_dir_all(&target)?;
+            folders.push((target, entry.time));
             continue;
         }
         let data = read_data(&mut file, entry)?;
@@ -388,18 +409,28 @@ pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
             links.push((target, data));
             continue;
         }
-        OpenOptions::new()
+        let mut made = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&target)?
-            .write_all(&data)?;
+            .open(&target)?;
+        made.write_all(&data)?;
+        if let Some(modified) = from_dos_time(entry.time) {
+            let _ = made.set_modified(modified);
+        }
         if entry.mode & 0o777 != 0 {
             fs::set_permissions(&target, fs::Permissions::from_mode(entry.mode & 0o777))?;
         }
     }
     links
         .into_iter()
-        .try_for_each(|(target, data)| symlink(OsStr::from_bytes(&data), target))
+        .try_for_each(|(target, data)| symlink(OsStr::from_bytes(&data), target))?;
+    // Last and deepest first: every entry written into a folder moves its date.
+    for (folder, time) in folders.into_iter().rev() {
+        if let (Some(modified), Ok(folder)) = (from_dos_time(time), File::open(folder)) {
+            let _ = folder.set_modified(modified);
+        }
+    }
+    Ok(())
 }
 
 // shortcut: an entry is read whole into memory, which a huge entry can exhaust; upgrade by streaming into the file.
@@ -450,6 +481,11 @@ mod tests {
         .unwrap();
         symlink("año.txt", dir.join("carpeta/enlace")).unwrap();
         fs::write(dir.join("nota.txt"), "").unwrap();
+        let dated = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        for path in ["carpeta/año.txt", "carpeta/vacía"] {
+            let file = File::open(dir.join(path)).unwrap();
+            file.set_modified(dated).unwrap();
+        }
         let archive = dir.join("Archivo.zip");
         compress(
             &[dir.join("carpeta"), dir.join("nota.txt")],
@@ -472,6 +508,10 @@ mod tests {
             Path::new("año.txt")
         );
         assert!(out.join("carpeta/vacía").is_dir());
+        for path in ["carpeta/año.txt", "carpeta/vacía"] {
+            let modified = fs::metadata(out.join(path)).unwrap().modified().unwrap();
+            assert_eq!(modified, dated, "{path}");
+        }
         assert_eq!(fs::read(out.join("nota.txt")).unwrap(), b"");
         fs::remove_dir_all(dir).unwrap();
     }
