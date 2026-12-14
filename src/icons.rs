@@ -315,10 +315,20 @@ pub fn generation() -> (u64, u64) {
 /// After Fushi changes what items show (tags, Customize Folder, an image): names each folder's look for other file
 /// managers and draws the icons again.
 pub fn restyle(paths: &[PathBuf]) {
+    // Writing a name can wait for a `gio` child, so one thread writes them in order, off the UI thread.
+    static NAMES: LazyLock<mpsc::Sender<(PathBuf, Option<String>)>> = LazyLock::new(|| {
+        let (names, named) = mpsc::channel::<(PathBuf, Option<String>)>();
+        std::thread::spawn(move || {
+            for (path, name) in named {
+                // Only other file managers read the name: a folder that cannot take it still shows its look here.
+                let _ = platform::set_folder_icon_name(&path, name.as_deref());
+            }
+        });
+        names
+    });
     for path in paths.iter().filter(|path| path.is_dir()) {
         let name = style(path).and_then(|style| style.interop_name());
-        // Only other file managers read the name: a folder that cannot take it still shows its look here.
-        let _ = platform::set_folder_icon_name(path, name.as_deref());
+        let _ = NAMES.send((path.clone(), name));
     }
     lock(&RESTYLED).extend(paths.iter().cloned());
     RESTYLES.set(RESTYLES.get() + 1);

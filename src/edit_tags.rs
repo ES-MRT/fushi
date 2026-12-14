@@ -76,7 +76,17 @@ impl Component for EditTags {
         use_side_effect({
             let paths = paths.clone();
             move || {
-                let chosen = tokens.read().clone();
+                let typed = tokens.read().clone();
+                // A comma would split the name in two where tags are kept comma-separated (`user.xdg.tags`), so
+                // the field refuses it, as Settings ▸ Tags does.
+                let chosen: Vec<String> = typed
+                    .iter()
+                    .filter(|tag| !tag.contains(','))
+                    .cloned()
+                    .collect();
+                if chosen != typed {
+                    return tokens.set(chosen);
+                }
                 let before = written.peek().clone();
                 if chosen == before {
                     return;
