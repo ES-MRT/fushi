@@ -2,16 +2,19 @@
 
 ## Goal and scope
 
-Fushi shows an iPhone, iPad or iPod touch plugged in over USB the way Finder
-shows a device: a row under Sidebar ▸ Locations with an Eject button, and its
+Fushi shows an iPhone, iPad or iPod touch plugged in over USB, or reached
+over Wi-Fi, the way Finder shows a device: a row under Sidebar ▸ Locations with an Eject button, and its
 media folder browsed like any folder. It talks to the device through
 libimobiledevice, the library GVfs and Nautilus use, which it opens at run
 time (`src/idevice/imobiledevice.rs`). The same code runs on Linux and macOS.
 Without the library Fushi runs as usual and shows no device.
 
 Fushi reads the device, backs it up to this computer, and asks Apple about
-its software. It never pairs, restores, erases, updates or changes a setting
-on it; the controls that would are drawn and held (below). It starts lockdownd
+its software. The one setting it writes is Finder's «Show this iPhone when
+on Wi-Fi». It never pairs, and in the window it does not restore, erase,
+update, encrypt or sync; those controls are drawn and held (below), and the
+restore, backup restore and encryption code runs only against the device
+the tests play. It starts lockdownd
 sessions and four services: AFC, notification_proxy and mobilebackup2 for a
 backup, and installation_proxy to list apps.
 
@@ -36,6 +39,10 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
   copy on macOS, `libcurl.so.4` on Linux.
 - **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
+  Wi-Fi devices come from usbmuxd too: Apple's usbmuxd on macOS finds them
+  over Bonjour (`_apple-mobdev2._tcp`); the Linux `usbmuxd` daemon lists USB
+  devices only, so on Linux a device shows over Wi-Fi only behind a usbmuxd
+  that lists network devices.
 - **Input:** the pair record usbmuxd keeps for each device that trusts this
   computer. A device that never trusted it has none, and Fushi does not make
   one.
@@ -98,6 +105,20 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    the access. A locked or untrusted device is described again every
    3 seconds until it can be read. One AFC connection per device is kept for
    browsing and reopened after an error; a copy opens its own.
+   usbmuxd reports each device per link, USB or Wi-Fi (`Link`); the registry
+   keeps one row per device with the links that reach it now, and drops the
+   row when the last one goes. libimobiledevice picks USB when both are up.
+5. **Restore** (`restore.rs`). The steps idevicerestore takes for a 32-bit
+   IMG3 device from normal mode: Apple's tickets (`tickets`) first, then
+   EnterRecovery, the APTicket and the personalized iBEC with `go`, auto-boot
+   off, the restore logo, ramdisk, device tree and kernel with `bootx`, then
+   the restored service's StartRestore and its data requests (RootTicket,
+   KernelCache, DeviceTree, NORData, SystemImageData) until StatusMsg 0.
+   `stitch` personalizes an image with its blob as `img3_stitch_component`
+   does. Every image is read and personalized before the device leaves
+   normal mode, and a failure says where it left the device (`Left`).
+   The steps run against a `Restorable`; only the tests' devices implement
+   it.
 
 ## What the window does
 
@@ -115,8 +136,9 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    Stop ends. Manage Backups opens the backups folder.
 5. General ▸ Options: Prefer standard definition videos, Automatically sync,
    Manually manage and Convert with its bit rate are this computer's settings
-   (`device_*` keys); Show when on Wi-Fi shows the device's
-   `EnableWifiConnections`.
+   (`device_*` keys). Show when on Wi-Fi follows the device's
+   `EnableWifiConnections` and writes it (`lockdownd_set_value`) only when
+   the person changes the box.
 6. The Files tab lists the apps that share files and, as a Linux extra, the
    media folders: one opens as any folder, whose path bar starts at the
    device. A device folder lists through `live::use_device_folder` and is
@@ -125,15 +147,23 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 7. A drop or a paste of device items into a local folder copies them off the
    device in a progress window job; opening a device file opens a temporary
    copy.
-8. Held until the owner approves a test on a real device, drawn disabled:
-   restoring the device or a backup, turning encryption on and changing its
-   password, Show when on Wi-Fi and Configure Accessibility (both write the
-   device's settings), and Sync, which writes media into the device's
-   libraries.
+8. Held, drawn disabled: restoring a backup, turning encryption on and
+   changing its password (the owner holds them on a real device; the tests
+   play them), Configure Accessibility (it writes the device's settings), and
+   Sync. Media sync on iOS 7 goes through `com.apple.atc`, whose host side
+   needs Apple's proprietary Grappa handshake and iTunes database hashes; no
+   open implementation exists, so Fushi does not sync media.
+9. A device on Wi-Fi only shows in Locations as on USB: browsing, its page
+   and Back Up Now work the same. Plugging or unplugging the cable changes no
+   row.
 
 ## Check it on a device
 
-1. Run the unit tests: `cargo test idevice`.
+1. Run the unit tests: `cargo test idevice`. They play the held flows
+   against scripted devices: a restore in idevicerestore's order, an unplug
+   at each stage and where it leaves the device, an unsigned build, a failed
+   status; a backup restore with its options and files; encryption on, off
+   and with a wrong password.
 2. With a device plugged in, unlocked and trusting this computer, run the
    opt-in live tests: `cargo test live_ -- --ignored --nocapture`.
    - `live_device` reads the description, the media root, free space and one
@@ -141,6 +171,13 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    - `live_software` reads Apple's catalog and asks whether Apple signs the
      newest release; it sends the device's ECID to Apple.
    - `live_backup` backs up into `FUSHI_BACKUP_DIR`, which it requires.
+   - `live_wifi` turns «Show when on Wi-Fi» on and waits a minute to see the
+     device over Wi-Fi; `live_over_wifi`, with the cable out, waits for it on
+     Wi-Fi only, reads it and backs it up.
+   - `live_restore_dry_run` asks Apple to sign the newest release, reads the
+     recovery images out of the restore image, personalizes the signed ones
+     with their real blobs and walks every restore step against a device that
+     only records them. Nothing reaches the device but lockdownd reads.
 3. Open Fushi and click the device under Locations. Check for Update, Back Up
    Now, then open a media folder from the Files tab, go Back and Forward.
 
@@ -154,6 +191,9 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
   it.
 - A full backup takes about 9 seconds and 15 MB on this device: iOS 7 sends
   `Manifest.mbdb`, `Manifest.plist`, `Status.plist` and flat blobs.
+- Apple signs iOS 7.1.2 with an APTicket and blobs for LLB, iBEC and iBSS
+  only; the other images go unpersonalized. The recovery-mode part of a
+  restore sends 17 MB in 23 steps.
 - No user app on it shares files; the media root holds `DCIM`, `Downloads`,
   `Books`, `PhotoData`, `Purchases`, `Recordings`, `iTunes_Control` and a few
   app folders.

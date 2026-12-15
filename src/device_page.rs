@@ -129,6 +129,26 @@ impl Component for DeviceView {
                 (apps, folders)
             })
         });
+        // Show when on Wi-Fi follows the device's own setting, and writes it only when the person changes the box.
+        let device_wifi = phone.as_ref().map(|phone| phone.settings.wifi);
+        let mut synced = use_state(|| None::<bool>);
+        if let Some(device_wifi) = device_wifi
+            && *synced.peek() != Some(device_wifi)
+        {
+            synced.set(Some(device_wifi));
+            let mut wifi = states.wifi;
+            wifi.set(device_wifi);
+        }
+        let wifi_on = *states.wifi.read();
+        use_task(
+            (self.0.clone(), wifi_on, *synced.read()),
+            (),
+            |(udid, on, device)| {
+                if device.is_some_and(|device| device != on) {
+                    let _ = idevice::set_wifi(&udid, on);
+                }
+            },
+        );
         let done = backing_up.read().is_some();
         let last_backup = use_task(
             (self.0.clone(), *states.backups.read(), done),
@@ -399,9 +419,7 @@ fn general(
     let convert = states.convert;
     let options = vec![
         Checkbox::new(tr!("device-prefer-sd"), states.prefer_sd).into_element(),
-        Checkbox::new(tr!("device-show-wifi", device = device), states.wifi)
-            .disabled(true)
-            .into_element(),
+        Checkbox::new(tr!("device-show-wifi", device = device), states.wifi).into_element(),
         Checkbox::new(tr!("device-auto-sync", device = device), states.auto_sync).into_element(),
         Checkbox::new(tr!("device-manual"), states.manual).into_element(),
         Checkbox::new(tr!("device-convert"), convert).into_element(),

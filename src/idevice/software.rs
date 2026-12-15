@@ -268,6 +268,11 @@ fn guid() -> String {
 
 /// Whether Apple signs `release` for this device today: the read-only first step of a restore.
 pub fn signed(release: &Release, board: &str, chip: Chip) -> io::Result<bool> {
+    signed_in(&ask_apple(release, board, chip)?.0)
+}
+
+/// Apple's whole answer to a signing request for `release` on this device, and the build identity it was for.
+pub fn ask_apple(release: &Release, board: &str, chip: Chip) -> io::Result<(String, Value)> {
     let manifest = zip_entry(&release.firmware_url, "BuildManifest.plist")?;
     let manifest = plist::parse(&manifest).ok_or_else(|| invalid("unreadable build manifest"))?;
     let identity =
@@ -285,7 +290,10 @@ pub fn signed(release: &Release, board: &str, chip: Chip) -> io::Result<bool> {
         user_agent: "InetURL/1.0",
         ..Request::get(TSS)
     })?;
-    signed_in(&String::from_utf8_lossy(&answer))
+    Ok((
+        String::from_utf8_lossy(&answer).into_owned(),
+        identity.clone(),
+    ))
 }
 
 #[cfg(test)]

@@ -11,10 +11,17 @@ use crate::plist::{self, Value};
 
 type Handle = *mut c_void;
 
-/// One USB attach or detach, by UDID.
+/// One attach or detach, by UDID and whether it is over USB or over Wi-Fi (usbmuxd's network devices).
 pub enum Attachment {
-    Attached(String),
-    Detached(String),
+    Attached(String, Link),
+    Detached(String, Link),
+}
+
+/// How usbmuxd reaches a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Link {
+    Usb,
+    Wifi,
 }
 
 #[repr(C)]
@@ -86,6 +93,8 @@ library! {
     instproxy_client_new: fn(Handle, Handle, *mut Handle) -> c_int;
     instproxy_client_free: fn(Handle) -> c_int;
     instproxy_browse: fn(Handle, Handle, *mut Handle) -> c_int;
+    lockdownd_set_value: fn(Handle, *const c_char, *const c_char, Handle) -> c_int;
+    mobilebackup2_send_message: fn(Handle, *const c_char, Handle) -> c_int;
 }
 
 fn library() -> io::Result<&'static Library> {
@@ -177,7 +186,12 @@ pub fn subscribe(heard: fn(Attachment)) -> io::Result<()> {
                 std::mem::transmute::<Handle, fn(Attachment)>(heard),
             )
         };
-        if event.connection != 1 || event.udid.is_null() {
+        let link = match event.connection {
+            1 => Link::Usb,
+            2 => Link::Wifi,
+            _ => return,
+        };
+        if event.udid.is_null() {
             return;
         }
         // SAFETY: a C string for the length of the call.
@@ -185,8 +199,8 @@ pub fn subscribe(heard: fn(Attachment)) -> io::Result<()> {
             .to_string_lossy()
             .into_owned();
         match event.kind {
-            1 => heard(Attachment::Attached(udid)),
-            2 => heard(Attachment::Detached(udid)),
+            1 => heard(Attachment::Attached(udid, link)),
+            2 => heard(Attachment::Detached(udid, link)),
             _ => {}
         }
     }
@@ -213,8 +227,10 @@ impl Device {
         let library = library()?;
         let udid = text(udid)?;
         let mut device = ptr::null_mut();
-        // SAFETY: out-pointer and C string; USB only (IDEVICE_LOOKUP_USBMUX).
-        match unsafe { (library.idevice_new_with_options)(&mut device, udid.as_ptr(), 1 << 1) } {
+        // SAFETY: out-pointer and C string; USB first, else Wi-Fi (IDEVICE_LOOKUP_USBMUX | IDEVICE_LOOKUP_NETWORK).
+        match unsafe {
+            (library.idevice_new_with_options)(&mut device, udid.as_ptr(), 1 << 1 | 1 << 2)
+        } {
             0 => Ok(Device(device)),
             _ => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -271,6 +287,22 @@ impl Lockdown {
         unsafe { from_node(library, node) }
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable lockdownd value"))
     }
+    /// Sets `com.apple.mobile.wireless_lockdown` `EnableWifiConnections`, Finder's «Show this iPhone when on
+    /// Wi-Fi»: the only setting Fushi writes on a device. Needs the session.
+    pub fn set_wifi(&mut self, on: bool) -> io::Result<()> {
+        let library = library()?;
+        let node = to_node(library, &Value::Bool(on))?;
+        // SAFETY: a live client in session, C strings and a node the call takes over.
+        refused(unsafe {
+            (library.lockdownd_set_value)(
+                self.client,
+                c"com.apple.mobile.wireless_lockdown".as_ptr(),
+                c"EnableWifiConnections".as_ptr(),
+                node,
+            )
+        })
+    }
+
     /// Opens the TLS session with this computer's pair record; a device never trusted refuses with
     /// `MISSING_PAIR_RECORD` and nothing is paired.
     pub fn start_session(&mut self) -> io::Result<()> {
@@ -784,6 +816,23 @@ impl Backup2 {
             code => Err(io::Error::other(format!(
                 "mobilebackup2 refused the request ({code})"
             ))),
+        }
+    }
+
+    /// Sends the message `name` with `options` merged in (ChangePassword), not wrapped as a request.
+    pub fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
+        let library = library()?;
+        let name = text(name)?;
+        let options = to_node(library, options)?;
+        // SAFETY: a live client, a C string and a node freed after the call copies it.
+        let code = unsafe {
+            let code = (library.mobilebackup2_send_message)(self.client, name.as_ptr(), options);
+            (library.plist_free)(options);
+            code
+        };
+        match code {
+            0 => Ok(()),
+            code => Err(io::Error::other(format!("mobilebackup2 error {code}"))),
         }
     }
 

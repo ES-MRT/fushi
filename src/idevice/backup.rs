@@ -21,6 +21,10 @@ pub trait Link {
     ) -> io::Result<()>;
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()>;
+    /// A request ("Backup", "Restore") for `udid`, with `options`.
+    fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()>;
+    /// A message with its options merged in ("ChangePassword").
+    fn message(&mut self, name: &str, options: &Value) -> io::Result<()>;
 }
 
 impl Link for super::imobiledevice::Backup2 {
@@ -40,6 +44,12 @@ impl Link for super::imobiledevice::Backup2 {
     }
     fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         super::imobiledevice::Backup2::receive_exact(self, buffer)
+    }
+    fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()> {
+        super::imobiledevice::Backup2::request(self, name, udid, options)
+    }
+    fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
+        super::imobiledevice::Backup2::message(self, name, options)
     }
 }
 
@@ -479,6 +489,57 @@ pub fn made(folder: &Path) -> Option<SystemTime> {
     }
 }
 
+/// Restore Backup…: the device takes back the backup in `root/<udid>`, reading its files from this computer, then
+/// restarts. `password` opens an encrypted backup. Held in the window: it overwrites the device.
+pub fn restore_from(
+    link: &mut dyn Link,
+    root: &Path,
+    udid: &str,
+    password: Option<&str>,
+    progress: &mut dyn FnMut(f64) -> bool,
+) -> io::Result<()> {
+    if !finished(&root.join(udid)) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no finished backup of this device",
+        ));
+    }
+    let mut options = vec![
+        ("RestoreSystemFiles".to_owned(), Value::Bool(false)),
+        ("RestoreDontCopyBackup".to_owned(), Value::Bool(true)),
+        ("RestorePreserveSettings".to_owned(), Value::Bool(true)),
+        ("RemoveItemsNotRestored".to_owned(), Value::Bool(false)),
+    ];
+    if let Some(password) = password {
+        options.push(("Password".to_owned(), Value::String(password.to_owned())));
+    }
+    link.request("Restore", udid, Some(&Value::Dict(options)))?;
+    serve(link, root, progress)
+}
+
+/// Encrypt local backup and Change Password…: `new` alone turns encryption on, `old` alone turns it off, both
+/// change the password. The device checks `old`; a wrong one ends with its own error. Held in the window: it sets a
+/// password on the device.
+pub fn change_password(
+    link: &mut dyn Link,
+    root: &Path,
+    udid: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+) -> io::Result<()> {
+    let mut options = vec![(
+        "TargetIdentifier".to_owned(),
+        Value::String(udid.to_owned()),
+    )];
+    for (key, password) in [("OldPassword", old), ("NewPassword", new)] {
+        if let Some(password) = password {
+            options.push((key.to_owned(), Value::String(password.to_owned())));
+        }
+    }
+    link.message("ChangePassword", &Value::Dict(options))?;
+    serve(link, root, &mut |_| true)
+}
+
 /// Backs up the device with `udid` into `root/<udid>`; `progress` gets the percent done.
 pub fn run(udid: &str, root: &Path, progress: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
     let (mut connection, values) = super::imobiledevice::Backup2::connect(udid)?;
@@ -508,6 +569,7 @@ mod tests {
         incoming: VecDeque<u8>,
         sent: Vec<u8>,
         statuses: Vec<(i64, Option<String>, Option<Value>)>,
+        requests: Vec<(String, Value)>,
     }
 
     impl Link for Script {
@@ -540,6 +602,98 @@ mod tests {
             }
             Ok(())
         }
+        fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()> {
+            let mut pairs = vec![("TargetIdentifier".to_owned(), text(udid))];
+            pairs.extend(
+                options
+                    .cloned()
+                    .map(|options| ("Options".to_owned(), options)),
+            );
+            self.requests.push((name.to_owned(), Value::Dict(pairs)));
+            Ok(())
+        }
+        fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
+            self.requests.push((name.to_owned(), options.clone()));
+            Ok(())
+        }
+    }
+
+    fn end(code: i64, description: &str) -> Value {
+        message(vec![
+            text("DLMessageProcessMessage"),
+            Value::Dict(vec![
+                ("ErrorCode".to_owned(), Value::Int(code)),
+                ("ErrorDescription".to_owned(), text(description)),
+            ]),
+        ])
+    }
+
+    #[test]
+    fn restoring_a_backup_sends_its_files_to_the_device() {
+        let root = scratch("restore");
+        let folder = root.join("UDID");
+        fs::create_dir_all(&folder).unwrap();
+        let status = Value::Dict(vec![("SnapshotState".to_owned(), text("finished"))]);
+        fs::write(folder.join("Status.plist"), plist::to_xml(&status)).unwrap();
+        fs::write(folder.join("Manifest.plist"), b"manifest").unwrap();
+        let mut script = Script::default();
+        script.messages.extend([
+            message(vec![
+                text("DLMessageDownloadFiles"),
+                Value::Array(vec![text("UDID/Manifest.plist")]),
+                Value::Dict(vec![]),
+                Value::Real(30.0),
+            ]),
+            message(vec![text("DLMessageGetFreeDiskSpace")]),
+            end(0, ""),
+        ]);
+        let mut seen = Vec::new();
+        restore_from(&mut script, &root, "UDID", Some("secret"), &mut |percent| {
+            seen.push(percent);
+            true
+        })
+        .unwrap();
+        let (name, sent) = &script.requests[0];
+        assert_eq!(name, "Restore");
+        let options = sent.get("Options").unwrap();
+        assert_eq!(options.get("Password"), Some(&text("secret")));
+        assert_eq!(options.get("RestoreSystemFiles"), Some(&Value::Bool(false)));
+        assert!(script.sent.windows(8).any(|window| window == b"manifest"));
+        assert_eq!(seen, [30.0]);
+        // No finished backup: nothing is asked of the device.
+        let mut nothing = Script::default();
+        assert!(restore_from(&mut nothing, &root, "OTHER", None, &mut |_| true).is_err());
+        assert!(nothing.requests.is_empty());
+        // The device unplugged mid-restore: the restore fails.
+        let mut cut = Script::default();
+        cut.messages
+            .push_back(message(vec![text("DLMessageGetFreeDiskSpace")]));
+        assert!(restore_from(&mut cut, &root, "UDID", None, &mut |_| true).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn encryption_goes_on_and_off_and_a_wrong_password_fails() {
+        let root = scratch("password");
+        let mut on = Script::default();
+        on.messages.push_back(end(0, ""));
+        change_password(&mut on, &root, "UDID", None, Some("new")).unwrap();
+        assert_eq!(on.requests[0].0, "ChangePassword");
+        assert_eq!(on.requests[0].1.get("NewPassword"), Some(&text("new")));
+        assert_eq!(on.requests[0].1.get("OldPassword"), None);
+        assert_eq!(
+            on.requests[0].1.get("TargetIdentifier"),
+            Some(&text("UDID"))
+        );
+        let mut off = Script::default();
+        off.messages.push_back(end(0, ""));
+        change_password(&mut off, &root, "UDID", Some("new"), None).unwrap();
+        assert_eq!(off.requests[0].1.get("NewPassword"), None);
+        let mut wrong = Script::default();
+        wrong.messages.push_back(end(207, "Invalid password"));
+        let error = change_password(&mut wrong, &root, "UDID", Some("guess"), None).unwrap_err();
+        assert!(error.to_string().contains("Invalid password"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn message(parts: Vec<Value>) -> Value {

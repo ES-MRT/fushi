@@ -2,9 +2,16 @@
 //! (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs and never writes to the
 //! device.
 
+// shortcut: restoring a backup and changing its password run only against the device the tests play, held in
+// the window until the owner approves them on a real device.
+#[cfg_attr(not(test), allow(dead_code))]
 pub mod backup;
 mod curl;
 mod imobiledevice;
+// shortcut: restore runs only against the device the tests play; the window holds Restore until the owner
+// approves it on a real device, then it needs a libirecovery `Restorable` and ASR.
+#[cfg_attr(not(test), allow(dead_code))]
+mod restore;
 pub mod software;
 
 use std::collections::HashMap;
@@ -17,6 +24,7 @@ use std::time::Duration;
 use crate::platform::lock;
 use crate::plist;
 pub use imobiledevice::Info;
+pub use imobiledevice::Link;
 use imobiledevice::{Afc, Attachment, Lockdown, Refused};
 
 /// The URI scheme of a device's files, GVfs's: `afc://<udid>/DCIM/100APPLE`.
@@ -40,6 +48,8 @@ pub enum Access {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phone {
     pub udid: String,
+    /// How usbmuxd reaches it now: USB, Wi-Fi or both.
+    pub links: Vec<Link>,
     pub name: String,
     /// lockdownd's `DeviceClass`: "iPhone", "iPad", "iPod".
     pub class: String,
@@ -120,6 +130,7 @@ pub fn access_of(error: &io::Error) -> Access {
 fn describe(udid: &str) -> Phone {
     let mut phone = Phone {
         udid: udid.to_owned(),
+        links: Vec::new(),
         name: String::new(),
         class: String::new(),
         model: String::new(),
@@ -216,8 +227,9 @@ struct Registry {
     folders: std::collections::HashSet<(String, String)>,
     // Devices ejected from the sidebar: hidden until they are plugged in again.
     ejected: Vec<String>,
-    // The devices attached and not detached since, so a describe that ends after an unplug is dropped.
-    attached: std::collections::HashSet<String>,
+    // The devices attached and not detached since, with the links that reach them, so a describe that ends after
+    // an unplug is dropped and a device on USB and Wi-Fi at once is one row.
+    attached: HashMap<String, Vec<Link>>,
     // One AFC connection per device, reused across reads; dropped on its first error.
     files: HashMap<String, Arc<Mutex<Afc>>>,
 }
@@ -250,32 +262,63 @@ fn publish(registry: &mut Registry) {
 fn heard(attachment: Attachment) {
     let mut registry = lock(registry());
     match attachment {
-        Attachment::Attached(udid) => {
-            registry.attached.insert(udid.clone());
+        Attachment::Attached(udid, link) => {
+            let links = registry.attached.entry(udid.clone()).or_default();
+            let first = links.is_empty();
+            if !links.contains(&link) {
+                links.push(link);
+            }
+            let links = links.clone();
             registry.ejected.retain(|ejected| *ejected != udid);
-            std::thread::spawn(move || keep_described(udid));
-        }
-        Attachment::Detached(udid) => {
-            registry.attached.remove(&udid);
-            registry.phones.retain(|phone| phone.udid != udid);
+            // The connection kept for browsing may ride the other link: the next read reopens it on the best one.
             registry.files.remove(&udid);
-            registry.folders.retain(|(on, _)| *on != udid);
-            publish(&mut registry);
+            match first {
+                true => {
+                    std::thread::spawn(move || keep_described(udid));
+                }
+                false => {
+                    set_links(&mut registry, &udid, links);
+                }
+            }
+        }
+        Attachment::Detached(udid, link) => {
+            let links = registry.attached.entry(udid.clone()).or_default();
+            links.retain(|known| *known != link);
+            let left = links.clone();
+            registry.files.remove(&udid);
+            if left.is_empty() {
+                registry.attached.remove(&udid);
+                registry.phones.retain(|phone| phone.udid != udid);
+                registry.folders.retain(|(on, _)| *on != udid);
+            }
+            set_links(&mut registry, &udid, left);
         }
     }
 }
 
 // Describes `device`, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
 // attached: a locked device shows its files once the person unlocks it.
+fn set_links(registry: &mut Registry, udid: &str, links: Vec<Link>) {
+    for phone in registry
+        .phones
+        .iter_mut()
+        .filter(|phone| phone.udid == udid)
+    {
+        phone.links = links.clone();
+    }
+    publish(registry);
+}
+
 fn keep_described(udid: String) {
     loop {
-        let phone = describe(&udid);
+        let mut phone = describe(&udid);
         let waiting = matches!(phone.access, Access::Locked | Access::NotTrusted);
         {
             let mut registry = lock(registry());
-            if !registry.attached.contains(&udid) {
+            let Some(links) = registry.attached.get(&udid) else {
                 return;
-            }
+            };
+            phone.links = links.clone();
             if !registry.phones.contains(&phone) {
                 registry.phones.retain(|known| known.udid != phone.udid);
                 registry.phones.push(phone);
@@ -428,6 +471,24 @@ pub fn last_backup(udid: &str) -> Option<std::time::SystemTime> {
     backup::made(&backups_root().join(udid))
 }
 
+/// Turns Finder's «Show this iPhone when on Wi-Fi» on or off on the device, then reads its settings again.
+pub fn set_wifi(udid: &str, on: bool) -> io::Result<()> {
+    let mut lockdown = Lockdown::connect(&ready(udid)?.udid)?;
+    lockdown.start_session()?;
+    lockdown.set_wifi(on)?;
+    let settings = settings(&mut lockdown);
+    let mut registry = lock(registry());
+    for phone in registry
+        .phones
+        .iter_mut()
+        .filter(|phone| phone.udid == udid)
+    {
+        phone.settings = settings.clone();
+    }
+    publish(&mut registry);
+    Ok(())
+}
+
 /// The apps that share files with this computer, as bundle id and name, by name.
 pub fn shared_apps(udid: &str) -> io::Result<Vec<(String, String)>> {
     imobiledevice::shared_apps(&ready(udid)?.udid)
@@ -440,27 +501,23 @@ pub fn latest_release(udid: &str) -> io::Result<software::Release> {
 
 /// Whether Apple signs `release` for this device today; reads the device's board and ECID, writes nothing.
 pub fn release_signed(udid: &str, release: &software::Release) -> io::Result<bool> {
+    let (board, chip) = chip(udid)?;
+    software::signed(release, &board, chip)
+}
+
+// The device's board and ECID, for a signing request.
+fn chip(udid: &str) -> io::Result<(String, software::Chip)> {
     let mut lockdown = Lockdown::connect(&ready(udid)?.udid)?;
     lockdown.start_session()?;
+    let missing = |key: &str| io::Error::new(io::ErrorKind::InvalidData, format!("no {key}"));
     let board = match lockdown.value(None, Some("HardwareModel"))? {
         plist::Value::String(board) => board,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "no HardwareModel",
-            ));
-        }
+        _ => return Err(missing("HardwareModel")),
     };
-    let ecid = match lockdown.value(None, Some("UniqueChipID"))? {
-        plist::Value::Int(ecid) => ecid as u64,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "no UniqueChipID",
-            ));
-        }
-    };
-    software::signed(release, &board, software::Chip { ecid })
+    match lockdown.value(None, Some("UniqueChipID"))? {
+        plist::Value::Int(ecid) => Ok((board, software::Chip { ecid: ecid as u64 })),
+        _ => Err(missing("UniqueChipID")),
+    }
 }
 
 /// The info of one path.
@@ -680,6 +737,78 @@ mod live_software {
         println!(
             "Apple signs iOS {} for {}: {signed}",
             release.version, phone.model
+        );
+    }
+
+    /// Opt-in, and it writes one setting: turns the device's «Show when on Wi-Fi» on, as its owner asked, and reads
+    /// it back: `cargo test live_wifi -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_wifi() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watch = super::watch(move |phones| {
+            let _ = sender.send(phones);
+        });
+        let phone = receiver
+            .iter()
+            .flatten()
+            .find(|phone| !phone.model.is_empty())
+            .unwrap();
+        println!("before: {} over {:?}", phone.settings.wifi, phone.links);
+        super::set_wifi(&phone.udid, true).unwrap();
+        let after = super::phone(&phone.udid).unwrap();
+        println!("after: {}", after.settings.wifi);
+        assert!(after.settings.wifi);
+        // usbmuxd finds it on the network in a while when this computer and the device share one.
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(60) {
+            if super::phone(&phone.udid)
+                .is_some_and(|phone| phone.links.contains(&super::Link::Wifi))
+            {
+                println!("also over Wi-Fi after {:?}", started.elapsed());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        println!("not seen over Wi-Fi in 60 s");
+    }
+
+    /// Opt-in, with the device off USB and on this computer's Wi-Fi: waits up to five minutes for it over Wi-Fi,
+    /// then reads its root and free space and backs it up into `FUSHI_BACKUP_DIR`: `FUSHI_BACKUP_DIR=<folder>
+    /// cargo test live_over_wifi -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_over_wifi() {
+        assert!(
+            std::env::var_os("FUSHI_BACKUP_DIR").is_some(),
+            "set FUSHI_BACKUP_DIR"
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watch = super::watch(move |phones| {
+            let _ = sender.send(phones);
+        });
+        let started = std::time::Instant::now();
+        let phone = receiver
+            .iter()
+            .take_while(|_| started.elapsed() < std::time::Duration::from_secs(300))
+            .flatten()
+            .find(|phone| phone.links == [super::Link::Wifi] && !phone.model.is_empty())
+            .expect("the device over Wi-Fi only");
+        println!(
+            "over Wi-Fi after {:?}: {:?}",
+            started.elapsed(),
+            phone.access
+        );
+        let root = super::list(&phone.udid, "/").unwrap();
+        println!(
+            "root: {} entries, free: {:?}",
+            root.len(),
+            super::free_space(&phone.udid)
+        );
+        super::back_up(&phone.udid, &mut |_| true).unwrap();
+        println!(
+            "backup finished: {:?}",
+            super::last_backup(&phone.udid).is_some()
         );
     }
 
