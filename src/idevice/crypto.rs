@@ -706,26 +706,7 @@ pub fn pem(text: &[u8]) -> Option<Vec<u8>> {
     let body_start = begin + text[begin..].iter().position(|&b| b == b'\n')? + 1;
     let body = &text[body_start..];
     let body = &body[..find(body, b"-----END")?];
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    for &c in body {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
+    crate::plist::unbase64(std::str::from_utf8(body).ok()?)
 }
 
 const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
@@ -988,9 +969,7 @@ acc7836cb9c4c8f1a84e4cccc39a827f";
         assert_eq!(cert.e, vec![1, 0, 1]);
 
         let t = digest_info_sha256(&sha256(b"abc"));
-        let start = std::time::Instant::now();
         let sig = key.sign(&t).unwrap();
-        println!("2048-bit sign: {:?}", start.elapsed());
         assert_eq!(sig, h(SIG));
         let block = cert.raw(&sig);
         assert_eq!(&block[..2], &[0, 1]);

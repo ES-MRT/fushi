@@ -236,8 +236,6 @@ mod tests {
                 Value::dict([
                     ("ConnectionType", "USB".into()),
                     ("DeviceID", Value::Int(12)),
-                    ("LocationID", Value::Int(336592896)),
-                    ("ProductID", Value::Int(4759)),
                     (
                         "SerialNumber",
                         "0123456789abcdef0123456789abcdef01234567".into(),
@@ -259,11 +257,6 @@ mod tests {
             ),
         ]);
         assert!(!device(&wifi).unwrap().usb);
-    }
-
-    #[test]
-    fn the_port_goes_in_network_order() {
-        assert_eq!(62078u16.swap_bytes(), 0x7EF2);
     }
 
     #[test]

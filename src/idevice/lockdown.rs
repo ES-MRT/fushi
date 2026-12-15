@@ -36,12 +36,9 @@ pub fn refusal(error: &io::Error) -> Option<&str> {
         .map(|refused| refused.0.as_str())
 }
 
-trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
-
 /// A connection to lockdownd, plain until a session turns TLS on.
 pub struct Lockdown {
-    stream: Box<dyn Stream>,
+    stream: ServiceStream,
 }
 
 /// One message: a 4-byte big-endian length, then an XML plist.
@@ -137,37 +134,20 @@ impl Lockdown {
         if reply.bool("EnableSessionSSL") != Some(true) {
             return Ok(plain);
         }
-        let pem = |key: &str| {
-            pair.data(key)
-                .and_then(crypto::pem)
-                .ok_or_else(|| missing(key))
-        };
-        let certificate = pem("HostCertificate")?;
-        let key = crypto::private_key(&pem("HostPrivateKey")?)
-            .ok_or_else(|| missing("HostPrivateKey"))?;
-        let device = pem("DeviceCertificate")?;
-        let tls = Tls::connect(plain.stream, &certificate, &key, &device)?;
         Ok(Lockdown {
-            stream: Box::new(tls),
+            stream: Box::new(tls_over(plain.stream, pair)?),
         })
     }
 
     /// StartService for one of `ALLOWED`: the device port it listens on and whether that port speaks TLS.
-    pub fn start_service(
-        &mut self,
-        service: &str,
-        escrow: Option<&[u8]>,
-    ) -> io::Result<(u16, bool)> {
+    pub fn start_service(&mut self, service: &str) -> io::Result<(u16, bool)> {
         if !ALLOWED.contains(&service) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Fushi does not start this service",
             ));
         }
-        let mut fields = vec![("Service".to_owned(), Value::from(service))];
-        if let Some(bag) = escrow {
-            fields.push(("EscrowBag".to_owned(), Value::Data(bag.to_vec())));
-        }
+        let fields = vec![("Service".to_owned(), Value::from(service))];
         let reply = self.request("StartService", fields)?;
         let port = reply.int("Port").ok_or_else(|| missing("Port"))?;
         Ok((port as u16, reply.bool("EnableServiceSSL") == Some(true)))
@@ -176,6 +156,23 @@ impl Lockdown {
 
 fn missing(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("missing {what}"))
+}
+
+// TLS over `stream` with the pair record's host certificate and key, the device pinned to its certificate.
+fn tls_over<S: Read + Write>(stream: S, pair: &Value) -> io::Result<Tls<S>> {
+    let pem = |key: &str| {
+        pair.data(key)
+            .and_then(crypto::pem)
+            .ok_or_else(|| missing(key))
+    };
+    let key =
+        crypto::private_key(&pem("HostPrivateKey")?).ok_or_else(|| missing("HostPrivateKey"))?;
+    Tls::connect(
+        stream,
+        &pem("HostCertificate")?,
+        &key,
+        &pem("DeviceCertificate")?,
+    )
 }
 
 /// The stream type a service connection is, plain or over TLS.
@@ -191,25 +188,13 @@ pub fn service(device: i64, udid: &str, service: &str) -> io::Result<ServiceStre
     let pair = usbmux::pair_record(udid)?;
     let buid = usbmux::buid()?;
     let mut session = Lockdown::connect(device)?.start_session(&pair, &buid)?;
-    let (port, tls) = session.start_service(service, None)?;
+    let (port, tls) = session.start_service(service)?;
     drop(session);
     let stream: UnixStream = usbmux::connect(device, port)?;
-    if !tls {
-        return Ok(Box::new(stream));
+    match tls {
+        true => Ok(Box::new(tls_over(stream, &pair)?)),
+        false => Ok(Box::new(stream)),
     }
-    let pem = |key: &str| {
-        pair.data(key)
-            .and_then(crypto::pem)
-            .ok_or_else(|| missing(key))
-    };
-    let key =
-        crypto::private_key(&pem("HostPrivateKey")?).ok_or_else(|| missing("HostPrivateKey"))?;
-    Ok(Box::new(Tls::connect(
-        stream,
-        &pem("HostCertificate")?,
-        &key,
-        &pem("DeviceCertificate")?,
-    )?))
 }
 
 #[cfg(test)]

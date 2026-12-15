@@ -48,7 +48,7 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    session needs; they work for the logged-in user, without root.
 3. **lockdownd** (`lockdown.rs`), port 62078. Each message is a 4-byte
    big-endian length and an XML plist. Before a session it answers
-   `DeviceName`, `DeviceClass` and `ProductVersion`. `StartSession` with the
+   `DeviceName` and `ProductVersion`. `StartSession` with the
    pair record's `HostID` and the system BUID turns TLS on; in the session
    Fushi reads `ProductType`, `com.apple.disk_usage` and the battery level,
    then `StartService` for `com.apple.afc` gives a port. `ALLOWED` names the
@@ -67,7 +67,7 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    FileClose. The write operations exist only under `cfg(test)`, for the live
    test below.
 6. **The registry** (`idevice/mod.rs`). One thread listens to usbmuxd and
-   describes each device as it attaches: its name and kind, and whether it
+   describes each device as it attaches: its name, and whether it
    can be read (`Access`: ready, not trusted, locked, disconnected). A locked
    or untrusted device is described again every 3 seconds until it can be
    read. One AFC connection per device is kept for browsing and reopened after

@@ -44,8 +44,6 @@ pub struct Phone {
     /// usbmuxd's number for this attachment.
     pub id: i64,
     pub name: String,
-    /// `iPhone`, `iPad` or `iPod`.
-    pub class: String,
     /// The model identifier (`iPhone3,1`); empty until a session reads it.
     pub model: String,
     pub version: String,
@@ -117,7 +115,6 @@ fn describe(device: &usbmux::Device) -> Phone {
         udid: device.udid.clone(),
         id: device.id,
         name: String::new(),
-        class: String::new(),
         model: String::new(),
         version: String::new(),
         access: Access::Ready,
@@ -144,7 +141,6 @@ fn describe(device: &usbmux::Device) -> Phone {
         }
     };
     phone.name = text(&mut plain, None, "DeviceName");
-    phone.class = text(&mut plain, None, "DeviceClass");
     phone.version = text(&mut plain, None, "ProductVersion");
     let session = usbmux::pair_record(&device.udid)
         .and_then(|pair| plain.start_session(&pair, &usbmux::buid()?));
@@ -224,8 +220,10 @@ fn watch_usbmuxd() {
                         .map(|p| p.udid.clone())
                         .collect();
                     registry.phones.retain(|phone| phone.id != id);
-                    gone.iter()
-                        .for_each(|udid| drop(registry.files.remove(udid)));
+                    for udid in &gone {
+                        registry.files.remove(udid);
+                        registry.folders.retain(|(on, _)| on != udid);
+                    }
                     publish(&mut registry);
                 }
             }
@@ -305,6 +303,7 @@ fn shown(registry: &Registry) -> Vec<Phone> {
 pub fn eject(udid: &str) {
     let mut registry = lock(registry());
     registry.files.remove(udid);
+    registry.folders.retain(|(on, _)| on != udid);
     registry.ejected.push(udid.to_owned());
     publish(&mut registry);
 }
@@ -575,7 +574,7 @@ mod tests {
             .find(|device| device.usb)
             .expect("a device on USB");
         let phone = describe(&device);
-        println!("{} iOS {} {:?}", phone.class, phone.version, phone.access);
+        println!("{} iOS {} {:?}", phone.model, phone.version, phone.access);
         assert_eq!(
             phone.access,
             Access::Ready,
