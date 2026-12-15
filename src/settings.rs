@@ -132,6 +132,8 @@ pub struct Preferences {
     pub sidebar_tags_open: bool,
     pub sidebar_computer: bool,
     pub sidebar_external_disks: bool,
+    /// «CDs, DVDs, and iOS Devices»: iPhones, iPads and iPods on USB.
+    pub sidebar_ios_devices: bool,
     pub sidebar_connected_servers: bool,
     pub sidebar_trash: bool,
     pub sidebar_recent_tags: bool,
@@ -199,6 +201,7 @@ impl Default for Preferences {
             sidebar_tags_open: true,
             sidebar_computer: false,
             sidebar_external_disks: true,
+            sidebar_ios_devices: true,
             sidebar_connected_servers: true,
             sidebar_trash: true,
             sidebar_recent_tags: true,
@@ -1466,7 +1469,12 @@ fn sidebar_pane() -> VStack {
                     "sidebar_external_disks",
                     d.sidebar_external_disks,
                 ),
-                off(tr!("cds-dvds-ios").into(), Symbol::OpticalDisc, true).into_element(),
+                item(
+                    tr!("cds-dvds-ios").into(),
+                    Symbol::OpticalDisc,
+                    "sidebar_ios_devices",
+                    d.sidebar_ios_devices,
+                ),
                 off(tr!("bonjour-computers").into(), Symbol::Bonjour, true).into_element(),
                 item(
                     tr!("connected-servers").into(),

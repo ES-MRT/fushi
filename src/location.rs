@@ -42,9 +42,11 @@ pub enum Scheme {
     Davs,
     Mtp,
     Archive,
+    /// An iPhone, iPad or iPod's media folder, which Fushi reads itself (`crate::idevice`).
+    Afc,
 }
 
-const SCHEMES: [(&str, Scheme); 7] = [
+const SCHEMES: [(&str, Scheme); 8] = [
     ("smb", Scheme::Smb),
     ("sftp", Scheme::Sftp),
     ("ftp", Scheme::Ftp),
@@ -52,6 +54,7 @@ const SCHEMES: [(&str, Scheme); 7] = [
     ("davs", Scheme::Davs),
     ("mtp", Scheme::Mtp),
     ("archive", Scheme::Archive),
+    (crate::idevice::SCHEME, Scheme::Afc),
 ];
 
 // GIO's names for the virtual places, and their short forms.
@@ -131,6 +134,15 @@ impl Location {
             Location::AllTags => tr!("all-tags").to_owned(),
             Location::Network => tr!("network").to_owned(),
             Location::Applications => tr!("applications").to_owned(),
+            // A device's root is named by the device, as Finder names it.
+            Location::Remote(remote) if remote.scheme == Scheme::Afc => {
+                self.file_name().unwrap_or_else(|| {
+                    crate::idevice::phone(remote.authority())
+                        .map(|phone| phone.name)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| tr!("ios-device").to_owned())
+                })
+            }
             Location::Remote(remote) => self
                 .file_name()
                 .unwrap_or_else(|| remote.authority().to_owned()),
@@ -144,10 +156,10 @@ impl Location {
                 .parent()
                 .map(|parent| Location::Local(parent.to_path_buf())),
             Location::Remote(remote) => {
-                let cut = remote
-                    .uri
-                    .rfind('/')
-                    .filter(|&cut| cut > remote.root_end())?;
+                // A device's root is its media folder, so a folder in it has that root as its parent; a share's
+                // first folder is its root.
+                let root = remote.root_end() + usize::from(remote.scheme != Scheme::Afc);
+                let cut = remote.uri.rfind('/').filter(|&cut| cut >= root)?;
                 Some(Location::Remote(Remote {
                     scheme: remote.scheme,
                     uri: remote.uri[..cut].to_owned(),
@@ -186,6 +198,29 @@ impl Location {
         }
     }
 
+    /// The device's UDID and the decoded path (`/` at its root) of a folder on an iOS device.
+    pub fn on_device(&self) -> Option<(&str, String)> {
+        let Location::Remote(remote) = self else {
+            return None;
+        };
+        let path = match &remote.uri[remote.root_end()..] {
+            "" => "/".to_owned(),
+            path => decode(path),
+        };
+        (remote.scheme == Scheme::Afc).then(|| (remote.authority(), path))
+    }
+
+    /// The item `name` inside this remote folder.
+    pub fn remote_child(&self, name: &str) -> Option<Location> {
+        let Location::Remote(remote) = self else {
+            return None;
+        };
+        Some(Location::Remote(Remote {
+            scheme: remote.scheme,
+            uri: format!("{}/{}", remote.uri, encode(name)),
+        }))
+    }
+
     pub fn as_local(&self) -> Option<&Path> {
         match self {
             Location::Local(path) => Some(path),
@@ -195,6 +230,14 @@ impl Location {
 }
 
 impl Remote {
+    /// The media folder's root of the iOS device with `udid`.
+    pub fn device(udid: &str) -> Remote {
+        Remote {
+            scheme: Scheme::Afc,
+            uri: format!("{}://{udid}", crate::idevice::SCHEME),
+        }
+    }
+
     /// The byte where the path after `scheme://authority` starts.
     fn root_end(&self) -> usize {
         let start = self.uri.find("://").map_or(0, |at| at + 3);
@@ -240,6 +283,17 @@ pub fn migrated<V>(old: BTreeMap<PathBuf, V>) -> BTreeMap<Location, V> {
             (location, value)
         })
         .collect()
+}
+
+/// The device item a path stands for: a listed item's `afc://` path, or the same after the pasteboard or a drag took it
+/// through a file URL (`/cwd/afc:/<udid>/DCIM`).
+pub fn device_item(path: &Path) -> Option<Location> {
+    let text = path.to_string_lossy();
+    let marker = format!("{}:/", crate::idevice::SCHEME);
+    let at = text.find(&marker)?;
+    let rest = text[at + marker.len()..].trim_start_matches('/');
+    Location::parse(&format!("{}://{rest}", crate::idevice::SCHEME))
+        .filter(|item| item.on_device().is_some())
 }
 
 // Read once: on macOS each read runs `scutil`.
@@ -381,6 +435,40 @@ mod tests {
             assert_eq!(location.to_uri(), uri);
             assert_eq!(Location::parse(uri), Some(location));
         }
+    }
+
+    #[test]
+    fn a_device_item_survives_a_trip_through_a_file_url() {
+        let photo = Location::parse("afc://ab12/DCIM/IMG%201.JPG").unwrap();
+        for path in [
+            "afc://ab12/DCIM/IMG%201.JPG",
+            "/Users/ana/afc:/ab12/DCIM/IMG%201.JPG",
+        ] {
+            assert_eq!(device_item(Path::new(path)), Some(photo.clone()), "{path}");
+        }
+        assert_eq!(device_item(Path::new("/home/ana/fotos")), None);
+    }
+
+    #[test]
+    fn a_device_location_gives_its_udid_and_decoded_path() {
+        let root = Location::parse("afc://0123abcd/").unwrap();
+        assert_eq!(root, remote(Scheme::Afc, "afc://0123abcd").unwrap());
+        assert_eq!(root.on_device(), Some(("0123abcd", "/".to_owned())));
+        let photos = root
+            .remote_child("DCIM")
+            .unwrap()
+            .remote_child("100 APPLE")
+            .unwrap();
+        assert_eq!(photos.to_uri(), "afc://0123abcd/DCIM/100%20APPLE");
+        assert_eq!(
+            photos.on_device(),
+            Some(("0123abcd", "/DCIM/100 APPLE".to_owned()))
+        );
+        assert_eq!(photos.parent().and_then(|dcim| dcim.parent()), Some(root));
+        assert_eq!(
+            remote(Scheme::Smb, "smb://srv/share").unwrap().on_device(),
+            None
+        );
     }
 
     #[test]

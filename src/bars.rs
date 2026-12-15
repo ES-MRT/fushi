@@ -29,6 +29,13 @@ pub fn path_bar(
             .into_iter()
             .map(Location::Local)
             .collect(),
+        // A device folder's path starts at the device, as Finder's.
+        None if current.on_device().is_some() => {
+            let mut chain: Vec<Location> =
+                std::iter::successors(Some(current.clone()), Location::parent).collect();
+            chain.reverse();
+            chain
+        }
         None => vec![current.clone()],
     };
     ancestors.extend(trail.into_iter().map(Location::Local));
@@ -51,6 +58,9 @@ pub fn path_bar(
                     }
                     Location::Network => control.item(Symbol::Network, tr!("network")),
                     Location::Applications => control.item(Symbol::AppStore, tr!("applications")),
+                    _ if location.on_device().is_some_and(|(_, path)| path == "/") => {
+                        control.item(Symbol::Phone, location.display_name())
+                    }
                     _ => control.item(Symbol::Folder, location.display_name()),
                 };
             };

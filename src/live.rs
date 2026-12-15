@@ -13,6 +13,8 @@ use bk::app::{Publisher, use_published};
 use bk::prelude::*;
 
 use crate::folder::{self, Item};
+use crate::idevice::{self, Access, Phone};
+use crate::location::Location;
 use crate::platform::{self, Volume, Watcher, lock};
 use crate::pool::{self, Priority};
 use crate::{search, tags};
@@ -95,6 +97,64 @@ pub fn use_applications(shown: bool, revision: u64) -> State<Vec<PathBuf>> {
         true => platform::installed_apps(),
         false => Vec::new(),
     })
+}
+
+/// The iOS devices on USB, kept current by usbmuxd's attach and detach messages while the component lives.
+pub fn use_phones() -> State<Vec<Phone>> {
+    let handle = use_hook(|| Rc::new(RefCell::new(None::<idevice::Watch>)));
+    let slot = handle.clone();
+    use_published(Vec::new(), move |publisher| {
+        *slot.borrow_mut() = Some(idevice::watch(move |phones| publisher.send(phones)));
+    })
+}
+
+/// A folder on an iOS device as a window shows it: its items, or why they cannot be read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceFolder {
+    Loading,
+    Items(Location, Vec<Item>),
+    Failed(Location, Access),
+}
+
+/// The items of `folder` on its device, listed off the UI thread when the folder, hidden items, `revision` or the
+/// devices change: an eject or an unplug shows at once.
+pub fn use_device_folder(
+    folder: Option<Location>,
+    hidden: bool,
+    revision: (u64, Vec<Phone>),
+) -> State<DeviceFolder> {
+    use_task(
+        (folder, hidden, revision),
+        DeviceFolder::Loading,
+        |(folder, hidden, _)| {
+            let Some((udid, path)) = folder.as_ref().and_then(Location::on_device) else {
+                return DeviceFolder::Loading;
+            };
+            let folder = folder.clone().unwrap();
+            let Some(phone) = idevice::phone(udid) else {
+                return DeviceFolder::Failed(folder, Access::Disconnected);
+            };
+            if phone.access != Access::Ready {
+                return DeviceFolder::Failed(folder, phone.access);
+            }
+            match idevice::list(udid, &path) {
+                Ok(entries) => {
+                    let items = entries
+                        .into_iter()
+                        .filter(|entry| hidden || !entry.name.starts_with('.'))
+                        .filter_map(|entry| folder::device_item(&folder, entry))
+                        .collect();
+                    DeviceFolder::Items(folder, items)
+                }
+                Err(error) => DeviceFolder::Failed(folder, idevice::access_of(&error)),
+            }
+        },
+    )
+}
+
+/// The bytes free on the device with `udid`, read off the UI thread when it or `count` changes.
+pub fn use_device_free_space(udid: Option<String>, count: usize) -> State<Option<u64>> {
+    use_task((udid, count), None, |(udid, _)| idevice::free_space(&udid?))
 }
 
 /// Whether `path` lies on a volume that did not answer its last probe.

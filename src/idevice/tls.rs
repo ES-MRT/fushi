@@ -22,7 +22,6 @@ const CLIENT_KEY_EXCHANGE: u8 = 16;
 const FINISHED: u8 = 20;
 
 const TLS10: u16 = 0x0301;
-const TLS11: u16 = 0x0302;
 const TLS12: u16 = 0x0303;
 // TLS_RSA_WITH_AES_128_CBC_SHA and TLS_RSA_WITH_AES_256_CBC_SHA, which every SecureTransport since iOS 3 speaks.
 const SUITES: [(u16, usize); 2] = [(0x002F, 16), (0x0035, 32)];
@@ -295,11 +294,6 @@ impl<S: Read + Write> Tls<S> {
             };
         }
         Ok((header[0], body))
-    }
-
-    /// Sends close_notify; the connection under it stays open.
-    pub fn close(&mut self) -> io::Result<()> {
-        self.send_record(ALERT, &[1, 0])
     }
 }
 

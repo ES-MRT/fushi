@@ -77,7 +77,9 @@ pub fn sidebar(
     place: State<Location>,
     volumes: &[platform::Volume],
     user_favorites: &[PathBuf],
+    phones: &[crate::idevice::Phone],
     on_eject: Callback<platform::Volume, ()>,
+    on_eject_phone: Callback<String, ()>,
     on_drop: Callback<(Location, Vec<PathBuf>), ()>,
     on_menu: Callback<(String, Location), ()>,
 ) -> Sidebar {
@@ -217,6 +219,21 @@ pub fn sidebar(
             false => row,
         }
     });
+    // Finder lists an iPhone, iPad or iPod under Locations with an Eject button, per «CDs, DVDs, and iOS Devices».
+    let devices = phones
+        .iter()
+        .filter(|_| preferences.sidebar_ios_devices)
+        .map(|phone| {
+            let location = Location::Remote(crate::location::Remote::device(&phone.udid));
+            let name = location.display_name();
+            let (udid, on_eject) = (phone.udid.clone(), on_eject_phone.clone());
+            SidebarItem::new(name)
+                .symbol(Symbol::Phone)
+                .style(gray_symbol)
+                .tag(place, location)
+                .on_eject(move |_| on_eject.call(udid.clone()))
+        })
+        .collect::<Vec<_>>();
     let tags: Vec<SidebarItem> = preferences
         .sidebar_tags()
         .into_iter()
@@ -272,6 +289,7 @@ pub fn sidebar(
         .chain(computer)
         .chain(disks.into_iter().map(row))
         .chain(drives)
+        .chain(devices)
         .chain(trash.into_iter().map(row));
     // Finder 27 puts Recents first, outside any section (docs/finder-window.md, "Rows in order").
     Sidebar::new()

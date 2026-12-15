@@ -1,6 +1,6 @@
 //! iPhone, iPad and iPod touch over USB, from scratch: usbmuxd, lockdownd with its TLS session, and AFC, the same on
-//! Linux and macOS (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs, and the
-//! only write it has is a new folder or file that nothing else holds (the opt-in live test's).
+//! Linux and macOS (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs, and its
+//! build has no write to the device at all (only the opt-in live test writes, inside its own folder).
 
 pub mod afc;
 mod crypto;
@@ -31,6 +31,8 @@ pub enum Access {
     NotTrusted,
     /// The device wants its passcode first.
     Locked,
+    /// It was unplugged or ejected.
+    Disconnected,
     /// Anything else, by its message.
     Failed(String),
 }
@@ -51,13 +53,6 @@ pub struct Phone {
     /// Bytes on the data partition and free on it.
     pub capacity: Option<(u64, u64)>,
     pub battery: Option<i64>,
-}
-
-impl Phone {
-    /// The URI of the media folder's root.
-    pub fn uri(&self) -> String {
-        format!("{SCHEME}://{}", self.udid)
-    }
 }
 
 /// The access an error means.
@@ -139,6 +134,10 @@ type Subscriber = Weak<dyn Fn(Vec<Phone>) + Send + Sync>;
 struct Registry {
     phones: Vec<Phone>,
     subscribers: Vec<Subscriber>,
+    // The folders listings found, by device and path: an icon is drawn from the path alone.
+    folders: std::collections::HashSet<(String, String)>,
+    // Devices ejected from the sidebar: hidden until they are plugged in again.
+    ejected: Vec<String>,
     // One AFC connection per device, reused across reads; dropped on its first error.
     files: HashMap<String, Arc<Mutex<Afc<ServiceStream>>>>,
 }
@@ -152,7 +151,7 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 fn publish(registry: &mut Registry) {
-    let phones = registry.phones.clone();
+    let phones = shown(registry);
     registry.subscribers.retain(|subscriber| {
         subscriber
             .upgrade()
@@ -171,6 +170,7 @@ fn watch_usbmuxd() {
                         let phone = describe(&device);
                         let mut registry = lock(registry());
                         registry.phones.retain(|known| known.udid != phone.udid);
+                        registry.ejected.retain(|udid| *udid != phone.udid);
                         registry.phones.push(phone);
                         publish(&mut registry);
                     });
@@ -209,24 +209,40 @@ fn watch_usbmuxd() {
     }
 }
 
+/// Keeps a `watch` going while it lives.
+pub type Watch = Arc<dyn Fn(Vec<Phone>) + Send + Sync>;
+
 /// Calls `changed` with every device now and on each change while the returned handle lives.
-pub fn watch(
-    changed: impl Fn(Vec<Phone>) + Send + Sync + 'static,
-) -> Arc<dyn Fn(Vec<Phone>) + Send + Sync> {
-    let changed: Arc<dyn Fn(Vec<Phone>) + Send + Sync> = Arc::new(changed);
+pub fn watch(changed: impl Fn(Vec<Phone>) + Send + Sync + 'static) -> Watch {
+    let changed: Watch = Arc::new(changed);
     let mut registry = lock(registry());
-    changed(registry.phones.clone());
+    changed(shown(&registry));
     registry.subscribers.push(Arc::downgrade(&changed));
     changed
 }
 
 /// The device with `udid`, if it is attached.
 pub fn phone(udid: &str) -> Option<Phone> {
-    lock(registry())
+    shown(&lock(registry()))
+        .into_iter()
+        .find(|phone| phone.udid == udid)
+}
+
+fn shown(registry: &Registry) -> Vec<Phone> {
+    registry
         .phones
         .iter()
-        .find(|phone| phone.udid == udid)
+        .filter(|phone| !registry.ejected.contains(&phone.udid))
         .cloned()
+        .collect()
+}
+
+/// Finder's Eject for a device: its connection closes and it leaves the sidebar until it is plugged in again.
+pub fn eject(udid: &str) {
+    let mut registry = lock(registry());
+    registry.files.remove(udid);
+    registry.ejected.push(udid.to_owned());
+    publish(&mut registry);
 }
 
 /// Runs `work` on the device's AFC connection, opening one if needed; an error drops it so the next call reconnects.
@@ -275,7 +291,7 @@ pub struct Entry {
 
 /// The entries of `path` (absolute, from the media root), each with its info.
 pub fn list(udid: &str, path: &str) -> io::Result<Vec<Entry>> {
-    with_files(udid, |files| {
+    let entries = with_files(udid, |files| {
         let names = files.read_dir(path)?;
         Ok(names
             .into_iter()
@@ -283,8 +299,22 @@ pub fn list(udid: &str, path: &str) -> io::Result<Vec<Entry>> {
                 let info = files.info(&join(path, &name)).ok()?;
                 Some(Entry { name, info })
             })
-            .collect())
-    })
+            .collect::<Vec<_>>())
+    })?;
+    let folders = entries
+        .iter()
+        .filter(|entry| entry.info.is_dir)
+        .map(|entry| (udid.to_owned(), join(path, &entry.name)));
+    lock(registry()).folders.extend(folders);
+    Ok(entries)
+}
+
+/// Whether a listing found `path` on the device to be a folder.
+pub fn is_folder(udid: &str, path: &str) -> bool {
+    path == "/"
+        || lock(registry())
+            .folders
+            .contains(&(udid.to_owned(), path.to_owned()))
 }
 
 /// The info of one path.

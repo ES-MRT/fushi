@@ -1418,6 +1418,13 @@ impl Abilities {
         restore: true,
         tags: false,
     };
+    /// An iOS device's media folder: Fushi reads and copies from it only.
+    pub const READ_ONLY: Self = Self {
+        write: false,
+        trash: false,
+        restore: false,
+        tags: false,
+    };
 }
 
 /// What the context menus read from the window: the place's abilities, how many items the clipboard

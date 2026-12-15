@@ -10,8 +10,6 @@ mod folder_style;
 mod format;
 mod go_to;
 mod icons;
-// Only the opt-in live test calls it until the sidebar and the device folders land.
-#[allow(dead_code)]
 mod idevice;
 mod info;
 mod live;

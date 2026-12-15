@@ -85,6 +85,31 @@ pub fn found_at(path: &Path) -> Option<Item> {
     )
 }
 
+/// An entry of a folder on an iOS device, its path the entry's `afc://` URI.
+pub fn device_item(
+    folder: &crate::location::Location,
+    entry: crate::idevice::Entry,
+) -> Option<Item> {
+    let path = PathBuf::from(folder.remote_child(&entry.name)?.to_uri());
+    let kind = match entry.info.is_dir {
+        true => crate::localize::tr!("folder").to_owned(),
+        false => String::new(),
+    };
+    Some(Item::from(ItemData {
+        display: entry.name.clone(),
+        name: entry.name,
+        path,
+        is_dir: entry.info.is_dir,
+        size: entry.info.size,
+        modified: entry
+            .info
+            .modified
+            .map(|nanos| SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(nanos)),
+        tags: Vec::new(),
+        kind,
+    }))
+}
+
 impl ItemData {
     /// The Kind column's text, read now for an item found without it.
     pub fn kind_text(&self) -> String {

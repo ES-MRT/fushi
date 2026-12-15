@@ -378,6 +378,7 @@ pub fn remove_item_until(path: &Path, keep_going: &dyn Fn() -> bool) -> io::Resu
     if !keep_going() {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    absolute(path)?;
     if is_mount_point(path) {
         return Err(io::ErrorKind::ResourceBusy.into());
     }
@@ -404,6 +405,7 @@ pub fn is_mount_point(path: &Path) -> bool {
 }
 
 pub fn remove_item(path: &Path) -> io::Result<()> {
+    absolute(path)?;
     if is_mount_point(path) {
         return Err(io::ErrorKind::ResourceBusy.into());
     }
@@ -411,6 +413,14 @@ pub fn remove_item(path: &Path) -> io::Result<()> {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
+    }
+}
+
+// A relative path is never a listed file: an iOS device's `afc://` item would resolve against the working folder.
+fn absolute(path: &Path) -> io::Result<()> {
+    match path.is_absolute() {
+        true => Ok(()),
+        false => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
 
@@ -453,6 +463,7 @@ fn remove_moved(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Renames `from` to `to` in place; only a change of case of the same item may reuse its taken name.
 pub fn rename_item(from: &Path, to: &Path) -> io::Result<()> {
+    absolute(from)?;
     let same = |a: &fs::Metadata, b: &fs::Metadata| a.dev() == b.dev() && a.ino() == b.ino();
     match (fs::symlink_metadata(from), fs::symlink_metadata(to)) {
         (Ok(source), Ok(target)) if same(&source, &target) => fs::rename(from, to),
@@ -550,7 +561,7 @@ impl Change {
 }
 
 /// An undoable operation: `action` names it in the Edit menu, with its first item's name and its count.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     pub action: &'static str,
     pub name: String,

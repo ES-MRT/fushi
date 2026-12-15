@@ -123,7 +123,8 @@ pub fn device(message: &Value) -> Option<Device> {
     })
 }
 
-/// The devices attached now.
+/// The devices attached now (the live test's way in; Fushi listens instead).
+#[cfg(test)]
 pub fn devices() -> io::Result<Vec<Device>> {
     let (_, reply) = ask("ListDevices", Vec::new())?;
     match reply.get("DeviceList") {

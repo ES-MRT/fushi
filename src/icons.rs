@@ -96,6 +96,8 @@ pub fn icon(path: &Path, size: f32) -> Option<Bytes> {
     if crate::live::on_silent_volume(path) {
         return None;
     }
+    let stand_in = device_stand_in(path);
+    let path = stand_in.as_deref().unwrap_or(path);
     let pixels = pixels(size);
     CACHE.with(|cache| {
         cache.borrow_mut().get((path.to_path_buf(), pixels), || {
@@ -105,6 +107,17 @@ pub fn icon(path: &Path, size: f32) -> Option<Bytes> {
                 .or_else(|| platform::icon(path, pixels, true))
                 .map(Bytes::from)
         })
+    })
+}
+
+// An item on an iOS device has no local file to draw: a folder takes a plain folder's icon, a file the icon of a
+// missing file of its name.
+fn device_stand_in(path: &Path) -> Option<PathBuf> {
+    let item = crate::location::device_item(path)?;
+    let (udid, on_device) = item.on_device()?;
+    Some(match crate::idevice::is_folder(udid, &on_device) {
+        true => std::env::temp_dir(),
+        false => Path::new("/").join(item.file_name().unwrap_or_default()),
     })
 }
 
@@ -137,7 +150,7 @@ pub fn kind_icon(path: &Path, size: f32) -> Option<Bytes> {
     if crate::live::on_silent_volume(path) {
         return None;
     }
-    if path.is_dir() || path.starts_with(tags::TAG_ROWS) {
+    if path.is_dir() || path.starts_with(tags::TAG_ROWS) || device_stand_in(path).is_some() {
         return icon(path, size);
     }
     let pixels = pixels(size);

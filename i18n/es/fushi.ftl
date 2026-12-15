@@ -877,3 +877,13 @@ delete-tags-button = Eliminar etiquetas
 untitled-tag = Sin título
 tag-add = agregar
 tag-remove = eliminar
+# iOS devices (docs/ios-devices.md): a device with no name yet, and why its folder shows nothing.
+ios-device = Dispositivo iOS
+device-not-trusted = “{ $name }” no confía en esta computadora.
+device-not-trusted-hint = Desbloquea el dispositivo y toca Confiar cuando te lo pregunte; luego vuelve a conectarlo.
+device-locked = “{ $name }” está bloqueado.
+device-locked-hint = Desbloquéalo con su código para ver sus archivos.
+device-disconnected = “{ $name }” ya no está conectado.
+device-disconnected-hint = Vuelve a conectarlo con su cable.
+device-unreadable = Fushi no puede leer “{ $name }”.
+device-unreadable-hint = Desconecta el dispositivo, vuelve a conectarlo e inténtalo otra vez.

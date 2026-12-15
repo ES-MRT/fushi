@@ -611,11 +611,9 @@ impl RsaPublic {
     }
 }
 
-/// An RSA private key with CRT parameters (big-endian).
+/// An RSA private key's modulus and CRT parameters (big-endian); signing needs no more.
 pub struct RsaPrivate {
     pub n: Vec<u8>,
-    pub e: Vec<u8>,
-    pub d: Vec<u8>,
     pub p: Vec<u8>,
     pub q: Vec<u8>,
     pub dp: Vec<u8>,
@@ -659,6 +657,7 @@ pub fn digest_info_sha256(hash: &[u8; 32]) -> Vec<u8> {
 }
 
 /// DER DigestInfo for SHA-1 (RFC 8017 §9.2 note 1 prefix) followed by the hash.
+#[cfg(test)]
 pub fn digest_info_sha1(hash: &[u8; 20]) -> Vec<u8> {
     let prefix = [
         0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
@@ -770,9 +769,8 @@ pub fn private_key(der: &[u8]) -> Option<RsaPrivate> {
         Some(v)
     };
     Some(RsaPrivate {
-        n: next()?,
-        e: next()?,
-        d: next()?,
+        // The public and private exponents are skipped: CRT signs with p, q, dp, dq and qinv.
+        n: next().and_then(|n| Some((n, next()?, next()?)))?.0,
         p: next()?,
         q: next()?,
         dp: next()?,
@@ -982,7 +980,7 @@ acc7836cb9c4c8f1a84e4cccc39a827f";
         // The same key as bare PKCS#1: the OCTET STRING inside the PKCS#8 wrapper.
         let (seq, _) = expect(&der, 0x30).unwrap();
         let pkcs1 = expect(tlv(tlv(seq).unwrap().2).unwrap().2, 0x04).unwrap().0;
-        assert_eq!(private_key(pkcs1).unwrap().d, key.d);
+        assert_eq!(private_key(pkcs1).unwrap().qinv, key.qinv);
         assert_eq!(key.n.len(), 256);
 
         let cert = certificate_key(&pem(CERT_PEM.as_bytes()).unwrap()).unwrap();

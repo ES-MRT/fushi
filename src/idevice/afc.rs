@@ -15,18 +15,23 @@ pub const CHUNK: usize = 1 << 20;
 const STATUS: u64 = 1;
 const DATA: u64 = 2;
 const READ_DIR: u64 = 3;
+// Fushi's own build has no write: only the opt-in live test creates and removes, inside its own folder.
+#[cfg(test)]
 const REMOVE_PATH: u64 = 8;
+#[cfg(test)]
 const MAKE_DIR: u64 = 9;
 const GET_FILE_INFO: u64 = 10;
 const GET_DEVICE_INFO: u64 = 11;
 const FILE_OPEN: u64 = 13;
 const FILE_OPEN_RESULT: u64 = 14;
 const FILE_READ: u64 = 15;
+#[cfg(test)]
 const FILE_WRITE: u64 = 16;
 const FILE_CLOSE: u64 = 20;
 
 const READ_ONLY: u64 = 1;
 // "w": write only, created, truncated. Only used on a path checked not to exist.
+#[cfg(test)]
 const WRITE_ONLY: u64 = 3;
 
 /// AFC's status codes that mean something to the person (libimobiledevice's `afc_error_t`).
@@ -223,11 +228,13 @@ impl<S: Read + Write> Afc<S> {
     }
 
     /// Creates the folder `path`; an existing one is left as it is.
+    #[cfg(test)]
     pub fn make_dir(&mut self, path: &str) -> io::Result<()> {
         self.call(MAKE_DIR, &path_field(path), &[]).map(drop)
     }
 
     /// Writes a new file at `path`; refuses one that already exists, so nothing on the device is overwritten.
+    #[cfg(test)]
     pub fn create(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
         match self.info(path) {
             Ok(_) => {
@@ -249,6 +256,7 @@ impl<S: Read + Write> Afc<S> {
     }
 
     /// Removes one file or empty folder.
+    #[cfg(test)]
     pub fn remove(&mut self, path: &str) -> io::Result<()> {
         self.call(REMOVE_PATH, &path_field(path), &[]).map(drop)
     }

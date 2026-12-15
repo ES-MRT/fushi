@@ -141,6 +141,11 @@ specs.
   which GVfs implements ([gvfs]); COSMIC calls `gio::VolumeMonitor`
   ([C-gvfs]); Dolphin uses Solid inside KIO's places model ([K-places]).
 
+**iOS devices.** GVfs's `afc` backend and Nautilus read an iPhone through
+libimobiledevice. Fushi reads it with its own usbmuxd, lockdownd and AFC
+client instead, on the same `/var/run/usbmuxd` socket the `usbmuxd` package
+serves, and keeps GVfs's `afc://<udid>/` URIs: [ios-devices.md](ios-devices.md).
+
 **Network.** Browsing `network:///` is a GVfs backend ([gvfs]). Fushi's Network
 place (Go ▸ Network, the Computer view's Network item) lists it with
 `gio list -a standard::display-name,standard::target-uri network:///` off the UI

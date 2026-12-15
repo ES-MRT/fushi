@@ -38,6 +38,7 @@ use crate::edit_tags;
 use crate::folder::{self, Item, ItemData};
 use crate::go_to;
 use crate::info::{self, Info, Inspector, Summary};
+use crate::live::DeviceFolder;
 use crate::localize::tr;
 use crate::location::{self, Location};
 use crate::menus::*;
@@ -406,6 +407,7 @@ impl Component for FinderWindow {
             all_tags || all_kinds,
         );
         let volumes = crate::live::use_volumes();
+        let phones = crate::live::use_phones();
         let silent = crate::live::use_silent_volumes(&volumes.read());
         let network = crate::live::use_network_items(
             *history.read().current() == Location::Network,
@@ -431,9 +433,25 @@ impl Component for FinderWindow {
             all_tags,
             Priority::Visible,
         );
+        // A folder on an iOS device lists through Fushi's own AFC client (docs/ios-devices.md).
+        let device_folder = crate::live::use_device_folder(
+            shown_place
+                .on_device()
+                .is_some()
+                .then(|| shown_place.clone()),
+            *show_hidden.read(),
+            (listed_revision, phones.read().clone()),
+        );
         let listing_pending = use_memo(move || {
             let hidden = *show_hidden.read();
             let listed = listed.read();
+            let current = history.read().current().clone();
+            if current.on_device().is_some() {
+                return match &*device_folder.read() {
+                    DeviceFolder::Items(at, _) | DeviceFolder::Failed(at, _) => *at != current,
+                    DeviceFolder::Loading => true,
+                };
+            }
             history.read().current().as_local().is_some_and(|path| {
                 !crate::live::on_silent_volume(path)
                     && listed
@@ -496,6 +514,11 @@ impl Component for FinderWindow {
                     .iter()
                     .map(|(name, target)| place_item(name, target))
                     .collect()
+            } else if folder.on_device().is_some() {
+                match &*device_folder.read() {
+                    DeviceFolder::Items(at, items) if *at == folder => items.clone(),
+                    _ => Vec::new(),
+                }
             } else {
                 let hidden = *show_hidden.read();
                 let listed = listed.read();
@@ -1025,6 +1048,14 @@ impl Component for FinderWindow {
         };
         let free_space =
             crate::live::use_free_space(answering(history.read().current()), items.read().len());
+        let device_space = crate::live::use_device_free_space(
+            history
+                .read()
+                .current()
+                .on_device()
+                .map(|(udid, _)| udid.to_owned()),
+            items.read().len(),
+        );
         let other_free_space = crate::live::use_free_space(
             answering(other_history.read().current()),
             other_items.read().len(),
@@ -1365,6 +1396,9 @@ impl Component for FinderWindow {
                     let target = item.path.to_string_lossy().into_owned();
                     match (item.path.is_absolute(), Location::parse(&target)) {
                         (true, _) => history.write().push(Location::Local(item.path.clone())),
+                        (false, Some(location)) if location.on_device().is_some() => {
+                            history.write().push(location)
+                        }
                         (false, Some(location @ (Location::Local(_) | Location::Network))) => {
                             history.write().push(location)
                         }
@@ -1375,6 +1409,8 @@ impl Component for FinderWindow {
                             shown.set(true);
                         }
                     }
+                } else if let Some(on_device) = crate::location::device_item(&item.path) {
+                    files.open_from_device(on_device);
                 } else if ops::expandable(&item.path) {
                     files.expand(&item.path);
                 } else if is_saved_search(&item.path) {
@@ -2075,7 +2111,9 @@ impl Component for FinderWindow {
         });
         let rename = files.rename();
         let editing = rename.is_some();
-        let writable = has_selection && !in_trash;
+        // Fushi only reads an iOS device: nothing on it is created, renamed, tagged or removed.
+        let on_device = history.read().current().on_device().is_some();
+        let writable = has_selection && !in_trash && !on_device;
         use_menu_enabled(NEW_FOLDER.id, real_folder && !in_trash);
         use_menu_enabled(NEW_FOLDER_WITH_SELECTION.id, writable && real_folder);
         use_menu_enabled(GET_INFO.id, has_selection || real_folder);
@@ -2111,6 +2149,7 @@ impl Component for FinderWindow {
             RENAME.id,
             !editing
                 && !in_trash
+                && !on_device
                 && (chosen > 1 || chosen == 1 && *mode.read() != ViewMode::Gallery),
         );
         use_menu_label(
@@ -2168,6 +2207,7 @@ impl Component for FinderWindow {
         use_menu_enabled(
             MOVE_TO_TRASH.id,
             !editing
+                && !on_device
                 && if in_trash {
                     selected
                         .iter()
@@ -2223,8 +2263,8 @@ impl Component for FinderWindow {
         let one_folder = matches!(&selected_paths[..], [folder] if customize::offered(folder));
         use_menu_hidden(EDIT_TAGS.id, one_folder);
         // Finder's File ▸ Tags… works on any selection.
-        use_menu_enabled(EDIT_TAGS.id, !selected_paths.is_empty());
-        use_menu_enabled(ADD_TO_SIDEBAR.id, !selected_paths.is_empty());
+        use_menu_enabled(EDIT_TAGS.id, !selected_paths.is_empty() && !on_device);
+        use_menu_enabled(ADD_TO_SIDEBAR.id, !selected_paths.is_empty() && !on_device);
         // Finder prints documents; a folder has nothing to print.
         use_menu_enabled(PRINT.id, selected.iter().any(|item| !item.is_dir));
         use_menu_hidden(CUSTOMIZE_FOLDER.id, !one_folder);
@@ -2302,7 +2342,10 @@ impl Component for FinderWindow {
             PASTE_EXACTLY.id,
             tr!("paste-items-exactly", count = pasteable.max(1)),
         );
-        use_menu_enabled(DELETE_IMMEDIATELY.id, has_selection && !editing);
+        use_menu_enabled(
+            DELETE_IMMEDIATELY.id,
+            has_selection && !editing && !on_device,
+        );
         use_menu_enabled(OPEN_AND_CLOSE.id, has_selection);
         use_menu_enabled(
             ENCLOSING_FOLDER_NEW_WINDOW.id,
@@ -2462,7 +2505,9 @@ impl Component for FinderWindow {
             place,
             &volumes.read(),
             &user_favorites.read(),
+            &phones.read(),
             Callback::new(move |volume| files.eject_asking(volume)),
+            Callback::new(move |udid: String| crate::idevice::eject(&udid)),
             drop_on.clone(),
             {
                 let places = places.clone();
@@ -2562,9 +2607,11 @@ impl Component for FinderWindow {
             });
         // The context menus' place: the Trash puts back and deletes for good; a folder does everything.
         let place = views::MenuPlace {
-            abilities: match in_trash {
-                true => views::Abilities::TRASH,
-                false => views::Abilities::FOLDER,
+            abilities: match (in_trash, location.on_device().is_some()) {
+                (true, _) => views::Abilities::TRASH,
+                // Fushi only reads an iOS device: copies come off it, nothing changes on it.
+                (_, true) => views::Abilities::READ_ONLY,
+                (false, false) => views::Abilities::FOLDER,
             },
             pasteable: if pasteable_here { pasteable } else { 0 },
             sort: shown_sort,
@@ -2602,6 +2649,17 @@ impl Component for FinderWindow {
             list_columns,
             &folder_sizes.read(),
         );
+        // A device folder that cannot be read says why in its place (the mockup's in-folder states).
+        let content = match &*device_folder.read() {
+            DeviceFolder::Failed(at, access) if *at == location && !searching => {
+                let device = std::iter::successors(Some(location.clone()), Location::parent).last();
+                device_problem(
+                    access,
+                    &device.unwrap_or_else(|| location.clone()).display_name(),
+                )
+            }
+            _ => content,
+        };
         // Finder's scope bar stands under the toolbar while a search shows its results.
         let content = match searching {
             true => rect()
@@ -2644,7 +2702,7 @@ impl Component for FinderWindow {
                 None => (items.read().len(), selected.len()),
             };
             bars::status_bar(
-                *free_space.read(),
+                free_space.read().or(*device_space.read()),
                 count,
                 chosen,
                 (*mode.read() == ViewMode::Icons).then_some(icon_size),
@@ -3343,6 +3401,36 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
 }
 
 // A place that opens by its URI (the Network item, a network place): it is no file, so it has no size, date or tags.
+// Why a device folder shows nothing, and what the person can do about it.
+fn device_problem(access: &crate::idevice::Access, name: &str) -> Element {
+    use crate::idevice::Access;
+    let (symbol, title, description) = match access {
+        Access::NotTrusted => (
+            Symbol::Lock,
+            tr!("device-not-trusted", name = name),
+            tr!("device-not-trusted-hint"),
+        ),
+        Access::Locked => (
+            Symbol::Lock,
+            tr!("device-locked", name = name),
+            tr!("device-locked-hint"),
+        ),
+        Access::Disconnected => (
+            Symbol::ExclamationMarkTriangle,
+            tr!("device-disconnected", name = name),
+            tr!("device-disconnected-hint"),
+        ),
+        Access::Failed(_) | Access::Ready => (
+            Symbol::ExclamationMarkTriangle,
+            tr!("device-unreadable", name = name),
+            tr!("device-unreadable-hint"),
+        ),
+    };
+    bk::views::feedback::ContentUnavailableView::new(title.to_owned(), symbol)
+        .description(description.to_owned())
+        .into_element()
+}
+
 fn place_item(name: &str, target: &str) -> Item {
     Item::from(ItemData {
         name: name.to_owned(),
@@ -4584,7 +4672,7 @@ impl Files {
 
     /// Copies or moves `sources` into `folder` as Paste does, asking about taken names in the progress window.
     fn transfer_to(self, sources: Vec<PathBuf>, folder: PathBuf, moving: bool, exact: bool) {
-        if sources.is_empty() {
+        if sources.is_empty() || self.copied_from_device(&sources, &folder) {
             return;
         }
         if let Some(source) = sources.iter().find(|source| ops::inside(&folder, source)) {
@@ -4691,6 +4779,9 @@ impl Files {
     /// A drop into `folder`, as Finder's: a move within a volume and a copy across one; ⌥ copies, ⌘ moves
     /// and ⌥⌘ makes aliases there. Items dropped into themselves are left out.
     fn drop_into(self, sources: Vec<PathBuf>, folder: PathBuf) {
+        if self.copied_from_device(&sources, &folder) {
+            return;
+        }
         let sources: Vec<PathBuf> = sources
             .into_iter()
             .filter(|source| !ops::inside(&folder, source))
@@ -4736,6 +4827,126 @@ impl Files {
                 partial: None,
             }),
         }
+    }
+
+    /// Copies `sources` off an iOS device into `folder` when they come from one, and says whether they did; a device
+    /// takes nothing, so items dropped or pasted onto one are refused.
+    fn copied_from_device(self, sources: &[PathBuf], folder: &Path) -> bool {
+        if crate::location::device_item(folder).is_some() || folder.as_os_str().is_empty() {
+            return true;
+        }
+        let items: Vec<Location> = sources
+            .iter()
+            .filter_map(|source| crate::location::device_item(source))
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        let folder = folder.to_path_buf();
+        let name = items[0].display_name();
+        let title = tr!(
+            "copying-items",
+            count = items.len(),
+            name = name.clone(),
+            folder = platform::display_name(&folder)
+        );
+        let preparing = tr!("preparing-copy", folder = platform::display_name(&folder));
+        self.background(title, PathBuf::from(items[0].to_uri()), move |job| {
+            job.prepare(preparing);
+            let on_device =
+                |item: &Location| item.on_device().map(|(udid, path)| (udid.to_owned(), path));
+            job.set_total(
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let (udid, path) = on_device(item)?;
+                        crate::idevice::size(&udid, &path).ok()
+                    })
+                    .sum(),
+            );
+            let mut changes = Vec::new();
+            let mut error = None;
+            for item in &items {
+                let Some((udid, path)) = on_device(item) else {
+                    continue;
+                };
+                let name = item.file_name().unwrap_or_default();
+                let is_dir = crate::idevice::info(&udid, &path).is_ok_and(|info| info.is_dir);
+                let copied = Cell::new(0u64);
+                // shortcut: a taken name keeps both, as Finder's Keep Both, without asking; ask through the progress
+                // window as `transfer` does if people want Replace.
+                let placed = ops::create_free(
+                    &folder,
+                    |n| ops::renamed(&name, is_dir, n, ops::numbered),
+                    |to| {
+                        crate::idevice::copy_out(&udid, &path, to, &mut |bytes| {
+                            let more = job.advance(bytes.saturating_sub(copied.get()));
+                            copied.set(bytes);
+                            more
+                        })
+                        .map(drop)
+                    },
+                );
+                match placed {
+                    Ok(to) => changes.push(Change::Created(to)),
+                    Err(failed) => {
+                        error = (!ops::is_stopped(&failed)
+                            && failed.kind() != io::ErrorKind::Interrupted)
+                            .then(|| (tr!("operation-failed").to_owned(), failed));
+                        break;
+                    }
+                }
+            }
+            Finished::Step(
+                Step {
+                    action: "copy",
+                    name,
+                    count: changes.len(),
+                    changes,
+                },
+                error,
+            )
+        });
+        true
+    }
+
+    /// Opens a file on an iOS device: copied into a temporary folder of its own, then opened from there, as apps read
+    /// only local files.
+    fn open_from_device(self, item: Location) {
+        let Some((udid, path)) = item.on_device().map(|(udid, path)| (udid.to_owned(), path))
+        else {
+            return;
+        };
+        let name = item.file_name().unwrap_or_default();
+        let folder = std::env::temp_dir().join(format!(
+            "fushi-device-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        let title = tr!(
+            "copying-items",
+            count = 1,
+            name = name.clone(),
+            folder = name.clone()
+        );
+        self.background(title, PathBuf::from(item.to_uri()), move |job| {
+            let target = folder.join(&name);
+            let opened = fs::create_dir_all(&folder).and_then(|()| {
+                crate::idevice::copy_out(&udid, &path, &target, &mut |_| !job.stopped())
+            });
+            match opened {
+                Ok(_) => {
+                    platform::open(&target);
+                    Finished::Step(Step::default(), None)
+                }
+                Err(error) => Finished::Step(
+                    Step::default(),
+                    Some((tr!("operation-failed").to_owned(), error)),
+                ),
+            }
+        });
     }
 
     /// Places the items left on a thread until one's name is taken here; then asks as Finder does.

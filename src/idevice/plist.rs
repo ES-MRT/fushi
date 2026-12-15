@@ -16,7 +16,8 @@ pub enum Value {
 }
 
 impl Value {
-    /// A dictionary from string pairs, the shape every request takes.
+    /// A dictionary from string pairs, as the tests write replies.
+    #[cfg(test)]
     pub fn dict<const N: usize>(pairs: [(&str, Value); N]) -> Value {
         Value::Dict(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     }
