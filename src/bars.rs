@@ -59,7 +59,7 @@ pub fn path_bar(
                     Location::Network => control.item(Symbol::Network, tr!("network")),
                     Location::Applications => control.item(Symbol::AppStore, tr!("applications")),
                     _ if location.on_device().is_some_and(|(_, path)| path == "/") => {
-                        control.item(Symbol::Phone, location.display_name())
+                        control.item(Symbol::Iphone, location.display_name())
                     }
                     _ => control.item(Symbol::Folder, location.display_name()),
                 };

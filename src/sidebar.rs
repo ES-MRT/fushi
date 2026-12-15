@@ -228,7 +228,7 @@ pub fn sidebar(
             let name = location.display_name();
             let (udid, on_eject) = (phone.udid.clone(), on_eject_phone.clone());
             SidebarItem::new(name)
-                .symbol(Symbol::Phone)
+                .symbol(Symbol::Iphone)
                 .style(gray_symbol)
                 .tag(place, location)
                 .on_eject(move |_| on_eject.call(udid.clone()))

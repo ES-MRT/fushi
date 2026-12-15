@@ -72,7 +72,7 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 
 ## What the window does
 
-1. The sidebar lists each device after the disks, with the `Phone` symbol and
+1. The sidebar lists each device after the disks, with the `Iphone` symbol and
    an Eject button. Eject closes its connection and hides it until it is
    plugged in again.
 2. A device folder lists through `live::use_device_folder`. Its items carry
