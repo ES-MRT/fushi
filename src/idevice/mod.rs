@@ -322,20 +322,25 @@ fn set_links(registry: &mut Registry, udid: &str, links: Vec<Link>) {
 fn keep_described(udid: String) {
     loop {
         let mut phone = describe(&udid);
+        // A device on Wi-Fi that sleeps between its announcements is not reached at once: it gets no nameless row,
+        // it is asked again until it answers or leaves.
+        let unreached = phone.name.is_empty() && matches!(phone.access, Access::Failed(_));
         let waiting = matches!(phone.access, Access::Locked | Access::NotTrusted);
+        let asleep;
         {
             let mut registry = lock(registry());
             let Some(links) = registry.attached.get(&udid) else {
                 return;
             };
             phone.links = links.clone();
-            if !registry.phones.contains(&phone) {
+            asleep = unreached && phone.links == [Link::Wifi];
+            if !asleep && !registry.phones.contains(&phone) {
                 registry.phones.retain(|known| known.udid != phone.udid);
                 registry.phones.push(phone);
                 publish(&mut registry);
             }
         }
-        if !waiting {
+        if !asleep && !waiting {
             return;
         }
         std::thread::sleep(Duration::from_secs(3));

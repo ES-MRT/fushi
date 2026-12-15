@@ -14,8 +14,9 @@ use super::lockdown::{self, Attachment, Link, Route};
 
 const SERVICE: [&str; 3] = ["_apple-mobdev2", "_tcp", "local"];
 const MDNS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
-// A device's Wi-Fi sleeps between its answers; it counts as gone only after this long without one.
-const GONE_AFTER: Duration = Duration::from_secs(30);
+// A locked iPhone's Wi-Fi sleeps and wakes about once a minute to announce itself for some seconds (measured on an
+// iPhone 4, iOS 7.1.2); it counts as gone only after missing two of those.
+const GONE_AFTER: Duration = Duration::from_secs(150);
 
 // A PTR question for the service from a port other than 5353: responders answer it to that port (RFC 6762 §6.7).
 fn query() -> Vec<u8> {
@@ -76,6 +77,8 @@ fn macs(packet: &[u8]) -> Vec<String> {
         let (Some(kind), Some(length)) = (u16_at(packet, after), u16_at(packet, after + 8)) else {
             return found;
         };
+        // A record with no time to live is a goodbye: the device going to sleep, which says nothing new.
+        let goodbye = packet.get(after + 4..after + 8) == Some(&[0, 0, 0, 0]);
         let service = owner.len() == 3
             && owner
                 .iter()
@@ -83,6 +86,7 @@ fn macs(packet: &[u8]) -> Vec<String> {
                 .all(|(a, b)| a.eq_ignore_ascii_case(b));
         if kind == 12
             && service
+            && !goodbye
             && let Some((instance, _)) = name(packet, after + 10)
             && let Some(mac) = instance.first().and_then(|label| label.split_once('@'))
         {
@@ -168,8 +172,57 @@ fn changes(before: &[Found], now: &[Found]) -> Vec<(Found, bool)> {
         .collect()
 }
 
+// The mDNS port shared with the system's responder (Avahi, mDNSResponder), in the group, so a device's own
+// announcements when it wakes arrive too; a one-shot port when the port cannot be shared.
+fn listener() -> io::Result<UdpSocket> {
+    // SAFETY: a new socket owned by the UdpSocket made from it; setsockopt reads an int that lives across the call.
+    let shared = unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        if socket < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let socket = <UdpSocket as std::os::fd::FromRawFd>::from_raw_fd(socket);
+        let on: libc::c_int = 1;
+        for option in [libc::SO_REUSEADDR, libc::SO_REUSEPORT] {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&socket),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        socket
+    };
+    let address = any_address(MDNS.port());
+    // SAFETY: `address` is a valid sockaddr_in for the call.
+    let bound = unsafe {
+        libc::bind(
+            std::os::fd::AsRawFd::as_raw_fd(&shared),
+            (&raw const address).cast(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        )
+    };
+    if bound != 0 {
+        return UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0));
+    }
+    shared.join_multicast_v4(&Ipv4Addr::new(224, 0, 0, 251), &Ipv4Addr::UNSPECIFIED)?;
+    Ok(shared)
+}
+
+fn any_address(port: u16) -> libc::sockaddr_in {
+    // SAFETY: sockaddr_in is plain data; all zero is a valid value before its fields are set.
+    let mut address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    address.sin_family = libc::AF_INET as libc::sa_family_t;
+    address.sin_port = port.to_be();
+    address
+}
+
 fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Result<()> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let socket = match target == MDNS {
+        true => listener()?,
+        false => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
+    };
     let mut seen: HashMap<String, (Ipv4Addr, Instant)> = HashMap::new();
     let mut shown: Vec<Found> = Vec::new();
     loop {
@@ -273,6 +326,10 @@ mod tests {
         assert_eq!(macs(&answer("AA:BB:CC:00:11:22")), ["aa:bb:cc:00:11:22"]);
         assert!(macs(&answer("x")[..30]).is_empty());
         assert!(macs(&query()).is_empty());
+        let mut goodbye = answer("aa:bb:cc:00:11:22");
+        let ttl = query().len() + 6;
+        goodbye[ttl..ttl + 4].fill(0);
+        assert!(macs(&goodbye).is_empty());
     }
 
     #[test]

@@ -135,13 +135,19 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    usbmuxd reports each device on USB and the browse each on Wi-Fi
    (`Link`); the registry keeps one row per device with the links that reach
    it now, and drops the row when the last one goes. `wifi.rs` asks mDNS for
-   `_apple-mobdev2._tcp` every 3 seconds with a one-shot query (RFC 6762
-   §6.7), so it needs no port 5353 of its own. Each answer's instance names
+   `_apple-mobdev2._tcp` every 3 seconds from port 5353, which it shares
+   with the system's responder (`SO_REUSEADDR`, `SO_REUSEPORT`) in the mDNS
+   group, so it also hears a device announce itself when it wakes; where the
+   port cannot be shared, it asks with a one-shot query (RFC 6762 §6.7).
+   A goodbye (a time to live of 0) is ignored. Each answer's instance names
    the device's Wi-Fi address; a device described over USB left that address
    in `wifi-devices` beside the backups folder, which gives its UDID. The
    address that answered becomes the device's Wi-Fi route
    (`lockdown::reach`); its pair record still comes from the real usbmuxd.
-   A device unanswered for 30 seconds leaves.
+   A locked iPhone's Wi-Fi sleeps and wakes about once a minute to announce
+   itself for some seconds, so a device leaves after 150 seconds unheard. A
+   device on Wi-Fi only that cannot be reached yet gets no row: it is
+   described again every 3 seconds until it answers or leaves.
 5. **Restore** (`restore.rs`). The steps idevicerestore takes for a 32-bit
    IMG3 device from normal mode: Apple's tickets (`tickets`) first, then
    EnterRecovery, the APTicket and the personalized iBEC with `go`, auto-boot
@@ -245,6 +251,9 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - Apple signs iOS 7.1.2 with an APTicket and blobs for LLB, iBEC and iBSS
   only; the other images go unpersonalized. The recovery-mode part of a
   restore sends 17 MB in 23 steps.
+- With its screen locked, its Wi-Fi sleeps even on a charger: it answers
+  no ping, and wakes about every 64 seconds to announce itself for about
+  10 seconds before a goodbye.
 - On Wi-Fi alone, on a charger, macOS's usbmuxd did not list it in six
   minutes; Fushi's browse found it in 8 seconds, then listed, read free
   space and backed it up over Wi-Fi.
