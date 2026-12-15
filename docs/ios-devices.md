@@ -30,8 +30,9 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 
 ## Inputs and outputs
 
-- **Input:** libcurl 4 (`platform::CURL`) for Apple's servers: the system's
-  copy on macOS, `libcurl.so.4` on Linux.
+- **Input:** libcurl 4 (`platform::CURL`) for Apple's HTTPS servers only:
+  the system's copy on macOS, `libcurl.so.4` on Linux. Without it the device
+  page cannot check for updates; everything else works.
 - **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
   Fushi finds Wi-Fi devices itself (`wifi.rs`, below): the Linux `usbmuxd`
@@ -108,9 +109,17 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    `platform::backups_dir` (`$XDG_DATA_HOME/fushi/backups` on Linux, Fushi's
    own folder under `~/Library/Application Support` on macOS), or
    `FUSHI_BACKUP_DIR` when set.
-3. **Apple's servers** (`curl.rs`, `software.rs`). libcurl, opened at run
-   time (`platform::CURL`), fetches Apple's catalog
-   `http://itunes.apple.com/check/version`; `software::latest` reads the
+3. **Apple's servers** (`curl.rs`, `software.rs`). `curl::fetch` sends a
+   plain `http://` request with Fushi's own HTTP/1.1 client (one request per
+   connection, `Range`, `Content-Length` or chunked bodies, up to five
+   redirects) and hands an `https://` one to libcurl, opened at run time
+   (`platform::CURL`), which checks the server's certificate. Apple's catalog
+   `http://itunes.apple.com/check/version` redirects to HTTPS, and
+   `itunes.apple.com` refuses `TLS_RSA_WITH_AES_128_CBC_SHA`, the only kind
+   of suite Fushi's TLS client speaks (measured below); `gs.apple.com`
+   accepts it, but a client of its own would also need X.509 chain, name and
+   date checks against the system's roots, so HTTPS stays with libcurl.
+   `software::latest` reads the
    newest release for the model there, as idevicerestore does. Restore's
    first step, `software::signed`, reads `BuildManifest.plist` out of the
    restore image with four byte-range requests (`zip_entry`), builds
@@ -233,6 +242,10 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - On Wi-Fi alone, on a charger, macOS's usbmuxd did not list it in six
   minutes; Fushi's browse found it in 8 seconds, then listed, read free
   space and backed it up over Wi-Fi.
+- On 2026-12-15, `openssl s_client -tls1_2 -cipher AES128-SHA` completes
+  with `gs.apple.com` and fails with a handshake alert with
+  `itunes.apple.com`; the restore image URLs the catalog gives are plain HTTP
+  and answer byte ranges.
 - No user app on it shares files; the media root holds `DCIM`, `Downloads`,
   `Books`, `PhotoData`, `Purchases`, `Recordings`, `iTunes_Control` and a few
   app folders.

@@ -1,10 +1,14 @@
-//! libcurl, opened at run time as libimobiledevice is: the HTTPS requests to Apple that Finder's device page makes
-//! (the software catalog, a build manifest, a signing check). Each call blocks; callers run it off the UI thread.
+//! The requests to Apple that Finder's device page makes (the software catalog, a build manifest, a signing check):
+//! plain HTTP through Fushi's own HTTP/1.1 client, HTTPS through libcurl, opened at run time. Fushi's TLS client
+//! speaks only the device's cipher suites, which Apple's catalog server refuses (docs/ios-devices.md). Each call
+//! blocks; callers run it off the UI thread.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
-use std::io;
+use std::io::{self, Read, Write as _};
+use std::net::TcpStream;
 use std::ptr;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 type Handle = *mut c_void;
 type Write = extern "C" fn(*const c_char, usize, usize, *mut Vec<u8>) -> usize;
@@ -102,8 +106,134 @@ impl<'a> Request<'a> {
     }
 }
 
-/// The response body; an HTTP status of 400 or more is an error.
+/// The response body, after up to five redirects; an HTTP status of 400 or more is an error.
 pub fn fetch(request: &Request) -> io::Result<Vec<u8>> {
+    let mut url = request.url.to_owned();
+    for _ in 0..5 {
+        let Some(rest) = url.strip_prefix("http://") else {
+            return libcurl(&Request {
+                url: &url,
+                ..*request
+            });
+        };
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let address = match host.contains(':') {
+            true => host.to_owned(),
+            false => format!("{host}:80"),
+        };
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+        stream.write_all(&head(request, host, path))?;
+        stream.write_all(request.body.unwrap_or_default())?;
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply)?;
+        match answer(&reply)? {
+            Answer::Body(body) => return Ok(body),
+            Answer::Moved(to) if to.starts_with('/') => url = format!("http://{host}{to}"),
+            Answer::Moved(to) => url = to,
+        }
+    }
+    Err(io::Error::other("too many redirects"))
+}
+
+// The request line and headers; a header with no value (`Expect:`) is libcurl's way to leave one out.
+fn head(request: &Request, host: &str, path: &str) -> Vec<u8> {
+    let method = if request.body.is_some() {
+        "POST"
+    } else {
+        "GET"
+    };
+    let path = if path.is_empty() { "/" } else { path };
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {}\r\nConnection: close\r\n",
+        request.user_agent
+    );
+    if let Some(range) = request.range {
+        head += &format!("Range: bytes={range}\r\n");
+    }
+    if let Some(body) = request.body {
+        head += &format!("Content-Length: {}\r\n", body.len());
+    }
+    for header in request
+        .headers
+        .iter()
+        .filter(|header| !header.ends_with(':'))
+    {
+        head += &format!("{header}\r\n");
+    }
+    head += "\r\n";
+    head.into_bytes()
+}
+
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Body(Vec<u8>),
+    Moved(String),
+}
+
+// A whole HTTP/1.1 response read to its close: the body, unchunked, or where it moved.
+fn answer(reply: &[u8]) -> io::Result<Answer> {
+    let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("HTTP: {what}"));
+    let split = reply
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| bad("no end of headers"))?;
+    let head = String::from_utf8_lossy(&reply[..split]);
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| bad("no status"))?;
+    let headers: Vec<(String, &str)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim()))
+        .collect();
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| *value)
+    };
+    if (300..400).contains(&status)
+        && let Some(location) = header("location")
+    {
+        return Ok(Answer::Moved(location.to_owned()));
+    }
+    if status >= 400 {
+        return Err(io::Error::other(format!("HTTP {status}")));
+    }
+    let mut body = &reply[split + 4..];
+    if let Some(length) = header("content-length").and_then(|length| length.parse().ok()) {
+        body = body.get(..length).ok_or_else(|| bad("short body"))?;
+    }
+    if header("transfer-encoding").is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")) {
+        return unchunk(body)
+            .ok_or_else(|| bad("broken chunks"))
+            .map(Answer::Body);
+    }
+    Ok(Answer::Body(body.to_vec()))
+}
+
+fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let end = body.windows(2).position(|window| window == b"\r\n")?;
+        let size = std::str::from_utf8(&body[..end])
+            .ok()?
+            .split(';')
+            .next()?
+            .trim();
+        let size = usize::from_str_radix(size, 16).ok()?;
+        if size == 0 {
+            return Some(out);
+        }
+        out.extend_from_slice(body.get(end + 2..end + 2 + size)?);
+        body = body.get(end + 4 + size..)?;
+    }
+}
+
+fn libcurl(request: &Request) -> io::Result<Vec<u8>> {
     extern "C" fn write(
         data: *const c_char,
         size: usize,
@@ -167,5 +297,75 @@ pub fn fetch(request: &Request) -> io::Result<Vec<u8>> {
                 CStr::from_ptr((library.strerror)(code)).to_string_lossy()
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ranged_get_and_a_post_say_what_they_ask() {
+        let ranged = head(
+            &Request {
+                range: Some("-65536"),
+                ..Request::get("http://example.invalid/a.ipsw")
+            },
+            "example.invalid",
+            "/a.ipsw",
+        );
+        let ranged = String::from_utf8(ranged).unwrap();
+        assert!(ranged.starts_with("GET /a.ipsw HTTP/1.1\r\nHost: example.invalid\r\n"));
+        assert!(ranged.contains("Range: bytes=-65536\r\n") && ranged.ends_with("\r\n\r\n"));
+        let post = head(
+            &Request {
+                body: Some(b"abc"),
+                headers: &["Expect:", "Cache-Control: no-cache"],
+                ..Request::get("http://example.invalid")
+            },
+            "example.invalid",
+            "",
+        );
+        let post = String::from_utf8(post).unwrap();
+        assert!(post.starts_with("POST / HTTP/1.1"));
+        assert!(post.contains("Content-Length: 3\r\n") && post.contains("Cache-Control: no-cache"));
+        assert!(!post.contains("Expect"));
+    }
+
+    #[test]
+    fn answers_read_as_body_redirect_or_error() {
+        let plain = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\n\r\nhello";
+        assert_eq!(answer(plain).unwrap(), Answer::Body(b"hello".to_vec()));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=y\r\n world\r\n0\r\n\r\n";
+        assert_eq!(
+            answer(chunked).unwrap(),
+            Answer::Body(b"hello world".to_vec())
+        );
+        let moved = b"HTTP/1.1 302 Moved\r\nLocation: https://example.invalid/v\r\n\r\n";
+        assert_eq!(
+            answer(moved).unwrap(),
+            Answer::Moved("https://example.invalid/v".to_owned())
+        );
+        assert!(answer(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err());
+        assert!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
+        assert!(answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").is_err());
+    }
+
+    #[test]
+    fn fetches_from_a_local_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for reply in [
+                &b"HTTP/1.1 301 Moved\r\nLocation: /moved\r\n\r\n"[..],
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                stream.write_all(reply).unwrap();
+            }
+        });
+        assert_eq!(fetch(&Request::get(&url)).unwrap(), b"ok");
     }
 }
