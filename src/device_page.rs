@@ -43,7 +43,12 @@ type Shared = Option<(Result<Vec<(String, String)>, String>, Vec<String>)>;
 // Finder's header glyph and the width of the label column, in points.
 const GLYPH: f32 = 40.0;
 const LABELS: f32 = 130.0;
-const CONTENT: f32 = 520.0;
+// Finder's form is about 680 points wide; a narrower window narrows it, and a row's trailing button then goes
+// under its text instead of being clipped.
+const CONTENT: f32 = 680.0;
+const WIDE_ROW: f32 = 470.0;
+// The tabs and the longest option need this much; a narrower window scrolls the page sideways instead of clipping.
+const NARROWEST: f32 = 640.0;
 
 fn label(text: String) -> Element {
     Text::new(text)
@@ -63,7 +68,7 @@ fn note(text: String) -> Text {
 }
 
 // One section of a tab: its label on the left, its rows on the right, as Finder's form.
-fn section(title: String, rows: Vec<Element>) -> Element {
+fn section(width: f32, title: String, rows: Vec<Element>) -> Element {
     HStack::new()
         .spacing(12.0)
         .cross_align(Alignment::Start)
@@ -72,7 +77,7 @@ fn section(title: String, rows: Vec<Element>) -> Element {
             VStack::new()
                 .spacing(10.0)
                 .cross_align(Alignment::Start)
-                .width(Size::px(CONTENT - LABELS))
+                .width(Size::px(width - LABELS - 12.0))
                 .children(rows),
         )
         .into_element()
@@ -88,6 +93,7 @@ impl Component for DeviceView {
             .cloned();
         let tab = use_state(|| 0usize);
         let insets = use_safe_area_insets();
+        let mut area = use_state(|| CONTENT + 48.0);
         let settings = phone
             .as_ref()
             .map(|phone| phone.settings.clone())
@@ -201,16 +207,20 @@ impl Component for DeviceView {
             SegmentedControl::new(tr!("device-tabs"), tab),
             |control, title| control.segment(title.to_owned()),
         );
+        // The form's width: Finder's, or the window's less its margins.
+        let laid_out = area.read().max(NARROWEST);
+        let width = (laid_out - 48.0).min(CONTENT);
         let page = match *tab.read() {
             0 => general(
+                width,
                 &phone,
                 &device,
                 &states,
                 (&software.read(), &signing.read()),
                 (*last_backup.read(), &backing_up.read()),
             ),
-            5 => files_tab(&device, &files.read(), &self.0, self.1.clone()),
-            _ => sync_tab(*tab.read(), &device, states.synced),
+            5 => files_tab(width, &device, &files.read(), &self.0, self.1.clone()),
+            _ => sync_tab(width, *tab.read(), &device, states.synced),
         };
         // The scroll view pads its content below the toolbar itself; the storage bar stays at the bottom.
         VStack::new()
@@ -219,30 +229,43 @@ impl Component for DeviceView {
             .content(Content::flex())
             .padding(Gaps::new(0.0, 0.0, insets.bottom, 0.0))
             .child(
-                rect().width(Size::fill()).height(Size::flex(1.0)).child(
-                    ScrollView::new().expanded().child(
-                        VStack::new()
-                            .width(Size::fill())
-                            .spacing(0.0)
-                            .child(header(&phone))
-                            .child(Divider::new())
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.0))
+                    .on_sized(move |event: Event<SizedEventData>| {
+                        area.set_if_modified(event.area.width())
+                    })
+                    .child(
+                        ScrollView::new()
+                            .expanded()
+                            .direction(Direction::Horizontal)
                             .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(8.0, 0.0, 8.0, 0.0))
-                                    .center()
-                                    .child(tabs),
-                            )
-                            .child(Divider::new())
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(20.0, 0.0, 20.0, 0.0))
-                                    .center()
-                                    .child(page),
+                                rect().width(Size::px(laid_out)).height(Size::fill()).child(
+                                    ScrollView::new().expanded().child(
+                                        VStack::new()
+                                            .width(Size::fill())
+                                            .spacing(0.0)
+                                            .child(header(&phone))
+                                            .child(Divider::new())
+                                            .child(
+                                                rect()
+                                                    .width(Size::fill())
+                                                    .padding(Gaps::new(8.0, 0.0, 8.0, 0.0))
+                                                    .center()
+                                                    .child(tabs),
+                                            )
+                                            .child(Divider::new())
+                                            .child(
+                                                rect()
+                                                    .width(Size::fill())
+                                                    .padding(Gaps::new(20.0, 0.0, 20.0, 0.0))
+                                                    .center()
+                                                    .child(page),
+                                            ),
+                                    ),
+                                ),
                             ),
                     ),
-                ),
             )
             .child(Divider::new())
             .child(storage_bar(&phone))
@@ -314,7 +337,29 @@ fn header(phone: &Phone) -> Element {
         .into_element()
 }
 
+// Two controls of one row: side by side when the form has room, else one under the other.
+fn pair(
+    width: f32,
+    first: impl IntoElement + 'static,
+    second: impl IntoElement + 'static,
+) -> Element {
+    match width - LABELS - 12.0 >= WIDE_ROW {
+        true => HStack::new()
+            .spacing(12.0)
+            .child(first)
+            .child(second)
+            .into_element(),
+        false => VStack::new()
+            .spacing(8.0)
+            .cross_align(Alignment::Start)
+            .child(first)
+            .child(second)
+            .into_element(),
+    }
+}
+
 fn general(
+    width: f32,
     phone: &Phone,
     device: &str,
     states: &States,
@@ -358,18 +403,14 @@ fn general(
             .font(SUBHEADLINE)
             .into_element(),
         Text::new(status).font(SUBHEADLINE).into_element(),
-        HStack::new()
-            .spacing(12.0)
-            .child(
-                Button::new(tr!("device-check-update"))
-                    .disabled(*checked == Software::Checking)
-                    .on_press(move |_| *checks.write() += 1),
-            )
-            .child(
-                Button::new(tr!("device-restore", device = device))
-                    .on_press(move |_| *restores.write() += 1),
-            )
-            .into_element(),
+        pair(
+            width,
+            Button::new(tr!("device-check-update"))
+                .disabled(*checked == Software::Checking)
+                .on_press(move |_| *checks.write() += 1),
+            Button::new(tr!("device-restore", device = device))
+                .on_press(move |_| *restores.write() += 1),
+        ),
     ];
     let software = match signing {
         Some(signing) => [software, vec![note(signing).into_element()]].concat(),
@@ -381,32 +422,27 @@ fn general(
             .option(tr!("device-backup-local", device = device).to_owned())
             .disabled(true)
             .into_element(),
-        HStack::new()
-            .spacing(12.0)
-            // shortcut: encryption and its password are shown, not changed: turning them on sets a password on the
-            // device, held until the owner approves a test on a real one.
-            .child(Checkbox::new(tr!("device-encrypt"), states.encrypt).disabled(true))
-            .child(Button::new(tr!("device-change-password")).disabled(true))
-            .into_element(),
+        // shortcut: encryption and its password are shown, not changed: turning them on sets a password on the
+        // device, held until the owner approves a test on a real one.
+        pair(
+            width,
+            Checkbox::new(tr!("device-encrypt"), states.encrypt).disabled(true),
+            Button::new(tr!("device-change-password")).disabled(true),
+        ),
         note(tr!("device-encrypt-note").to_owned()).into_element(),
-        HStack::new()
-            .spacing(12.0)
-            .child(
-                Text::new(tr!("device-last-backup", date = last.as_str()).to_owned())
-                    .font(SUBHEADLINE),
-            )
-            .child(
-                Button::new(tr!("device-back-up-now"))
-                    .disabled(running)
-                    .on_press(move |_| *backups_pressed.write() += 1),
-            )
-            .into_element(),
-        HStack::new()
-            .spacing(12.0)
-            .child(Button::new(tr!("device-manage-backups")).on_press(|_| manage_backups()))
-            // shortcut: restoring a backup overwrites the device; held until the owner approves it on a real one.
-            .child(Button::new(tr!("device-restore-backup")).disabled(true))
-            .into_element(),
+        pair(
+            width,
+            Text::new(tr!("device-last-backup", date = last.as_str()).to_owned()).font(SUBHEADLINE),
+            Button::new(tr!("device-back-up-now"))
+                .disabled(running)
+                .on_press(move |_| *backups_pressed.write() += 1),
+        ),
+        // shortcut: restoring a backup overwrites the device; held until the owner approves it on a real one.
+        pair(
+            width,
+            Button::new(tr!("device-manage-backups")).on_press(|_| manage_backups()),
+            Button::new(tr!("device-restore-backup")).disabled(true),
+        ),
     ];
     let backups = match backup_note {
         Some(text) => [backups, vec![note(text).into_element()]].concat(),
@@ -431,12 +467,12 @@ fn general(
     ];
     VStack::new()
         .spacing(16.0)
-        .width(Size::px(CONTENT))
-        .child(section(tr!("device-software").to_owned(), software))
+        .width(Size::px(width))
+        .child(section(width, tr!("device-software").to_owned(), software))
         .child(Divider::new())
-        .child(section(tr!("device-backups").to_owned(), backups))
+        .child(section(width, tr!("device-backups").to_owned(), backups))
         .child(Divider::new())
-        .child(section(tr!("device-options").to_owned(), options))
+        .child(section(width, tr!("device-options").to_owned(), options))
         .into_element()
 }
 
@@ -470,7 +506,7 @@ fn manage_backups() {
 }
 
 // Music, Movies, TV Shows, Photos, Files and Info: Finder's sync switch for each kind.
-fn sync_tab(tab: usize, device: &str, synced: State<bool>) -> Element {
+fn sync_tab(width: f32, tab: usize, device: &str, synced: State<bool>) -> Element {
     let title = match tab {
         1 => tr!("device-sync-music", device = device),
         2 => tr!("device-sync-movies", device = device),
@@ -480,17 +516,23 @@ fn sync_tab(tab: usize, device: &str, synced: State<bool>) -> Element {
         _ => tr!("device-sync-info", device = device),
     };
     VStack::new()
-        .width(Size::px(CONTENT))
+        .width(Size::px(width))
         .cross_align(Alignment::Start)
         .child(Checkbox::new(title.to_owned(), synced).disabled(true))
         .into_element()
 }
 
 // Finder's Files tab lists the apps that share files; Fushi adds the media folders it browses (a Linux extra).
-fn files_tab(device: &str, shared: &Shared, udid: &str, open: Callback<Location, ()>) -> Element {
+fn files_tab(
+    width: f32,
+    device: &str,
+    shared: &Shared,
+    udid: &str,
+    open: Callback<Location, ()>,
+) -> Element {
     let Some((apps, folders)) = shared else {
         return VStack::new()
-            .width(Size::px(CONTENT))
+            .width(Size::px(width))
             .child(note(tr!("device-files-loading").to_owned()))
             .into_element();
     };
@@ -519,10 +561,14 @@ fn files_tab(device: &str, shared: &Shared, udid: &str, open: Callback<Location,
         .collect();
     VStack::new()
         .spacing(16.0)
-        .width(Size::px(CONTENT))
-        .child(section(tr!("device-files-apps").to_owned(), apps))
+        .width(Size::px(width))
+        .child(section(width, tr!("device-files-apps").to_owned(), apps))
         .child(Divider::new())
-        .child(section(tr!("device-files-media").to_owned(), folders))
+        .child(section(
+            width,
+            tr!("device-files-media").to_owned(),
+            folders,
+        ))
         .into_element()
 }
 

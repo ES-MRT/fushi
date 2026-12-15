@@ -2677,6 +2677,9 @@ impl Component for FinderWindow {
             .on_device()
             .filter(|(_, path)| path == "/")
             .map(|(udid, _)| udid.to_owned());
+        // Finder's device page is the whole view: no preview pane, second pane, path or status bar while it shows;
+        // their settings stay for the next folder.
+        let device_page = device_root.is_some() && !searching;
         let content = match &*device_folder.read() {
             DeviceFolder::Items(at, _)
                 if *at == location && !searching && device_root.is_some() =>
@@ -2748,7 +2751,8 @@ impl Component for FinderWindow {
             )
         };
         // With the toolbar hidden Finder moves the status bar to the top, under the title (Apple's «Toolbar»).
-        let status_on_top = *status_bar_shown.read() && !*toolbar_shown.read() && !desktop;
+        let status_on_top =
+            *status_bar_shown.read() && !*toolbar_shown.read() && !desktop && !device_page;
         let content = match status_on_top {
             true => rect()
                 .width(Size::fill())
@@ -2773,7 +2777,10 @@ impl Component for FinderWindow {
                 VStack::new()
                     .spacing(0.0)
                     .maybe_child(
-                        (!desktop && (*path_bar_shown.read() || *option_held.read())).then(|| {
+                        (!desktop
+                            && !device_page
+                            && (*path_bar_shown.read() || *option_held.read()))
+                        .then(|| {
                             bars::path_bar(
                                 &location,
                                 trail.clone(),
@@ -2786,10 +2793,11 @@ impl Component for FinderWindow {
                         }),
                     )
                     .maybe_child(
-                        (!desktop && *status_bar_shown.read() && !status_on_top).then(status_bar),
+                        (!desktop && !device_page && *status_bar_shown.read() && !status_on_top)
+                            .then(status_bar),
                     ),
             );
-        let panes = match split_shown {
+        let panes = match split_shown && !device_page {
             false => live_pane.into_element(),
             true => {
                 let active = focus.read().active;
@@ -3043,6 +3051,7 @@ impl Component for FinderWindow {
                             folder: platform::display_name(&current),
                             tags_anchor,
                             share_anchor,
+                            page: device_page,
                         },
                         on_action,
                         *toolbar_shown.read(),
@@ -3074,7 +3083,7 @@ impl Component for FinderWindow {
                         drop_on.clone(),
                     )
                     // The mockup names the active pane beside the title while Split View shows.
-                    .maybe(split_shown, |bar| {
+                    .maybe(split_shown && !device_page, |bar| {
                         bar.subtitle(match focus.read().active {
                             PaneId::A => tr!("left-pane"),
                             PaneId::B => tr!("right-pane"),
@@ -3114,7 +3123,7 @@ impl Component for FinderWindow {
                     // View ▸ Show Preview: Finder's preview pane is the window's glass inspector.
                     .inspector(
                         preview_pane,
-                        preview_on() && *mode.read() != ViewMode::Columns,
+                        preview_on() && *mode.read() != ViewMode::Columns && !device_page,
                     )
                     .into_element(),
             })

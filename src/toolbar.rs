@@ -42,6 +42,8 @@ pub struct Chosen {
     pub tags_anchor: State<Area>,
     /// Where Share sits, which File ▸ Share… opens its menu under.
     pub share_anchor: State<Area>,
+    /// A device's page fills the window: View, Group and Action have nothing to act on, as in Finder.
+    pub page: bool,
 }
 
 // The slot that makes a group of `count` items `width` wide, separators included.
@@ -151,6 +153,7 @@ pub fn toolbar(
                 ViewControl {
                     mode,
                     on_action: on_action.clone(),
+                    disabled: chosen.page,
                 },
             )
             .collapsed(
@@ -162,7 +165,7 @@ pub fn toolbar(
                         ),
                         ..style
                     })
-                    .child(view_menu(mode, on_action.clone())),
+                    .child(view_menu(mode, on_action.clone()).disabled(chosen.page)),
             )
             .id("view")
             .help(tr!("toolbar-help-view"))
@@ -183,7 +186,7 @@ pub fn toolbar(
                         ),
                         ..style
                     })
-                    .child(group_menu(grouping, mode, on_action.clone())),
+                    .child(group_menu(grouping, mode, on_action.clone()).disabled(chosen.page)),
             )
             .label(tr!("group"))
             .id("group")
@@ -254,6 +257,7 @@ pub fn toolbar(
                     Symbol::Ellipsis,
                     action_items(&chosen, mode, grouping.is_some()),
                 )
+                .disabled(chosen.page)
                 .on_activate(on_action.clone()),
             )
             .id("action")
@@ -445,6 +449,7 @@ fn view_index(mode: ViewMode) -> usize {
 struct ViewControl {
     mode: ViewMode,
     on_action: Callback<String, ()>,
+    disabled: bool,
 }
 
 impl Component for ViewControl {
@@ -459,10 +464,13 @@ impl Component for ViewControl {
             }
         });
         use_side_effect(move || selection.set_if_modified(*shown.read()));
-        VIEWS.iter().fold(
-            SegmentedControl::new(tr!("view"), selection),
-            |control, (_, action, symbol)| control.segment_image(*symbol, action.title()),
-        )
+        VIEWS
+            .iter()
+            .fold(
+                SegmentedControl::new(tr!("view"), selection),
+                |control, (_, action, symbol)| control.segment_image(*symbol, action.title()),
+            )
+            .disabled(self.disabled)
     }
 }
 

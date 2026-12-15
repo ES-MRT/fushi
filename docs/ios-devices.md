@@ -128,6 +128,11 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 2. A device's root is Finder's device page (`device_page::DeviceView`): the
    header (name, model, capacity, free space, battery), the tabs, and the
    storage bar with Sync. Get Info on the root opens the same page in a window.
+   Like Finder's, the page is the whole area beside the sidebar: the preview
+   pane, the second split pane and the path and status bars stay hidden
+   while it shows and come back with the next folder; View, Group and Action
+   are disabled. Below 640 points the page scrolls sideways, and a row's
+   second control goes under the first when the form is narrow.
 3. General ▸ Software shows the iOS version and checks Apple's catalog when the
    page opens and on Check for Update. Restore runs the signing check and says
    whether Apple signs the newest release; it does not restore.
