@@ -35,28 +35,6 @@ impl Value {
             _ => None,
         }
     }
-
-    pub fn int(&self, key: &str) -> Option<i64> {
-        match self.get(key)? {
-            Value::Int(n) => Some(*n),
-            Value::Real(n) => Some(*n as i64),
-            _ => None,
-        }
-    }
-
-    pub fn bool(&self, key: &str) -> Option<bool> {
-        match self.get(key)? {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    pub fn data(&self, key: &str) -> Option<&[u8]> {
-        match self.get(key)? {
-            Value::Data(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
 }
 
 impl From<&str> for Value {
@@ -441,8 +419,8 @@ mod tests {
             <integer>18446744073709551615</integer>\n</dict>\n</plist>\n";
         let value = parse(reply).unwrap();
         assert_eq!(value.str("Value"), Some("7.1.2"));
-        assert_eq!(value.data("Blob"), Some(&b"Line"[..]));
-        assert_eq!(value.int("Free"), Some(-1));
+        assert_eq!(value.get("Blob"), Some(&Value::Data(b"Line".to_vec())));
+        assert_eq!(value.get("Free"), Some(&Value::Int(-1)));
     }
 
     #[test]
@@ -508,8 +486,8 @@ mod tests {
         file.extend(table.to_be_bytes());
         let value = parse(&file).unwrap();
         assert_eq!(value.str("HostID"), Some("AB"));
-        assert_eq!(value.int("N"), Some(300));
-        assert_eq!(value.data("D"), Some(&[1u8, 2][..]));
+        assert_eq!(value.get("N"), Some(&Value::Int(300)));
+        assert_eq!(value.get("D"), Some(&Value::Data(vec![1, 2])));
         assert_eq!(value.get("L"), Some(&Value::Array(vec![Value::Bool(true)])));
         assert_eq!(parse(&file[..40]), None);
     }

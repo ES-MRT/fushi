@@ -4,15 +4,16 @@
 
 Fushi shows an iPhone, iPad or iPod touch plugged in over USB the way Finder
 shows a device: a row under Sidebar ▸ Locations with an Eject button, and its
-media folder browsed like any folder. It talks to the device with its own
-client in `src/idevice/`, written from scratch: no libimobiledevice, no GVfs
-backend and no new crate. The same code runs on Linux and macOS.
+media folder browsed like any folder. It talks to the device through
+libimobiledevice, the library GVfs and Nautilus use, which it opens at run
+time (`src/idevice/imobiledevice.rs`). The same code runs on Linux and macOS.
+Without the library Fushi runs as usual and shows no device.
 
 Fushi only reads the device. It lists folders, reads file info and free space,
 and copies items off the device. It never pairs, writes, renames or deletes on
 it, and it starts no service but AFC.
 
-This document covers the protocol layers, what the window does with them and
+This document covers the layers, what the window does with them and
 how to check them on a real device. Of Finder's device page only the General
 header and rows exist; its Music, Files and backup tabs and app file sharing
 (house_arrest, which needs installation_proxy to list the apps) are not built.
@@ -24,9 +25,13 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 
 ## Inputs and outputs
 
-- **Input:** usbmuxd's socket, `/var/run/usbmuxd`, on both systems. macOS runs
-  usbmuxd itself; on Linux the `usbmuxd` package starts it when a device is
-  plugged in.
+- **Input:** libimobiledevice 1.3 or later, with libplist and libusbmuxd.
+  `platform::IMOBILEDEVICE` names the files Fushi opens: the soname
+  `libimobiledevice-1.0.so.6` on Linux (in nix, `pkgs.libimobiledevice` on the
+  library path), Homebrew's `libimobiledevice-1.0.6.dylib` on macOS
+  (`brew install libimobiledevice`).
+- **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
+  on Linux the `usbmuxd` package starts it when a device is plugged in.
 - **Input:** the pair record usbmuxd keeps for each device that trusts this
   computer. A device that never trusted it has none, and Fushi does not make
   one.
@@ -35,43 +40,34 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - **Output:** a sidebar row per device, `afc://<udid>/<path>` locations (GVfs's
   scheme for the same files), and copies of device items in local folders.
 
-## The layers, from the socket up
+## The layers
 
-1. **Property lists** (`src/plist.rs`, shared with saved searches). usbmuxd
-   and lockdownd speak XML property lists; the pair record comes as a binary
-   one. Fushi writes XML and reads both.
-2. **usbmuxd** (`usbmux.rs`). Each message is a 16-byte little-endian header
-   (length, version 1, type 8, tag) and an XML plist. `Listen` keeps the
-   socket open and usbmuxd pushes `Attached` and `Detached`, so nothing polls.
-   `Connect` turns a socket into a pipe to a TCP port on the device; the port
-   goes in network byte order. `ReadPairRecord` and `ReadBUID` give what the
-   session needs; they work for the logged-in user, without root.
-3. **lockdownd** (`lockdown.rs`), port 62078. Each message is a 4-byte
-   big-endian length and an XML plist. Before a session it answers
-   `DeviceName` and `ProductVersion`. `StartSession` with the
-   pair record's `HostID` and the system BUID turns TLS on; in the session
-   Fushi reads `ProductType`, `com.apple.disk_usage` and the battery level,
-   then `StartService` for `com.apple.afc` gives a port. `ALLOWED` names the
-   only services Fushi starts.
-4. **TLS** (`tls.rs`, `crypto.rs`). The session uses the pair record's host
-   certificate as the client certificate. Fushi's client offers TLS 1.2,
-   falls back to 1.1 or 1.0 when the device picks them, and offers RSA key
-   exchange with AES-CBC and HMAC-SHA1 (`TLS_RSA_WITH_AES_128_CBC_SHA`,
-   `..._256_...`), which every iOS since 3 speaks. The device's certificate
-   must equal the pair record's `DeviceCertificate`. The SHA, HMAC, PRF, AES
-   and RSA code is in `crypto.rs`, checked against the FIPS and RFC vectors in
-   its tests.
-5. **AFC** (`afc.rs`). Each packet is a 40-byte header (`CFA6LPAA`, total
-   length, header length, packet number, operation) and its fields. Fushi uses
-   ReadDir, GetFileInfo, GetDeviceInfo, FileOpen read-only, FileRead and
-   FileClose. The write operations exist only under `cfg(test)`, for the live
-   test below.
-6. **The registry** (`idevice/mod.rs`). One thread listens to usbmuxd and
-   describes each device as it attaches: its name, and whether it
-   can be read (`Access`: ready, not trusted, locked, disconnected). A locked
-   or untrusted device is described again every 3 seconds until it can be
-   read. One AFC connection per device is kept for browsing and reopened after
-   an error; a copy opens its own.
+1. **The library** (`imobiledevice.rs`). `dlopen` opens libimobiledevice and
+   `dlsym` takes each function Fushi calls from it; libplist's and
+   libusbmuxd's come through the same handle, since the library links them.
+   A missing function leaves the library unused, as if it were not installed.
+   Nothing else of the library is called. In particular:
+   - `idevice_events_subscribe` pushes each attach and detach, so nothing
+     polls; libusbmuxd reconnects to usbmuxd by itself.
+   - `lockdownd_client_new`, never `lockdownd_client_new_with_handshake`:
+     the handshake pairs a device that has no pair record, and Fushi must not.
+     Before a session lockdownd answers `DeviceName` and `ProductVersion`.
+   - `lockdownd_start_session` takes the `HostID` Fushi reads from the pair
+     record (`usbmuxd_read_pair_record`); no record is `MissingPairRecord`.
+     In the session Fushi reads `ProductType`, `com.apple.disk_usage` and the
+     battery level, then `lockdownd_start_service` starts `com.apple.afc`,
+     the only service Fushi starts.
+   - AFC: `afc_read_directory`, `afc_get_file_info`, `afc_get_device_info`,
+     and `afc_file_open` read-only with `afc_file_read` and `afc_file_close`.
+     The library's write calls are never taken.
+   - Values come back as libplist nodes; `plist_to_bin` hands them to
+     `src/plist.rs`, Fushi's property list reader, shared with saved searches.
+2. **The registry** (`idevice/mod.rs`). Each attach describes the device on
+   a thread of its own: its name, and whether it can be read (`Access`:
+   ready, not trusted, locked, disconnected). lockdownd's error numbers give
+   the access. A locked or untrusted device is described again every
+   3 seconds until it can be read. One AFC connection per device is kept for
+   browsing and reopened after an error; a copy opens its own.
 
 ## What the window does
 
@@ -102,16 +98,15 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 1. Run the unit tests: `cargo test idevice`.
 2. With a device plugged in, unlocked and trusting this computer, run the
    opt-in live test: `cargo test live_device -- --ignored --nocapture`. It
-   reads the media root, then writes and removes two small files inside a new
-   `/Fushi-Lab-test` folder; it stops if that folder exists.
+   only reads: the description, the media root, free space and one file.
 3. Open Fushi, click the device under Locations, open a folder, go Back and
    Forward, and copy an item to a local folder.
 
 ## Measured on an iPhone 4 (iOS 7.1.2)
 
 - The device negotiates TLS 1.2 with `TLS_RSA_WITH_AES_128_CBC_SHA` and asks
-  for the client certificate; the handshake and StartSession take about
-  43 ms.
+  for the client certificate; libimobiledevice 1.4.0 on OpenSSL 4 (Homebrew)
+  completes that session.
 - `ProductType` needs the session (`GetProhibited` before it).
 - AFC needs no TLS on this device (`EnableServiceSSL` false).
 - The media root holds `DCIM`, `Downloads`, `Books`, `PhotoData`, `Purchases`,
@@ -124,8 +119,8 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 2. libusbmuxd, `src/libusbmuxd.c`: <https://github.com/libimobiledevice/libusbmuxd>
 3. go-ios: <https://github.com/danielpaulus/go-ios>
 4. pymobiledevice3: <https://github.com/doronz88/pymobiledevice3>
-5. RFC 5246 (TLS 1.2), RFC 2246 (TLS 1.0), RFC 8017 (PKCS #1), FIPS 197 (AES),
-   FIPS 180-4 (SHA).
+5. libimobiledevice's headers, `include/libimobiledevice/lockdown.h` and
+   `afc.h`, release 1.4.0.
 6. Apple, the Eject button of a device in Finder's sidebar:
    <https://support.apple.com/guide/mac-help/mchl4bd77d3a/mac>
 7. Apple, Finder Settings ▸ Sidebar («CDs, DVDs, and iOS Devices»):

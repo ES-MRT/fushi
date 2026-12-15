@@ -112,7 +112,7 @@ The BK pin, the local BK patch and the macOS test build are in
 - [`docs/desktop.md`](docs/desktop.md), [`docs/split-view.md`](docs/split-view.md):
   the desktop, and Split View (a Linux extra).
 - [`docs/ios-devices.md`](docs/ios-devices.md): iPhones, iPads and iPods over
-  USB, read with Fushi's own usbmuxd, lockdownd and AFC client (`src/idevice/`).
+  USB, read through libimobiledevice when it is installed (`src/idevice/`).
 - [`docs/barrierkit-gaps.md`](docs/barrierkit-gaps.md): what Finder needs from
   BK. [`docs/baseline.md`](docs/baseline.md): performance with 10,000 items.
 

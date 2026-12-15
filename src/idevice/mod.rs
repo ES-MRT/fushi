@@ -1,12 +1,8 @@
-//! iPhone, iPad and iPod touch over USB, from scratch: usbmuxd, lockdownd with its TLS session, and AFC, the same on
-//! Linux and macOS (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs, and its
-//! build has no write to the device at all (only the opt-in live test writes, inside its own folder).
+//! iPhone, iPad and iPod touch over USB through libimobiledevice, the same on Linux and macOS
+//! (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs and never writes to the
+//! device.
 
-pub mod afc;
-mod crypto;
-pub mod lockdown;
-mod tls;
-pub mod usbmux;
+mod imobiledevice;
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,8 +13,8 @@ use std::time::Duration;
 
 use crate::platform::lock;
 use crate::plist;
-use afc::Afc;
-use lockdown::{Lockdown, ServiceStream};
+pub use imobiledevice::Info;
+use imobiledevice::{Afc, Attachment, Lockdown, Refused};
 
 /// The URI scheme of a device's files, GVfs's: `afc://<udid>/DCIM/100APPLE`.
 pub const SCHEME: &str = "afc";
@@ -41,8 +37,6 @@ pub enum Access {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phone {
     pub udid: String,
-    /// usbmuxd's number for this attachment.
-    pub id: i64,
     pub name: String,
     /// The model identifier (`iPhone3,1`); empty until a session reads it.
     pub model: String,
@@ -90,30 +84,22 @@ pub fn model_name(product_type: &str) -> String {
 
 /// The access an error means.
 pub fn access_of(error: &io::Error) -> Access {
-    match lockdown::refusal(error) {
-        Some(
-            "InvalidHostID"
-            | "PairingDialogResponsePending"
-            | "UserDeniedPairing"
-            | "SessionInactive",
-        ) => Access::NotTrusted,
-        Some("PasswordProtected") => Access::Locked,
-        Some(code) => Access::Failed(code.to_owned()),
-        None if error
-            .get_ref()
-            .is_some_and(|inner| inner.is::<usbmux::NoPairRecord>()) =>
-        {
-            Access::NotTrusted
-        }
-        None => Access::Failed(error.to_string()),
+    let code = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Refused>())
+        .map(|refused| refused.0);
+    match code {
+        // UserDeniedPairing, PairingDialogResponsePending, InvalidHostID, SessionInactive, and no pair record here.
+        Some(-18 | -19 | -21 | -23 | imobiledevice::MISSING_PAIR_RECORD) => Access::NotTrusted,
+        Some(-17) => Access::Locked,
+        _ => Access::Failed(error.to_string()),
     }
 }
 
 // What lockdownd tells anyone, then what a session adds.
-fn describe(device: &usbmux::Device) -> Phone {
+fn describe(udid: &str) -> Phone {
     let mut phone = Phone {
-        udid: device.udid.clone(),
-        id: device.id,
+        udid: udid.to_owned(),
         name: String::new(),
         model: String::new(),
         version: String::new(),
@@ -133,28 +119,27 @@ fn describe(device: &usbmux::Device) -> Phone {
         Ok(plist::Value::Int(n)) => Some(n),
         _ => None,
     };
-    let mut plain = match Lockdown::connect(device.id) {
+    let mut lockdown = match Lockdown::connect(udid) {
         Ok(lockdown) => lockdown,
         Err(error) => {
             phone.access = access_of(&error);
             return phone;
         }
     };
-    phone.name = text(&mut plain, None, "DeviceName");
-    phone.version = text(&mut plain, None, "ProductVersion");
-    let session = usbmux::pair_record(&device.udid)
-        .and_then(|pair| plain.start_session(&pair, &usbmux::buid()?));
-    match session {
-        Ok(mut session) => {
-            phone.model = text(&mut session, None, "ProductType");
+    phone.name = text(&mut lockdown, None, "DeviceName");
+    phone.version = text(&mut lockdown, None, "ProductVersion");
+    match lockdown.start_session() {
+        Ok(()) => {
+            let session = &mut lockdown;
+            phone.model = text(session, None, "ProductType");
             const DISK: &str = "com.apple.disk_usage";
-            let total = number(&mut session, DISK, "TotalDataCapacity");
-            let free = number(&mut session, DISK, "AmountDataAvailable");
+            let total = number(session, DISK, "TotalDataCapacity");
+            let free = number(session, DISK, "AmountDataAvailable");
             phone.capacity = total
                 .zip(free)
                 .map(|(total, free)| (total as u64, free as u64));
             phone.battery = number(
-                &mut session,
+                session,
                 "com.apple.mobile.battery",
                 "BatteryCurrentCapacity",
             );
@@ -174,16 +159,22 @@ struct Registry {
     folders: std::collections::HashSet<(String, String)>,
     // Devices ejected from the sidebar: hidden until they are plugged in again.
     ejected: Vec<String>,
-    // usbmuxd's numbers of the attachments not detached since, so a describe that ends after an unplug is dropped.
-    attached: std::collections::HashSet<i64>,
+    // The devices attached and not detached since, so a describe that ends after an unplug is dropped.
+    attached: std::collections::HashSet<String>,
     // One AFC connection per device, reused across reads; dropped on its first error.
-    files: HashMap<String, Arc<Mutex<Afc<ServiceStream>>>>,
+    files: HashMap<String, Arc<Mutex<Afc>>>,
 }
 
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(|| {
-        std::thread::spawn(watch_usbmuxd);
+        // libusbmuxd pushes each attach and detach on a thread of its own, and reconnects to usbmuxd by itself.
+        // Off the caller's thread: the first events may arrive before this registry exists.
+        std::thread::spawn(|| {
+            if let Err(error) = imobiledevice::subscribe(heard) {
+                eprintln!("fushi: iOS devices are not shown: {error}");
+            }
+        });
         Mutex::default()
     })
 }
@@ -198,64 +189,34 @@ fn publish(registry: &mut Registry) {
     });
 }
 
-// usbmuxd pushes each attach and detach; a describe runs on a thread of its own so a slow device holds no other.
-fn watch_usbmuxd() {
-    loop {
-        let heard = usbmux::listen(|event| {
-            match event {
-                usbmux::Event::Attached(device) if device.usb => {
-                    let mut registry = lock(registry());
-                    registry.attached.insert(device.id);
-                    registry.ejected.retain(|udid| *udid != device.udid);
-                    std::thread::spawn(move || keep_described(device));
-                }
-                usbmux::Event::Attached(_) => {}
-                usbmux::Event::Detached(id) => {
-                    let mut registry = lock(registry());
-                    registry.attached.remove(&id);
-                    let gone: Vec<String> = registry
-                        .phones
-                        .iter()
-                        .filter(|p| p.id == id)
-                        .map(|p| p.udid.clone())
-                        .collect();
-                    registry.phones.retain(|phone| phone.id != id);
-                    for udid in &gone {
-                        registry.files.remove(udid);
-                        registry.folders.retain(|(on, _)| on != udid);
-                    }
-                    publish(&mut registry);
-                }
-            }
-            true
-        });
-        let mut registry = lock(registry());
-        registry.attached.clear();
-        if !registry.phones.is_empty() {
-            registry.phones.clear();
-            registry.files.clear();
+// A describe runs on a thread of its own, so a slow device holds no other.
+fn heard(attachment: Attachment) {
+    let mut registry = lock(registry());
+    match attachment {
+        Attachment::Attached(udid) => {
+            registry.attached.insert(udid.clone());
+            registry.ejected.retain(|ejected| *ejected != udid);
+            std::thread::spawn(move || keep_described(udid));
+        }
+        Attachment::Detached(udid) => {
+            registry.attached.remove(&udid);
+            registry.phones.retain(|phone| phone.udid != udid);
+            registry.files.remove(&udid);
+            registry.folders.retain(|(on, _)| *on != udid);
             publish(&mut registry);
         }
-        drop(registry);
-        // shortcut: without usbmuxd (Linux starts it when a device plugs in) this retries every few seconds; watch
-        // /var/run with inotify if that ever costs.
-        std::thread::sleep(if heard.is_ok() {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_secs(5)
-        });
     }
 }
 
 // Describes `device`, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
 // attached: a locked device shows its files once the person unlocks it.
-fn keep_described(device: usbmux::Device) {
+fn keep_described(udid: String) {
     loop {
-        let phone = describe(&device);
+        let phone = describe(&udid);
         let waiting = matches!(phone.access, Access::Locked | Access::NotTrusted);
         {
             let mut registry = lock(registry());
-            if !registry.attached.contains(&device.id) {
+            if !registry.attached.contains(&udid) {
                 return;
             }
             if !registry.phones.contains(&phone) {
@@ -322,17 +283,13 @@ fn ready(udid: &str) -> io::Result<Phone> {
 }
 
 /// Runs `work` on the device's AFC connection, opening one if needed; an error drops it so the next call reconnects.
-fn with_files<T>(
-    udid: &str,
-    work: impl FnOnce(&mut Afc<ServiceStream>) -> io::Result<T>,
-) -> io::Result<T> {
+fn with_files<T>(udid: &str, work: impl FnOnce(&mut Afc) -> io::Result<T>) -> io::Result<T> {
     let phone = ready(udid)?;
     let shared = lock(registry()).files.get(udid).cloned();
     let shared = match shared {
         Some(shared) => shared,
         None => {
-            let stream = lockdown::service(phone.id, udid, "com.apple.afc")?;
-            let shared = Arc::new(Mutex::new(Afc::new(stream)));
+            let shared = Arc::new(Mutex::new(Afc::connect(&phone.udid)?));
             lock(registry())
                 .files
                 .insert(udid.to_owned(), shared.clone());
@@ -355,7 +312,7 @@ fn with_files<T>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: String,
-    pub info: afc::Info,
+    pub info: Info,
 }
 
 /// The entries of `path` (absolute, from the media root), each with its info.
@@ -371,7 +328,7 @@ pub fn list(udid: &str, path: &str) -> io::Result<Vec<Entry>> {
 
 // An entry gone or closed to AFC since ReadDir is skipped; any other failure fails the listing, so a copy never
 // passes over an item it could not read.
-fn entries(files: &mut Afc<ServiceStream>, path: &str) -> io::Result<Vec<Entry>> {
+fn entries(files: &mut Afc, path: &str) -> io::Result<Vec<Entry>> {
     files
         .read_dir(path)?
         .into_iter()
@@ -399,7 +356,7 @@ pub fn is_folder(udid: &str, path: &str) -> bool {
 }
 
 /// The info of one path.
-pub fn info(udid: &str, path: &str) -> io::Result<afc::Info> {
+pub fn info(udid: &str, path: &str) -> io::Result<Info> {
     with_files(udid, |files| files.info(path))
 }
 
@@ -430,14 +387,14 @@ pub fn copy_out(
 ) -> io::Result<u64> {
     // A copy reads on a connection of its own, so browsing the device does not wait for it to end.
     let phone = ready(udid)?;
-    let mut files = Afc::new(lockdown::service(phone.id, udid, "com.apple.afc")?);
+    let mut files = Afc::connect(&phone.udid)?;
     let mut done = 0;
     copy_into(&mut files, path, target, &mut done, progress)?;
     Ok(done)
 }
 
 fn copy_into(
-    files: &mut Afc<ServiceStream>,
+    files: &mut Afc,
     path: &str,
     target: &Path,
     done: &mut u64,
@@ -509,30 +466,19 @@ mod tests {
 
     #[test]
     fn errors_name_the_access_the_person_must_fix() {
-        let refused = |code: &str| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                lockdown::Refused(code.to_owned()),
-            )
-        };
-        assert_eq!(access_of(&refused("InvalidHostID")), Access::NotTrusted);
-        assert_eq!(access_of(&refused("PasswordProtected")), Access::Locked);
+        let refused = |code| io::Error::new(io::ErrorKind::PermissionDenied, Refused(code));
+        assert_eq!(access_of(&refused(-21)), Access::NotTrusted);
         assert_eq!(
-            access_of(&io::Error::new(
-                io::ErrorKind::NotFound,
-                usbmux::NoPairRecord
-            )),
+            access_of(&refused(imobiledevice::MISSING_PAIR_RECORD)),
             Access::NotTrusted
         );
+        assert_eq!(access_of(&refused(-17)), Access::Locked);
         // AFC's "no such item" is not a trust problem.
         assert!(matches!(
-            access_of(&afc::status_error(8)),
+            access_of(&imobiledevice::afc_error(8)),
             Access::Failed(_)
         ));
-        assert!(matches!(
-            access_of(&refused("InvalidService")),
-            Access::Failed(_)
-        ));
+        assert!(matches!(access_of(&refused(-24)), Access::Failed(_)));
     }
 
     #[test]
@@ -562,59 +508,41 @@ mod tests {
         assert_eq!(join("/DCIM", "100APPLE"), "/DCIM/100APPLE");
     }
 
-    /// Opt-in, against a real device on USB: `cargo test live_device -- --ignored --nocapture`. Reads the media root
-    /// and, only inside a new `/Fushi-Lab-test`, writes, reads back and removes two small files; it stops if that
-    /// folder already exists, so nothing of the owner's is touched.
+    /// Opt-in, against a real device on USB that trusts this computer: `cargo test live_device -- --ignored
+    /// --nocapture`. Only reads: the device's description, the media root and one file's first bytes.
     #[test]
     #[ignore]
     fn live_device() {
-        let device = usbmux::devices()
-            .unwrap()
-            .into_iter()
-            .find(|device| device.usb)
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watch = watch(move |phones| {
+            let _ = sender.send(phones);
+        });
+        let phone = receiver
+            .iter()
+            .flatten()
+            .find(|phone| !phone.name.is_empty())
             .expect("a device on USB");
-        let phone = describe(&device);
         println!("{} iOS {} {:?}", phone.model, phone.version, phone.access);
         assert_eq!(
             phone.access,
             Access::Ready,
             "trust this computer on the device first"
         );
-        let mut files =
-            Afc::new(lockdown::service(device.id, &device.udid, "com.apple.afc").unwrap());
+        let root = list(&phone.udid, "/").unwrap();
         assert!(
-            files
-                .read_dir("/")
-                .unwrap()
-                .iter()
-                .any(|name| name == "DCIM")
+            root.iter()
+                .any(|entry| entry.name == "DCIM" && entry.info.is_dir)
         );
-        const LAB: &str = "/Fushi-Lab-test";
-        assert_eq!(
-            files.info(LAB).unwrap_err().kind(),
-            io::ErrorKind::NotFound,
-            "{LAB} exists: not touching it"
-        );
-        files.make_dir(LAB).unwrap();
-        let contents = [
-            (join(LAB, "a.txt"), b"Fushi".to_vec()),
-            (join(LAB, "b.bin"), vec![7u8; 300_000]),
-        ];
-        for (path, bytes) in &contents {
-            files.create(path, bytes).unwrap();
-            assert_eq!(
-                files.create(path, b"again").unwrap_err().kind(),
-                io::ErrorKind::AlreadyExists
-            );
-            let mut back = Vec::new();
-            files.read_file(path, &mut back, &mut |_| true).unwrap();
-            assert_eq!(&back, bytes);
+        assert!(free_space(&phone.udid).is_some());
+        let file = root
+            .iter()
+            .find(|entry| !entry.info.is_dir && entry.info.size > 0);
+        if let Some(file) = file {
+            let mut bytes = Vec::new();
+            let read = with_files(&phone.udid, |files| {
+                files.read_file(&join("/", &file.name), &mut bytes, &mut |_| true)
+            });
+            assert_eq!(read.unwrap(), file.info.size);
         }
-        assert_eq!(files.read_dir(LAB).unwrap().len(), 2);
-        for (path, _) in &contents {
-            files.remove(path).unwrap();
-        }
-        files.remove(LAB).unwrap();
-        assert_eq!(files.info(LAB).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }
