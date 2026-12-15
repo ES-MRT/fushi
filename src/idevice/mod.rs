@@ -55,6 +55,41 @@ pub struct Phone {
     pub battery: Option<i64>,
 }
 
+/// The name Finder shows for a model identifier (`iPhone3,1` → iPhone 4); the identifier itself for one not listed.
+pub fn model_name(product_type: &str) -> String {
+    // shortcut: the models that run the iOS versions Fushi was measured on and their neighbours; extend as needed.
+    const NAMES: [(&str, &str); 24] = [
+        ("iPhone1,1", "iPhone"),
+        ("iPhone1,2", "iPhone 3G"),
+        ("iPhone2,1", "iPhone 3GS"),
+        ("iPhone3,1", "iPhone 4"),
+        ("iPhone3,2", "iPhone 4"),
+        ("iPhone3,3", "iPhone 4"),
+        ("iPhone4,1", "iPhone 4s"),
+        ("iPhone5,1", "iPhone 5"),
+        ("iPhone5,2", "iPhone 5"),
+        ("iPhone5,3", "iPhone 5c"),
+        ("iPhone5,4", "iPhone 5c"),
+        ("iPhone6,1", "iPhone 5s"),
+        ("iPhone6,2", "iPhone 5s"),
+        ("iPhone7,1", "iPhone 6 Plus"),
+        ("iPhone7,2", "iPhone 6"),
+        ("iPhone8,1", "iPhone 6s"),
+        ("iPhone8,2", "iPhone 6s Plus"),
+        ("iPhone8,4", "iPhone SE"),
+        ("iPod4,1", "iPod touch"),
+        ("iPod5,1", "iPod touch"),
+        ("iPad2,1", "iPad 2"),
+        ("iPad2,5", "iPad mini"),
+        ("iPad3,1", "iPad"),
+        ("iPad3,4", "iPad"),
+    ];
+    NAMES
+        .iter()
+        .find(|(id, _)| *id == product_type)
+        .map_or_else(|| product_type.to_owned(), |(_, name)| (*name).to_owned())
+}
+
 /// The access an error means.
 pub fn access_of(error: &io::Error) -> Access {
     match lockdown::refusal(error) {
@@ -428,6 +463,12 @@ mod tests {
             access_of(&refused("InvalidService")),
             Access::Failed(_)
         ));
+    }
+
+    #[test]
+    fn model_names_follow_finder_and_keep_unknown_identifiers() {
+        assert_eq!(model_name("iPhone3,1"), "iPhone 4");
+        assert_eq!(model_name("iPhone99,9"), "iPhone99,9");
     }
 
     #[test]

@@ -13,8 +13,8 @@ use super::usbmux;
 const PORT: u16 = 62078;
 const LABEL: &str = "fushi";
 const MAX_MESSAGE: usize = 1 << 22;
-/// The only services Fushi starts: the media files (AFC) and an app's shared files (house_arrest).
-pub const ALLOWED: [&str; 2] = ["com.apple.afc", "com.apple.mobile.house_arrest"];
+/// The only service Fushi starts: the media files (AFC).
+pub const ALLOWED: [&str; 1] = ["com.apple.afc"];
 
 /// lockdownd's refusal, by its error string (`PasswordProtected`, `InvalidHostID`…).
 #[derive(Debug)]

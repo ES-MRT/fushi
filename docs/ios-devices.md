@@ -13,8 +13,9 @@ and copies items off the device. It never pairs, writes, renames or deletes on
 it, and it starts no service but AFC.
 
 This document covers the protocol layers, what the window does with them and
-how to check them on a real device. Finder's own device page (General, Music,
-Files tabs) and app file sharing are not built yet.
+how to check them on a real device. Of Finder's device page only the General
+header and rows exist; its Music, Files and backup tabs and app file sharing
+(house_arrest, which needs installation_proxy to list the apps) are not built.
 
 ## Reader
 
@@ -86,7 +87,11 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 5. The place is read-only (`Abilities::READ_ONLY`): every menu item that
    creates, renames, tags or removes is disabled, and `ops` refuses a relative
    path, which a device item would be.
-6. A drop or a paste of device items into a local folder copies them off the
+6. File ▸ Get Info on a device's root, with nothing selected, opens the
+   device page (`device_page.rs`): the device's name, model
+   (`idevice::model_name`), capacity and battery, its iOS version, and a
+   capacity bar. Get Info on a device item stays disabled.
+7. A drop or a paste of device items into a local folder copies them off the
    device in a progress window job, as one Undo step; a taken name keeps both.
    Opening a device file copies it into a temporary folder and opens that copy.
 

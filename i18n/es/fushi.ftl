@@ -887,3 +887,10 @@ device-disconnected = “{ $name }” ya no está conectado.
 device-disconnected-hint = Vuelve a conectarlo con su cable.
 device-unreadable = Fushi no puede leer “{ $name }”.
 device-unreadable-hint = Desconecta el dispositivo, vuelve a conectarlo e inténtalo otra vez.
+# The device page (Get Info on a device): Finder's General header and rows.
+device-page = Dispositivo
+device-battery = { $level } %
+device-software = Software:
+device-version = iOS { $version }
+device-capacity = Capacidad:
+device-available = { $available } disponibles de { $total }

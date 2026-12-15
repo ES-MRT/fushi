@@ -4,6 +4,7 @@ mod clipboard;
 mod connect;
 mod customize;
 mod desktop;
+mod device_page;
 mod edit_tags;
 mod folder;
 mod folder_style;
@@ -121,6 +122,18 @@ fn main() -> Result<(), RunError> {
                 InfoWindow(info.0)
             })
             .options(info_window),
+        )
+        .scene(
+            WindowGroup::for_value(
+                "device",
+                localize::tr!("device-page"),
+                |page: device_page::DevicePage| device_page::DevicePageWindow(page.0),
+            )
+            .options(|window| {
+                window
+                    .size((460, 300))
+                    .window_resizability(WindowResizability::ContentSize)
+            }),
         )
         .scene(
             WindowGroup::for_value(

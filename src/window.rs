@@ -2116,7 +2116,15 @@ impl Component for FinderWindow {
         let writable = has_selection && !in_trash && !on_device;
         use_menu_enabled(NEW_FOLDER.id, real_folder && !in_trash);
         use_menu_enabled(NEW_FOLDER_WITH_SELECTION.id, writable && real_folder);
-        use_menu_enabled(GET_INFO.id, has_selection || real_folder);
+        let device_root = history
+            .read()
+            .current()
+            .on_device()
+            .is_some_and(|(_, path)| path == "/");
+        use_menu_enabled(
+            GET_INFO.id,
+            (has_selection || real_folder || device_root) && !(on_device && has_selection),
+        );
         let apps: Vec<App> = open_with
             .read()
             .as_ref()
@@ -4642,6 +4650,14 @@ impl Files {
     /// One Info window per selected item, or for the folder when nothing is selected, as Finder's ⌘I.
     fn get_info(self, open_window: &OpenWindowAction) {
         let selected = self.selected();
+        // A device's root opens Finder's device page; its items have no local file to describe.
+        let location = self.history.peek().current().clone();
+        if let Some((udid, path)) = location.on_device() {
+            if selected.is_empty() && path == "/" {
+                open_window.open_value(crate::device_page::DevicePage(udid.to_owned()));
+            }
+            return;
+        }
         let paths = match selected.is_empty() {
             true => vec![self.current()],
             false => selected,
