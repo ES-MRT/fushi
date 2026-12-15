@@ -39,13 +39,14 @@ pub fn watch(
     changed: impl Fn(Vec<PathBuf>) + Send + 'static,
 ) -> io::Result<Watcher> {
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
-    let watched: Vec<_> = folders
+    let mut watched: Vec<_> = folders
         .into_iter()
         .filter_map(|folder| Some((inotify.add_watch(&folder, EVENTS).ok()?, folder)))
         .collect();
     let (stopped, stop) = io::pipe()?;
     std::thread::spawn(move || {
         let mut burst = Burst::default();
+        let mut lost = Vec::new();
         loop {
             let timeout = burst
                 .wait(Instant::now())
@@ -66,12 +67,24 @@ pub fn watch(
             for event in inotify.read_events().unwrap_or_default() {
                 let now = Instant::now();
                 let overflow = event.mask.contains(AddWatchFlags::IN_Q_OVERFLOW);
+                if event.mask.contains(AddWatchFlags::IN_IGNORED) {
+                    lost.push(event.wd);
+                }
                 watched
                     .iter()
                     .filter(|(descriptor, _)| overflow || *descriptor == event.wd)
                     .for_each(|(_, folder)| burst.add(folder.clone(), now));
             }
             if let Some(folders) = burst.take_due(Instant::now()) {
+                // A folder deleted and made again under its path (`rm -rf build && mkdir build`) is watched again.
+                for (descriptor, folder) in &mut watched {
+                    if lost.contains(descriptor)
+                        && let Ok(new) = inotify.add_watch(folder.as_path(), EVENTS)
+                    {
+                        lost.retain(|old| old != descriptor);
+                        *descriptor = new;
+                    }
+                }
                 changed(folders);
             }
         }
