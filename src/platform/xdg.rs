@@ -1,34 +1,4 @@
-use std::path::{Path, PathBuf};
-
 pub use ctappearance::xdg::{group, key_file, list, locales, unescape};
-
-/// The `XDG_*_DIR` entries of a `user-dirs.dirs` file, as (`DESKTOP`, path); a folder set to `$HOME` is disabled and left out.
-pub fn user_dirs(contents: &str, home: &Path) -> Vec<(String, PathBuf)> {
-    contents
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.trim().split_once('=')?;
-            let name = key.strip_prefix("XDG_")?.strip_suffix("_DIR")?;
-            let value = value.strip_prefix('"')?.strip_suffix('"')?;
-            // xdg-user-dirs-update writes `\`, `"`, `$` and `` ` `` with a backslash before them, as the shell reads it.
-            let mut escaped = false;
-            let value: String = value
-                .chars()
-                .filter(|&c| {
-                    let kept = escaped || c != '\\';
-                    escaped = !escaped && c == '\\';
-                    kept
-                })
-                .collect();
-            let path = match value.strip_prefix("$HOME") {
-                Some(rest) => home.join(rest.trim_start_matches('/')),
-                None if value.starts_with('/') => PathBuf::from(value),
-                None => return None,
-            };
-            (path != home).then(|| (name.to_owned(), path))
-        })
-        .collect()
-}
 
 /// The unescaped value of an XML attribute.
 pub fn attribute(element: &quick_xml::events::BytesStart, name: &[u8]) -> Option<String> {
@@ -127,22 +97,5 @@ mod tests {
             Some("box".to_owned())
         );
         assert_eq!(pretty_hostname("PRETTY_HOSTNAME=\"\"\nCHASSIS=vm"), None);
-    }
-
-    #[test]
-    fn reads_home_relative_and_absolute_dirs_and_skips_disabled_ones() {
-        let file = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_MUSIC_DIR=\"/srv/music\"\nXDG_TEMPLATES_DIR=\"$HOME/\"\nXDG_VIDEOS_DIR=relative\nXDG_PUBLICSHARE_DIR=\"$HOME/My \\\"Mix\\\" \\\\ \\$5\"\n";
-        let dirs = user_dirs(file, Path::new("/home/ana"));
-        assert_eq!(
-            dirs,
-            vec![
-                ("DESKTOP".to_owned(), PathBuf::from("/home/ana/Desktop")),
-                ("MUSIC".to_owned(), PathBuf::from("/srv/music")),
-                (
-                    "PUBLICSHARE".to_owned(),
-                    PathBuf::from("/home/ana/My \"Mix\" \\ $5")
-                ),
-            ]
-        );
     }
 }

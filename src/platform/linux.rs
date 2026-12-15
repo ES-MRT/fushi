@@ -227,9 +227,8 @@ fn data_home() -> PathBuf {
     ctappearance::xdg::data_home().unwrap_or_else(home)
 }
 
-pub fn places(home: &Path) -> Vec<Place> {
-    let file = std::fs::read_to_string(config_home().join("user-dirs.dirs")).unwrap_or_default();
-    let dirs = xdg::user_dirs(&file, home);
+pub fn places(_home: &Path) -> Vec<Place> {
+    let dirs = ctappearance::xdg::user_dirs();
     let dir = |name: &str| {
         dirs.iter()
             .find(|(key, _)| key == name)
@@ -357,8 +356,7 @@ static SPECIAL_FOLDERS: LazyLock<Vec<(PathBuf, &str)>> = LazyLock::new(|| {
         ("VIDEOS", "folder-videos"),
         ("PROJECTS", "folder-projects"),
     ];
-    let file = read_text(&config_home().join("user-dirs.dirs")).unwrap_or_default();
-    xdg::user_dirs(&file, &home)
+    ctappearance::xdg::user_dirs()
         .into_iter()
         .filter_map(|(key, dir)| Some((dir, names.iter().find(|(name, _)| *name == key)?.1)))
         .chain([
