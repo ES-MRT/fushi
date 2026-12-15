@@ -401,11 +401,15 @@ pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
             folders.push((target, entry.time));
             continue;
         }
-        let data = read_data(&mut file, entry)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
         if kind == LINK {
+            if entry.size > LINK_BYTES {
+                return Err(broken());
+            }
+            let mut data = Vec::new();
+            copy_data(&mut file, entry, &mut data)?;
             links.push((target, data));
             continue;
         }
@@ -413,7 +417,7 @@ pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .open(&target)?;
-        made.write_all(&data)?;
+        copy_data(&mut file, entry, &mut made)?;
         if let Some(modified) = from_dos_time(entry.time) {
             let _ = made.set_modified(modified);
         }
@@ -433,8 +437,12 @@ pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// shortcut: an entry is read whole into memory, which a huge entry can exhaust; upgrade by streaming into the file.
-fn read_data(file: &mut (impl Read + Seek), entry: &Entry) -> io::Result<Vec<u8>> {
+// A symlink's target, which is its entry's data; a longer one is no link.
+const LINK_BYTES: u32 = 4096;
+
+// Streams an entry's data into `out`, checked against the size and CRC its record declares; a deflated entry that
+// inflates past its size stops there, so a small archive cannot fill memory or disk.
+fn copy_data(file: &mut (impl Read + Seek), entry: &Entry, out: &mut impl Write) -> io::Result<()> {
     let mut header = [0; 30];
     file.seek(SeekFrom::Start(u64::from(entry.offset)))?;
     file.read_exact(&mut header)?;
@@ -444,18 +452,24 @@ fn read_data(file: &mut (impl Read + Seek), entry: &Entry) -> io::Result<Vec<u8>
     let skip = i64::from(u16_at(&header, 26)) + i64::from(u16_at(&header, 28));
     file.seek(SeekFrom::Current(skip))?;
     let packed = file.take(u64::from(entry.compressed));
-    let mut data = Vec::with_capacity((entry.size as usize).min(1 << 20));
+    let mut checked = Hashing {
+        inner: out,
+        hasher: Hasher::new(),
+        size: 0,
+    };
+    let size = u64::from(entry.size);
     match entry.method {
-        STORED => packed.take(u64::from(entry.size)).read_to_end(&mut data)?,
-        DEFLATED => DeflateDecoder::new(packed)
-            .take(u64::from(entry.size) + 1)
-            .read_to_end(&mut data)?,
+        STORED => io::copy(&mut packed.take(size), &mut checked)?,
+        DEFLATED => io::copy(
+            &mut DeflateDecoder::new(packed).take(size + 1),
+            &mut checked,
+        )?,
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
-    if data.len() != entry.size as usize || crc32fast::hash(&data) != entry.crc {
+    if checked.size != size || checked.hasher.finalize() != entry.crc {
         return Err(broken());
     }
-    Ok(data)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -539,11 +553,44 @@ mod tests {
             mode: 0o100_644,
             offset: 0,
         };
+        fs::write(dir.join("evil.zip"), one_entry(&entry, b"x")).unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        assert!(extract(&dir.join("evil.zip"), &dir.join("out")).is_err());
+        assert!(!dir.join("escape").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_inflates_past_its_size_stops_there() {
+        let dir = scratch("bomb");
+        let mut packed = DeflateEncoder::new(Vec::new(), Compression::default());
+        packed.write_all(&vec![0; 1 << 20]).unwrap();
+        let packed = packed.finish().unwrap();
+        let entry = Entry {
+            name: b"zeros".to_vec(),
+            flags: UTF8,
+            method: DEFLATED,
+            time: (0, 0x21),
+            crc: crc32fast::hash(&[0; 10]),
+            compressed: packed.len() as u32,
+            size: 10,
+            mode: 0o100_644,
+            offset: 0,
+        };
+        fs::write(dir.join("bomb.zip"), one_entry(&entry, &packed)).unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        assert!(extract(&dir.join("bomb.zip"), &dir.join("out")).is_err());
+        assert!(fs::metadata(dir.join("out/zeros")).unwrap().len() <= 11);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // An archive of one entry at offset 0 holding `data`.
+    fn one_entry(entry: &Entry, data: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        local_header(&mut bytes, &entry).unwrap();
-        bytes.push(b'x');
+        local_header(&mut bytes, entry).unwrap();
+        bytes.extend(data);
         let start = bytes.len() as u32;
-        central_header(&mut bytes, &entry).unwrap();
+        central_header(&mut bytes, entry).unwrap();
         let size = bytes.len() as u32 - start;
         put(
             &mut bytes,
@@ -558,10 +605,6 @@ mod tests {
             ],
         )
         .unwrap();
-        fs::write(dir.join("evil.zip"), bytes).unwrap();
-        fs::create_dir(dir.join("out")).unwrap();
-        assert!(extract(&dir.join("evil.zip"), &dir.join("out")).is_err());
-        assert!(!dir.join("escape").exists());
-        fs::remove_dir_all(dir).unwrap();
+        bytes
     }
 }
