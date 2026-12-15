@@ -13,6 +13,7 @@ const PLIST_VERSION: u32 = 1;
 const PLIST_MESSAGE: u32 = 8;
 // A plist larger than this is not usbmuxd talking.
 const MAX_MESSAGE: usize = 1 << 20;
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// A device usbmuxd knows.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +166,9 @@ pub fn connect(device: i64, port: u16) -> io::Result<UnixStream> {
     ];
     let (stream, reply) = ask("Connect", extra)?;
     result(&reply)?;
+    // A device that stops answering without leaving fails its call instead of holding the thread and the device.
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
     Ok(stream)
 }
 
