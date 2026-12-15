@@ -1,5 +1,5 @@
-//! Property lists as usbmuxd and lockdownd speak them: XML both ways, binary read only (the pair record usbmuxd
-//! hands back). Apple's format: <https://opensource.apple.com/source/CF/CF-1153.18/CFBinaryPList.c>.
+//! Property lists: XML both ways, binary read only. usbmuxd and lockdownd speak them, usbmuxd hands back the pair
+//! record as a binary one, and a `.savedSearch` is either. Apple's format: <https://opensource.apple.com/source/CF/CF-1153.18/CFBinaryPList.c>.
 
 /// One plist value. A dictionary keeps its keys in the order read or written.
 #[derive(Clone, Debug, PartialEq)]

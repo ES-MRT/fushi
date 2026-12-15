@@ -52,7 +52,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
-pub use search::{Search, gather, name_has_words, save_search, search};
+pub use search::{Search, gather, name_has_words, read_saved_search, save_search, search};
 pub use sys::content_types;
 pub use sys::forget_thumbnails;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
@@ -67,7 +67,7 @@ pub use sys::{
     tags, thumbnail, utilities, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
-pub use sys::{SAVED_SEARCH_EXTENSION, read_saved_search, saved_searches_dir};
+pub use sys::{SAVED_SEARCH_EXTENSION, saved_searches_dir};
 pub use sys::{date_added, metadata_date, metadata_text, version};
 pub use sys::{has_terminal, open_in_terminal};
 pub use sys::{locked, set_locked, set_stationery, stationery};

@@ -678,8 +678,9 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
   both: `modified:>=today-7` or `thisweek` in the text, `$time.today(-7)` or
   `$time.this_week(0)` in the predicate ([File Metadata Query Expression
   Syntax](https://developer.apple.com/library/archive/documentation/Carbon/Conceptual/SpotlightQuery/Concepts/QueryFormat.html)).
-  On Linux they live under `$XDG_DATA_HOME/fushi/saved-searches`, read with
-  `quick-xml`; on macOS `plutil` reads them. A file without Fushi's keys opens
+  On Linux they live under `$XDG_DATA_HOME/fushi/saved-searches`. Fushi's own
+  property list reader (`src/plist.rs`) reads them, XML or binary, on both
+  systems. A file without Fushi's keys opens
   as the keywords its `RawQuery` can express (`predicate_keywords`, on
   `bk::search`'s parser): the `&&` clauses on a kind, a name, the contents, a
   tag or a modified or created date, an `||` group of them as `OR`, a negation

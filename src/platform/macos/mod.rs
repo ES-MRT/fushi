@@ -837,25 +837,6 @@ pub fn saved_searches_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Saved Searches")
 }
 
-/// A `.savedSearch`'s text and scope (`search::saved_search`); the file may be XML or binary, and `plutil` reads both.
-pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
-    let output = Command::new("plutil")
-        .args(["-convert", "json", "-o", "-"])
-        .arg(path)
-        .output()
-        .ok()?;
-    let plist: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let string = |key: &str| {
-        let value = key.split('/').fold(&plist, |at, part| match &at[part] {
-            serde_json::Value::Array(items) => items.first().unwrap_or(&serde_json::Value::Null),
-            value => value,
-        });
-        value.as_str().map(str::to_owned)
-    };
-    let today = crate::search::day_of(std::time::SystemTime::now());
-    crate::platform::search::saved_search(string, today)
-}
-
 /// Finder's Last Opened: Spotlight's `kMDItemLastUsedDate`, which only opening an item sets.
 pub fn last_opened(path: &Path) -> Option<std::time::SystemTime> {
     let url = file_url(path)?;

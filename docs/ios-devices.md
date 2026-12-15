@@ -37,9 +37,9 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 
 ## The layers, from the socket up
 
-1. **Property lists** (`plist.rs`). usbmuxd and lockdownd speak XML property
-   lists; the pair record comes as a binary one. Fushi writes XML and reads
-   both.
+1. **Property lists** (`src/plist.rs`, shared with saved searches). usbmuxd
+   and lockdownd speak XML property lists; the pair record comes as a binary
+   one. Fushi writes XML and reads both.
 2. **usbmuxd** (`usbmux.rs`). Each message is a 16-byte little-endian header
    (length, version 1, type 8, tag) and an XML plist. `Listen` keeps the
    socket open and usbmuxd pushes `Attached` and `Detached`, so nothing polls.

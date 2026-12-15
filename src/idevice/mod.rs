@@ -5,7 +5,6 @@
 pub mod afc;
 mod crypto;
 pub mod lockdown;
-mod plist;
 mod tls;
 pub mod usbmux;
 
@@ -17,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::platform::lock;
+use crate::plist;
 use afc::Afc;
 use lockdown::{Lockdown, ServiceStream};
 

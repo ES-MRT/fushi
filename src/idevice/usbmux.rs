@@ -4,7 +4,7 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 
-use super::plist::{self, Value};
+use crate::plist::{self, Value};
 
 const SOCKET: &str = "/var/run/usbmuxd";
 // Header: length (with the header), version 1 (plist), message 8 (plist), tag; all u32 little-endian.

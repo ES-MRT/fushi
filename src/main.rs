@@ -21,6 +21,7 @@ mod ops;
 mod panels;
 mod places;
 mod platform;
+mod plist;
 mod pool;
 mod preview_options;
 mod progress;

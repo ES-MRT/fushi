@@ -6,9 +6,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 
 use super::crypto;
-use super::plist::{self, Value};
 use super::tls::Tls;
 use super::usbmux;
+use crate::plist::{self, Value};
 
 const PORT: u16 = 62078;
 const LABEL: &str = "fushi";

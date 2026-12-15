@@ -13,6 +13,7 @@ use bk::search::{MetadataItem, MetadataQuery, Operator, Predicate, Time, Update,
 
 use crate::folder::{self, Item};
 use crate::platform::sys;
+use crate::plist::{self, Value as Plist};
 
 use crate::search::{self, Comparison, Criterion, DateField, Kind, Query, iso_date};
 
@@ -361,9 +362,27 @@ pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
     let predicate = spotlight_predicate(&search::parse(text, today), true, true);
     ctappearance::replace_file(
         path,
-        saved_search_plist(text, &scope.to_string_lossy(), &predicate).as_bytes(),
+        &saved_search_plist(text, &scope.to_string_lossy(), &predicate),
         0o644,
     )
+}
+
+/// A `.savedSearch`'s text and scope (`saved_search`), from the XML or binary property list Finder or Fushi wrote.
+pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
+    let plist = plist::parse(&std::fs::read(path).ok()?)?;
+    let string = |key: &str| {
+        let value = key
+            .split('/')
+            .try_fold(&plist, |at, part| match at.get(part)? {
+                Plist::Array(items) => items.first(),
+                value => Some(value),
+            });
+        match value? {
+            Plist::String(text) => Some(text.clone()),
+            _ => None,
+        }
+    };
+    saved_search(string, search::day_of(std::time::SystemTime::now()))
 }
 
 /// A `.savedSearch`'s text and scope from its `string` values by key path (`RawQueryDict/SearchScopes` gives an
@@ -570,47 +589,26 @@ fn date_keyword(key: &str, operator: Operator, time: &Time, today: i64) -> Optio
     (!search::parse(&keyword, today).criteria.is_empty()).then_some(keyword)
 }
 
-fn saved_search_plist(text: &str, scope: &str, predicate: &str) -> String {
-    let (text, scope, predicate) = (escape_xml(text), escape_xml(scope), escape_xml(predicate));
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CompatibleVersion</key>
-	<integer>1</integer>
-	<key>FushiQuery</key>
-	<string>{text}</string>
-	<key>FushiScope</key>
-	<string>{scope}</string>
-	<key>RawQuery</key>
-	<string>{predicate}</string>
-	<key>RawQueryDict</key>
-	<dict>
-		<key>RawQuery</key>
-		<string>{predicate}</string>
-		<key>SearchScopes</key>
-		<array>
-			<string>{scope}</string>
-		</array>
-	</dict>
-	<key>SearchCriteria</key>
-	<dict>
-		<key>FXScopeArrayOfPaths</key>
-		<array>
-			<string>{scope}</string>
-		</array>
-	</dict>
-</dict>
-</plist>
-"#
-    )
-}
-
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn saved_search_plist(text: &str, scope: &str, predicate: &str) -> Vec<u8> {
+    let pair = |key: &str, value: Plist| (key.to_owned(), value);
+    let scopes = || Plist::Array(vec![Plist::from(scope)]);
+    plist::to_xml(&Plist::Dict(vec![
+        pair("CompatibleVersion", Plist::Int(1)),
+        pair("FushiQuery", Plist::from(text)),
+        pair("FushiScope", Plist::from(scope)),
+        pair("RawQuery", Plist::from(predicate)),
+        pair(
+            "RawQueryDict",
+            Plist::Dict(vec![
+                pair("RawQuery", Plist::from(predicate)),
+                pair("SearchScopes", scopes()),
+            ]),
+        ),
+        pair(
+            "SearchCriteria",
+            Plist::Dict(vec![pair("FXScopeArrayOfPaths", scopes())]),
+        ),
+    ]))
 }
 
 /// The typed text as full-text terms LocalSearch's `fts:match` takes: each run of letters and digits becomes a
