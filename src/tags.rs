@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{LazyLock, Mutex, mpsc};
 
 use bk::styles::{Rgba, SYSTEM_COLORS, SYSTEM_COLORS_DARK, TAG_COLORS, TAG_COLORS_DARK};
@@ -248,7 +247,8 @@ pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
         .count()
 }
 
-/// Calls `visit` with each item under `root` and its tags, shallow ones first, on `search::walk`'s path.
+/// Calls `visit` with each item under `root` and its tags, shallow ones first, on `search::walk`'s path; inside a
+/// `use_task`, it stops once the task is stale (the view left or asked again).
 fn walk(root: &Path, mut visit: impl FnMut(&Path, Vec<String>)) {
     let visited = |path: &Path| {
         // The attribute calls follow links: a link's target lies elsewhere, perhaps on a dead mount.
@@ -259,7 +259,7 @@ fn walk(root: &Path, mut visit: impl FnMut(&Path, Vec<String>)) {
         }
         false
     };
-    crate::search::walk(root, &AtomicBool::new(false), visited, |_| {});
+    crate::search::walk(root, &bk::app::task_cancelled(), visited, |_| {});
 }
 
 pub fn comment(path: &Path) -> String {
