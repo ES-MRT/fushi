@@ -259,7 +259,16 @@ impl Component for QuickLookPanel {
         use_drop(move || ticker.invalidate());
         let shown = items.read().get(index).cloned();
         let item = shown.as_deref().and_then(folder::item);
-        let shown = item.as_ref().map(preview_of);
+        // Read once per item, not on every zoom step or slideshow tick.
+        let shown = use_memo(move || {
+            let items = items.read();
+            let index = (*at.read()).min(items.len().saturating_sub(1));
+            items
+                .get(index)
+                .and_then(|path| folder::item(path))
+                .map(|item| Rc::new(preview_of(&item)))
+        });
+        let shown = shown.read().clone();
         let open_label = use_memo(move || {
             let items = items.read();
             items
@@ -400,7 +409,7 @@ impl Component for QuickLookPanel {
         let full = full_screen_shown && !in_sheet;
         let full_screen = item.as_ref().filter(|_| full).map(|item| {
             let screen = *Platform::get().current_window().root_size.read();
-            let shown = full_screen_preview(item, (screen.width, screen.height));
+            let shown = full_screen_preview(item, shown.as_deref(), (screen.width, screen.height));
             let hud = rect()
                 .position(Position::new_absolute().left(0.0).bottom(HUD_BOTTOM))
                 .width(Size::fill())
@@ -520,8 +529,8 @@ impl Component for QuickLookPanel {
 
 // Full screen: a picture fits the black screen, text and a table fill it as their panel views, the generic layout grows
 // (quick-look.md "Full screen").
-fn full_screen_preview(item: &Item, screen: (f32, f32)) -> Element {
-    match &preview_of(item) {
+fn full_screen_preview(item: &Item, shown: Option<&Preview>, screen: (f32, f32)) -> Element {
+    match shown.unwrap_or(&Preview::Generic) {
         Preview::Picture(bytes, pixels) => {
             let (width, height) = fitted_size(*pixels, screen);
             Image::data(bytes.clone())
@@ -646,6 +655,7 @@ fn kind_of(types: &[String]) -> Kind {
     }
 }
 
+#[derive(PartialEq)]
 enum Preview {
     Picture(Vec<u8>, (u32, u32)),
     Text(String),
@@ -653,18 +663,28 @@ enum Preview {
     Generic,
 }
 
-// A picture Skia cannot decode, or a kind Fushi cannot draw, falls back to the platform's thumbnail (a PDF's page), then to
+// A picture decodes at full size: past these a file of gigabytes, or a header of 40000×40000, would need gigabytes.
+const PICTURE_BYTES: u64 = 64 << 20;
+const PICTURE_PIXELS: u64 = 64 << 20;
+
+// A picture Skia cannot decode, a larger one, or a kind Fushi cannot draw, falls back to the platform's thumbnail (a PDF's page), then to
 // the generic layout.
 fn preview_of(item: &Item) -> Preview {
     if item.is_dir {
         return Preview::Generic;
     }
     let picture = |bytes: Vec<u8>| {
-        bk::symbol::pixel_size(&bytes).map(|pixels| Preview::Picture(bytes, pixels))
+        bk::symbol::pixel_size(&bytes)
+            .filter(|(wide, high)| u64::from(*wide) * u64::from(*high) <= PICTURE_PIXELS)
+            .map(|pixels| Preview::Picture(bytes, pixels))
     };
     let read = || head(&item.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let shown = match kind_of(&platform::content_types(&item.path)) {
-        Kind::Picture => fs::read(&item.path).ok().and_then(picture),
+        Kind::Picture => fs::metadata(&item.path)
+            .ok()
+            .filter(|metadata| metadata.len() <= PICTURE_BYTES)
+            .and_then(|_| fs::read(&item.path).ok())
+            .and_then(picture),
         Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
         Kind::RichText => read().map(|rtf| Preview::Text(rtf_text(&rtf))),
         Kind::Text => read().map(Preview::Text),
