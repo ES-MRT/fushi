@@ -4627,9 +4627,10 @@ impl Files {
         self.background(
             tr!("expanding-item", name = name.clone()),
             archive.clone(),
-            move |_| {
-                let (changes, error) = match ops::expand(&archive) {
+            move |job| {
+                let (changes, error) = match ops::expand(&archive, &|| !job.stopped()) {
                     Ok(placed) => (vec![Change::Created(placed)], None),
+                    Err(error) if ops::is_stopped(&error) => (Vec::new(), None),
                     Err(error) => (
                         Vec::new(),
                         Some((tr!("operation-failed").to_owned(), error)),

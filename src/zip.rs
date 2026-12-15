@@ -388,12 +388,15 @@ pub fn safe_name(name: &[u8]) -> Option<PathBuf> {
 
 /// Expands the ZIP file `archive` into the empty folder `into`. An entry that would land outside `into` refuses the
 /// whole archive; macOS's `__MACOSX` resource forks are skipped; symlinks are made last, so nothing is written
-/// through them.
-pub fn extract(archive: &Path, into: &Path) -> io::Result<()> {
+/// through them. `keep_going` answering false stops it between entries.
+pub fn extract(archive: &Path, into: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<()> {
     let mut file = BufReader::new(File::open(archive)?);
     let entries = central_directory(&mut file)?;
     let (mut links, mut folders) = (Vec::new(), Vec::new());
     for entry in &entries {
+        if !keep_going() {
+            return Err(crate::ops::stopped());
+        }
         let relative = safe_name(&entry.name).ok_or_else(broken)?;
         if relative.starts_with("__MACOSX") {
             continue;
@@ -514,7 +517,7 @@ mod tests {
         assert!(compress(&[dir.join("nota.txt")], &archive, &|_| true).is_err());
         let out = dir.join("out");
         fs::create_dir(&out).unwrap();
-        extract(&archive, &out).unwrap();
+        extract(&archive, &out, &|| true).unwrap();
         assert_eq!(
             fs::read_to_string(out.join("carpeta/año.txt")).unwrap(),
             "hola ".repeat(500)
@@ -559,7 +562,7 @@ mod tests {
         };
         fs::write(dir.join("evil.zip"), one_entry(&entry, b"x")).unwrap();
         fs::create_dir(dir.join("out")).unwrap();
-        assert!(extract(&dir.join("evil.zip"), &dir.join("out")).is_err());
+        assert!(extract(&dir.join("evil.zip"), &dir.join("out"), &|| true).is_err());
         assert!(!dir.join("escape").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -583,7 +586,7 @@ mod tests {
         };
         fs::write(dir.join("bomb.zip"), one_entry(&entry, &packed)).unwrap();
         fs::create_dir(dir.join("out")).unwrap();
-        assert!(extract(&dir.join("bomb.zip"), &dir.join("out")).is_err());
+        assert!(extract(&dir.join("bomb.zip"), &dir.join("out"), &|| true).is_err());
         assert!(fs::metadata(dir.join("out/zeros")).unwrap().len() <= 11);
         fs::remove_dir_all(dir).unwrap();
     }

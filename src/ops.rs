@@ -303,8 +303,9 @@ fn archive_stem(path: &Path) -> Option<String> {
 }
 
 /// Expands the archive `archive` beside itself as Finder's Archive Utility does: its one top item under a free name,
-/// or a folder named after the archive for several. A failure leaves nothing but the archive.
-pub fn expand(archive: &Path) -> io::Result<PathBuf> {
+/// or a folder named after the archive for several. A failure, or `keep_going` answering false, leaves nothing but the
+/// archive.
+pub fn expand(archive: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let folder = archive.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let stem = archive_stem(archive).ok_or(io::ErrorKind::InvalidInput)?;
     let staging = create_free(
@@ -316,8 +317,8 @@ pub fn expand(archive: &Path) -> io::Result<PathBuf> {
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
     let extracted = match zipped {
-        true => crate::zip::extract(archive, &staging),
-        false => untar(archive, &staging),
+        true => crate::zip::extract(archive, &staging, keep_going),
+        false => untar(archive, &staging, keep_going),
     };
     let placed = extracted.and_then(|()| place_expanded(&staging, folder, &stem));
     if placed.is_err() {
@@ -328,18 +329,42 @@ pub fn expand(archive: &Path) -> io::Result<PathBuf> {
 }
 
 // GNU tar and bsdtar both refuse members that climb out with `..` or start at `/` unless told otherwise.
-fn untar(archive: &Path, staging: &Path) -> io::Result<()> {
-    let output = std::process::Command::new("tar")
+fn untar(archive: &Path, staging: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<()> {
+    let mut child = std::process::Command::new("tar")
         .arg("-xf")
         .arg(archive)
         .arg("--no-same-owner")
         .arg("-C")
         .arg(staging)
-        .output()?;
-    match output.status.success() {
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    // On its own thread, so a chatty stderr never fills its pipe while this one waits for tar.
+    let errors = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = io::Read::read_to_end(&mut stderr, &mut bytes);
+            bytes
+        })
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if !keep_going() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(stopped());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    match status.success() {
         true => Ok(()),
         false => Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            errors
+                .and_then(|thread| thread.join().ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+                .unwrap_or_default(),
         )),
     }
 }
@@ -965,7 +990,7 @@ mod tests {
             archive_stem(Path::new("a.b.tar.xz")).as_deref(),
             Some("a.b")
         );
-        let placed = expand(&archive).unwrap();
+        let placed = expand(&archive, &|| true).unwrap();
         assert_eq!(placed, dir.join("fotos"));
         assert_eq!(fs::read_to_string(dir.join("fotos/a.txt")).unwrap(), "a");
         fs::remove_dir_all(dir).unwrap();
@@ -987,11 +1012,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            expand(&dir.join("nota.txt.zip")).unwrap(),
+            expand(&dir.join("nota.txt.zip"), &|| true).unwrap(),
             dir.join("nota 2.txt")
         );
         assert_eq!(
-            expand(&dir.join("Archivo.zip")).unwrap(),
+            expand(&dir.join("Archivo.zip"), &|| true).unwrap(),
             dir.join("Archivo")
         );
         assert_eq!(
