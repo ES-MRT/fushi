@@ -189,9 +189,15 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 8. Held, drawn disabled: restoring a backup, turning encryption on and
    changing its password (the owner holds them on a real device; the tests
    play them), Configure Accessibility (it writes the device's settings), and
-   Sync. Media sync on iOS 7 goes through `com.apple.atc`, whose host side
-   needs Apple's proprietary Grappa handshake and iTunes database hashes; no
-   open implementation exists, so Fushi does not sync media.
+   Sync. Media sync on iOS 7 goes through `com.apple.atc`: an iPhone 4 on
+   iOS 7.1.2 opens it with `GrappaSupportInfo` version 1, and expects a
+   Grappa handshake and a signed (`.cig`) operation list. The only open signer
+   ([rustunes](https://github.com/fbiba/rustunes/blob/main/docs/02-atc-sync-protocol.md),
+   from go-tunes) embeds key constants lifted from Apple's binaries and is
+   untested below iOS 26, so Fushi syncs no music, movies, TV shows or
+   photos. Writing `MediaLibrary.sqlitedb` directly is no way around it:
+   every item carries a 57-byte `item_extra.integrity` blob that, per
+   rustunes, a host cannot compute.
 9. A device on Wi-Fi only shows in Locations as on USB: browsing, its page
    and Back Up Now work the same. Plugging or unplugging the cable changes no
    row.
