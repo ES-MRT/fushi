@@ -326,22 +326,34 @@ pub struct Entry {
 
 /// The entries of `path` (absolute, from the media root), each with its info.
 pub fn list(udid: &str, path: &str) -> io::Result<Vec<Entry>> {
-    let entries = with_files(udid, |files| {
-        let names = files.read_dir(path)?;
-        Ok(names
-            .into_iter()
-            .filter_map(|name| {
-                let info = files.info(&join(path, &name)).ok()?;
-                Some(Entry { name, info })
-            })
-            .collect::<Vec<_>>())
-    })?;
+    let entries = with_files(udid, |files| entries(files, path))?;
     let folders = entries
         .iter()
         .filter(|entry| entry.info.is_dir)
         .map(|entry| (udid.to_owned(), join(path, &entry.name)));
     lock(registry()).folders.extend(folders);
     Ok(entries)
+}
+
+// An entry gone or closed to AFC since ReadDir is skipped; any other failure fails the listing, so a copy never
+// passes over an item it could not read.
+fn entries(files: &mut Afc<ServiceStream>, path: &str) -> io::Result<Vec<Entry>> {
+    files
+        .read_dir(path)?
+        .into_iter()
+        .filter_map(|name| match files.info(&join(path, &name)) {
+            Ok(info) => Some(Ok(Entry { name, info })),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                None
+            }
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
 }
 
 /// Whether a listing found `path` on the device to be a folder.
