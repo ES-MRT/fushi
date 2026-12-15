@@ -173,6 +173,8 @@ struct Registry {
     folders: std::collections::HashSet<(String, String)>,
     // Devices ejected from the sidebar: hidden until they are plugged in again.
     ejected: Vec<String>,
+    // usbmuxd's numbers of the attachments not detached since, so a describe that ends after an unplug is dropped.
+    attached: std::collections::HashSet<i64>,
     // One AFC connection per device, reused across reads; dropped on its first error.
     files: HashMap<String, Arc<Mutex<Afc<ServiceStream>>>>,
 }
@@ -201,18 +203,15 @@ fn watch_usbmuxd() {
         let heard = usbmux::listen(|event| {
             match event {
                 usbmux::Event::Attached(device) if device.usb => {
-                    std::thread::spawn(move || {
-                        let phone = describe(&device);
-                        let mut registry = lock(registry());
-                        registry.phones.retain(|known| known.udid != phone.udid);
-                        registry.ejected.retain(|udid| *udid != phone.udid);
-                        registry.phones.push(phone);
-                        publish(&mut registry);
-                    });
+                    let mut registry = lock(registry());
+                    registry.attached.insert(device.id);
+                    registry.ejected.retain(|udid| *udid != device.udid);
+                    std::thread::spawn(move || keep_described(device));
                 }
                 usbmux::Event::Attached(_) => {}
                 usbmux::Event::Detached(id) => {
                     let mut registry = lock(registry());
+                    registry.attached.remove(&id);
                     let gone: Vec<String> = registry
                         .phones
                         .iter()
@@ -228,6 +227,7 @@ fn watch_usbmuxd() {
             true
         });
         let mut registry = lock(registry());
+        registry.attached.clear();
         if !registry.phones.is_empty() {
             registry.phones.clear();
             registry.files.clear();
@@ -241,6 +241,17 @@ fn watch_usbmuxd() {
         } else {
             Duration::from_secs(5)
         });
+    }
+}
+
+// Describes `device` while it stays attached.
+fn keep_described(device: usbmux::Device) {
+    let phone = describe(&device);
+    let mut registry = lock(registry());
+    if registry.attached.contains(&device.id) {
+        registry.phones.retain(|known| known.udid != phone.udid);
+        registry.phones.push(phone);
+        publish(&mut registry);
     }
 }
 
