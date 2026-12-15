@@ -435,7 +435,7 @@ impl Component for FinderWindow {
             all_tags,
             Priority::Visible,
         );
-        // A folder on an iOS device lists through libimobiledevice's AFC (docs/ios-devices.md).
+        // A folder on an iOS device lists through Fushi's own AFC client (docs/ios-devices.md).
         let device_folder = crate::live::use_device_folder(
             shown_place
                 .on_device()

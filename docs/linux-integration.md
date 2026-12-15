@@ -142,7 +142,7 @@ specs.
   ([C-gvfs]); Dolphin uses Solid inside KIO's places model ([K-places]).
 
 **iOS devices.** GVfs's `afc` backend and Nautilus read an iPhone through
-libimobiledevice. Fushi calls the same library, opened at run time, on the
+libimobiledevice. Fushi speaks the same protocols with its own client, on the
 `/var/run/usbmuxd` socket the `usbmuxd` package serves, and keeps GVfs's
 `afc://<udid>/` URIs: [ios-devices.md](ios-devices.md).
 

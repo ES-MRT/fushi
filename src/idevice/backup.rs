@@ -27,9 +27,9 @@ pub trait Link {
     fn message(&mut self, name: &str, options: &Value) -> io::Result<()>;
 }
 
-impl Link for super::imobiledevice::Backup2 {
+impl Link for super::services::Backup2 {
     fn receive(&mut self) -> io::Result<Option<Value>> {
-        super::imobiledevice::Backup2::receive(self)
+        super::services::Backup2::receive(self)
     }
     fn status(
         &mut self,
@@ -37,26 +37,26 @@ impl Link for super::imobiledevice::Backup2 {
         description: Option<&str>,
         value: Option<&Value>,
     ) -> io::Result<()> {
-        super::imobiledevice::Backup2::status(self, code, description, value)
+        super::services::Backup2::status(self, code, description, value)
     }
     fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        super::imobiledevice::Backup2::send(self, bytes)
+        super::services::Backup2::send(self, bytes)
     }
     fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        super::imobiledevice::Backup2::receive_exact(self, buffer)
+        super::services::Backup2::receive_exact(self, buffer)
     }
     fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()> {
-        super::imobiledevice::Backup2::request(self, name, udid, options)
+        super::services::Backup2::request(self, name, udid, options)
     }
     fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
-        super::imobiledevice::Backup2::message(self, name, options)
+        super::services::Backup2::message(self, name, options)
     }
 }
 
 const SUCCESS: u8 = 0x00;
 const LOCAL_ERROR: u8 = 0x06;
 const REMOTE_ERROR: u8 = 0x0b;
-const DATA: u8 = super::imobiledevice::RAW_DATA;
+const DATA: u8 = super::services::RAW_DATA;
 const CHUNK: usize = 32 * 1024;
 
 /// Seconds from 1970 to Core Foundation's 2001.
@@ -542,7 +542,7 @@ pub fn change_password(
 
 /// Backs up the device with `udid` into `root/<udid>`; `progress` gets the percent done.
 pub fn run(udid: &str, root: &Path, progress: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
-    let (mut connection, values) = super::imobiledevice::Backup2::connect(udid)?;
+    let (mut connection, values) = super::services::Backup2::connect(udid)?;
     let folder = root.join(udid);
     fs::create_dir_all(&folder)?;
     fs::write(

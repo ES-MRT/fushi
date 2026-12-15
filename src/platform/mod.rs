@@ -42,16 +42,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 
 use bk::platform::WakeHandle;
 
-/// The files libimobiledevice is opened from, in order: its soname, then its development name (docs/ios-devices.md).
-#[cfg(target_os = "linux")]
-pub const IMOBILEDEVICE: [&str; 2] = ["libimobiledevice-1.0.so.6", "libimobiledevice-1.0.so"];
-/// The files libimobiledevice is opened from, in order: Homebrew's on Apple silicon and on Intel.
-#[cfg(target_os = "macos")]
-pub const IMOBILEDEVICE: [&str; 2] = [
-    "/opt/homebrew/lib/libimobiledevice-1.0.6.dylib",
-    "/usr/local/lib/libimobiledevice-1.0.6.dylib",
-];
-
 /// The file libcurl is opened from: the soname on Linux, the system's copy on macOS.
 #[cfg(target_os = "linux")]
 pub const CURL: [&str; 1] = ["libcurl.so.4"];

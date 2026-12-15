@@ -1,23 +1,19 @@
 //! Devices on Wi-Fi (docs/ios-devices.md). Linux's usbmuxd lists USB ones only, and macOS's misses an iPhone 4 on
-//! Wi-Fi alone, so Fushi asks Bonjour for `_apple-mobdev2._tcp` itself and serves libusbmuxd a usbmuxd of its own:
-//! the real one's USB devices, with the devices found on Wi-Fi added as network devices. libimobiledevice then reaches their lockdownd over TCP, and the real
-//! usbmuxd keeps the pair records. A device found on Wi-Fi is known by the Wi-Fi address it gave over USB.
+//! Wi-Fi alone, so Fushi asks Bonjour for `_apple-mobdev2._tcp` itself; lockdownd is then reached over TCP at the
+//! address that answered, and the real usbmuxd still keeps the pair records. A device found on Wi-Fi is known by the
+//! Wi-Fi address it gave over USB.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::platform::lock;
-use crate::plist::{self, Value};
+use super::lockdown::{self, Attachment, Link, Route};
 
 const SERVICE: [&str; 3] = ["_apple-mobdev2", "_tcp", "local"];
 const MDNS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
-const LOCKDOWN_PORT: u16 = 62078;
 // A device's Wi-Fi sleeps between its answers; it counts as gone only after this long without one.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 
@@ -128,181 +124,6 @@ fn browse_once(socket: &UdpSocket, target: SocketAddr) -> io::Result<Vec<(String
     Ok(found)
 }
 
-// A device on Wi-Fi as usbmuxd lists it: its id, its UDID and its address.
-#[derive(Clone, Debug, PartialEq)]
-struct Found {
-    id: i64,
-    udid: String,
-    address: Ipv4Addr,
-}
-
-// The address as the BSD `sockaddr_in` usbmuxd sends and libimobiledevice reads (`idevice.c`, `idevice_connect`).
-fn sockaddr(address: Ipv4Addr) -> Vec<u8> {
-    let mut bytes = vec![16, 2];
-    bytes.extend(LOCKDOWN_PORT.to_be_bytes());
-    bytes.extend(address.octets());
-    bytes.resize(16, 0);
-    bytes
-}
-
-fn attached(found: &Found) -> Value {
-    let text = |text: &str| Value::String(text.to_owned());
-    let properties = Value::Dict(vec![
-        ("ConnectionType".to_owned(), text("Network")),
-        ("DeviceID".to_owned(), Value::Int(found.id)),
-        (
-            "NetworkAddress".to_owned(),
-            Value::Data(sockaddr(found.address)),
-        ),
-        ("SerialNumber".to_owned(), text(&found.udid)),
-    ]);
-    Value::Dict(vec![
-        ("DeviceID".to_owned(), Value::Int(found.id)),
-        ("MessageType".to_owned(), text("Attached")),
-        ("Properties".to_owned(), properties),
-    ])
-}
-
-fn detached(id: i64) -> Value {
-    Value::Dict(vec![
-        ("DeviceID".to_owned(), Value::Int(id)),
-        (
-            "MessageType".to_owned(),
-            Value::String("Detached".to_owned()),
-        ),
-    ])
-}
-
-// usbmuxd's framing: length, version 1, plist message 8 and tag, little-endian, then the plist.
-fn read_message(stream: &mut impl Read) -> io::Result<(u32, Vec<u8>)> {
-    let mut header = [0u8; 16];
-    stream.read_exact(&mut header)?;
-    let word = |at: usize| {
-        u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-    };
-    let mut body = vec![0u8; (word(0) as usize).saturating_sub(16)];
-    stream.read_exact(&mut body)?;
-    Ok((word(12), body))
-}
-
-fn write_message(stream: &mut impl Write, tag: u32, body: &[u8]) -> io::Result<()> {
-    let mut message = Vec::with_capacity(16 + body.len());
-    for word in [16 + body.len() as u32, 1, 8, tag] {
-        message.extend(word.to_le_bytes());
-    }
-    message.extend(body);
-    stream.write_all(&message)
-}
-
-#[derive(Default)]
-struct Shared {
-    found: Vec<Found>,
-    listeners: Vec<Arc<Mutex<UnixStream>>>,
-}
-
-// Tells every listening client what changed; a client that went away is dropped.
-fn publish(shared: &Mutex<Shared>, now: Vec<Found>) {
-    let mut shared = lock(shared);
-    let events: Vec<Vec<u8>> = shared
-        .found
-        .iter()
-        .filter(|found| !now.contains(found))
-        .map(|found| detached(found.id))
-        .chain(
-            now.iter()
-                .filter(|found| !shared.found.contains(found))
-                .map(attached),
-        )
-        .map(|event| plist::to_xml(&event))
-        .collect();
-    shared.listeners.retain(|listener| {
-        events
-            .iter()
-            .all(|event| write_message(&mut *lock(listener), 0, event).is_ok())
-    });
-    shared.found = now;
-}
-
-// One libusbmuxd request: ListDevices and Listen get the Wi-Fi devices added, anything else goes to usbmuxd as is.
-fn client(mut stream: UnixStream, upstream: &Path, shared: &Mutex<Shared>) -> io::Result<()> {
-    let (tag, body) = read_message(&mut stream)?;
-    let request = plist::parse(&body);
-    let kind = request
-        .as_ref()
-        .and_then(|request| request.str("MessageType"))
-        .unwrap_or_default();
-    let mut real = UnixStream::connect(upstream)?;
-    write_message(&mut real, tag, &body)?;
-    match kind {
-        "ListDevices" => {
-            let (tag, reply) = read_message(&mut real)?;
-            let mut reply = plist::parse(&reply).ok_or(io::ErrorKind::InvalidData)?;
-            if let Value::Dict(pairs) = &mut reply
-                && let Some((_, Value::Array(devices))) =
-                    pairs.iter_mut().find(|(key, _)| key == "DeviceList")
-            {
-                devices.retain(|device| !on_network(device));
-                devices.extend(lock(shared).found.iter().map(attached));
-            }
-            write_message(&mut stream, tag, &plist::to_xml(&reply))
-        }
-        "Listen" => {
-            // usbmuxd's Result comes first; the devices on Wi-Fi follow it, as its own Attached events do.
-            let (tag, result) = read_message(&mut real)?;
-            write_message(&mut stream, tag, &result)?;
-            let listener = Arc::new(Mutex::new(stream));
-            {
-                let mut shared = lock(shared);
-                for found in &shared.found {
-                    write_message(&mut *lock(&listener), 0, &plist::to_xml(&attached(found)))?;
-                }
-                shared.listeners.push(listener.clone());
-            }
-            // The real usbmuxd's own network devices are left out, so one source says when a device leaves Wi-Fi.
-            let mut networked = Vec::new();
-            loop {
-                let (tag, body) = read_message(&mut real)?;
-                let event = plist::parse(&body);
-                let id = event
-                    .as_ref()
-                    .and_then(|event| event.get("DeviceID"))
-                    .cloned();
-                match event.as_ref().and_then(|event| event.str("MessageType")) {
-                    Some("Attached") if event.as_ref().is_some_and(on_network) => {
-                        networked.extend(id);
-                        continue;
-                    }
-                    Some("Detached") if id.as_ref().is_some_and(|id| networked.contains(id)) => {
-                        continue;
-                    }
-                    _ => {}
-                }
-                write_message(&mut *lock(&listener), tag, &body)?;
-            }
-        }
-        _ => {
-            let (mut to_real, mut from_client) = (real.try_clone()?, stream.try_clone()?);
-            std::thread::spawn(move || {
-                let _ = io::copy(&mut from_client, &mut to_real);
-                let _ = to_real.shutdown(std::net::Shutdown::Write);
-            });
-            io::copy(&mut real, &mut stream).map(drop)
-        }
-    }
-}
-
-fn on_network(device: &Value) -> bool {
-    let properties = device.get("Properties");
-    properties.and_then(|properties| properties.str("ConnectionType")) == Some("Network")
-}
-
-fn serve(listener: UnixListener, upstream: PathBuf, shared: Arc<Mutex<Shared>>) {
-    for stream in listener.incoming().flatten() {
-        let (upstream, shared) = (upstream.clone(), shared.clone());
-        std::thread::spawn(move || client(stream, &upstream, &shared));
-    }
-}
-
 // The Wi-Fi addresses of the devices seen on USB, kept as `<address> <udid>` lines.
 fn known_path() -> PathBuf {
     super::backups_root().with_file_name("wifi-devices")
@@ -331,60 +152,60 @@ pub fn remember(mac: &str, udid: &str) {
         .and_then(|mut file| writeln!(file, "{mac} {udid}"));
 }
 
-fn id_of(mac: &str) -> i64 {
-    let bits = mac.split(':').fold(0i64, |id, byte| {
-        id << 8 | i64::from_str_radix(byte, 16).unwrap_or(0)
-    });
-    0x4000_0000 | (bits & 0x3fff_ffff)
+// A device on Wi-Fi: its UDID and the address it answered from.
+#[derive(Clone, Debug, PartialEq)]
+struct Found {
+    udid: String,
+    address: Ipv4Addr,
 }
 
-fn browse(shared: &Mutex<Shared>, target: SocketAddr, known_at: &Path) -> io::Result<()> {
+// What changed from `before` to `now`: the devices that left, then those that came; a new address is both.
+fn changes(before: &[Found], now: &[Found]) -> Vec<(Found, bool)> {
+    let left = before.iter().filter(|found| !now.contains(found));
+    let came = now.iter().filter(|found| !before.contains(found));
+    left.map(|found| (found.clone(), false))
+        .chain(came.map(|found| (found.clone(), true)))
+        .collect()
+}
+
+fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     let mut seen: HashMap<String, (Ipv4Addr, Instant)> = HashMap::new();
+    let mut shown: Vec<Found> = Vec::new();
     loop {
         for (mac, address) in browse_once(&socket, target)? {
             seen.insert(mac, (address, Instant::now()));
         }
         seen.retain(|_, (_, at)| at.elapsed() < GONE_AFTER);
         let known = known(known_at);
-        let mut now: Vec<Found> = seen
+        let now: Vec<Found> = seen
             .iter()
             .filter_map(|(mac, (address, _))| {
                 Some(Found {
-                    id: id_of(mac),
                     udid: known.get(mac)?.clone(),
                     address: *address,
                 })
             })
             .collect();
-        now.sort_by_key(|found| found.id);
-        publish(shared, now);
+        for (found, up) in changes(&shown, &now) {
+            lockdown::reach(&found.udid, Route::Wifi(found.address), up);
+            heard(match up {
+                true => Attachment::Attached(found.udid, Link::Wifi),
+                false => Attachment::Detached(found.udid, Link::Wifi),
+            });
+        }
+        shown = now;
         std::thread::sleep(Duration::from_secs(3));
     }
 }
 
-/// Puts Fushi's usbmuxd between libusbmuxd and the real one; called before libimobiledevice first asks for devices.
-pub fn start() -> io::Result<()> {
-    let upstream = match std::env::var("USBMUXD_SOCKET_ADDRESS") {
-        Ok(address) if address.starts_with("UNIX:") => PathBuf::from(&address[5..]),
-        _ => PathBuf::from("/var/run/usbmuxd"),
-    };
-    let path = std::env::temp_dir().join(format!("fushi-usbmuxd-{}", std::process::id()));
-    let _ = fs::remove_file(&path);
-    // shortcut: the socket file stays in the temporary folder after Fushi quits, one per run; remove it on quit if
-    // they pile up.
-    let listener = UnixListener::bind(&path)?;
-    let shared = Arc::new(Mutex::new(Shared::default()));
-    let served = shared.clone();
-    std::thread::spawn(move || serve(listener, upstream, served));
+/// Browses for devices on Wi-Fi on a thread of its own and calls `heard` as they come and go.
+pub fn start(heard: fn(Attachment)) {
     std::thread::spawn(move || {
-        if let Err(error) = browse(&shared, MDNS, &known_path()) {
+        if let Err(error) = browse(heard, MDNS, &known_path()) {
             eprintln!("fushi: devices on Wi-Fi are not shown: {error}");
         }
     });
-    // SAFETY: set once, before libusbmuxd's first connection reads it; Fushi reads no other variable while it runs.
-    unsafe { std::env::set_var("USBMUXD_SOCKET_ADDRESS", format!("UNIX:{}", path.display())) };
-    Ok(())
 }
 
 #[cfg(test)]
@@ -405,9 +226,9 @@ mod tests {
         packet
     }
 
-    /// Opt-in, read-only, with the device on USB and Wi-Fi: Fushi's own browse finds it, its usbmuxd lists it as a
-    /// network device, and its lockdownd answers at that address: `FUSHI_BACKUP_DIR=<folder> cargo test
-    /// live_own_wifi -- --ignored --nocapture`. Keeps the Wi-Fi address in `<folder>/../wifi-devices`.
+    /// Opt-in, read-only, with the device on USB and Wi-Fi: Fushi's own browse finds it, the registry shows it on
+    /// Wi-Fi too, and its lockdownd answers at that address: `FUSHI_BACKUP_DIR=<folder> cargo test live_own_wifi --
+    /// --ignored --nocapture`. Keeps the Wi-Fi address in `<folder>/../wifi-devices`.
     #[test]
     #[ignore]
     fn live_own_wifi() {
@@ -415,59 +236,36 @@ mod tests {
             std::env::var_os("FUSHI_BACKUP_DIR").is_some(),
             "set FUSHI_BACKUP_DIR"
         );
-        start().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let _watch = crate::idevice::watch(move |phones| {
             let _ = sender.send(phones);
         });
-        receiver
-            .iter()
-            .flatten()
-            .find(|phone| !phone.model.is_empty())
-            .unwrap();
-        let ours = std::env::temp_dir().join(format!("fushi-usbmuxd-{}", std::process::id()));
         let started = Instant::now();
-        let found = loop {
-            assert!(
-                started.elapsed() < Duration::from_secs(120),
-                "not found on Wi-Fi"
-            );
-            let Some(Value::Array(devices)) = next(&mut ask(&ours, "ListDevices"))
-                .get("DeviceList")
-                .cloned()
-            else {
-                panic!()
-            };
-            if let Some(Value::Data(address)) = devices
-                .iter()
-                .filter(|device| matches!(device.get("DeviceID"), Some(Value::Int(id)) if id & 0x4000_0000 != 0))
-                .find_map(|device| device.get("Properties")?.get("NetworkAddress"))
-            {
-                break Ipv4Addr::new(address[4], address[5], address[6], address[7]);
-            }
-            std::thread::sleep(Duration::from_secs(3));
-        };
+        let phone = receiver
+            .iter()
+            .take_while(|_| started.elapsed() < Duration::from_secs(120))
+            .flatten()
+            .find(|phone| phone.links.contains(&Link::Wifi))
+            .expect("found on Wi-Fi");
         println!(
-            "found on Wi-Fi by Fushi's browse after {:?}",
-            started.elapsed()
+            "found on Wi-Fi by Fushi's browse after {:?}, links {:?}",
+            started.elapsed(),
+            phone.links
         );
-        let mut lockdown = std::net::TcpStream::connect((found, LOCKDOWN_PORT)).unwrap();
-        let request = plist::to_xml(&Value::Dict(vec![
-            ("Label".to_owned(), Value::String("fushi".to_owned())),
-            ("Request".to_owned(), Value::String("QueryType".to_owned())),
-        ]));
-        lockdown
-            .write_all(&(request.len() as u32).to_be_bytes())
-            .unwrap();
-        lockdown.write_all(&request).unwrap();
-        let mut length = [0u8; 4];
-        lockdown.read_exact(&mut length).unwrap();
-        let mut reply = vec![0u8; u32::from_be_bytes(length) as usize];
-        lockdown.read_exact(&mut reply).unwrap();
-        println!(
-            "lockdownd over Wi-Fi: {:?}",
-            plist::parse(&reply).unwrap().str("Type")
-        );
+        // The USB route is set aside so lockdownd, its TLS session and a read take the Wi-Fi one.
+        let usb: Vec<Route> = lockdown::routes_to(&phone.udid)
+            .into_iter()
+            .filter(|route| matches!(route, Route::Usb(_)))
+            .collect();
+        usb.iter()
+            .for_each(|route| lockdown::reach(&phone.udid, *route, false));
+        let read = lockdown::Lockdown::connect(&phone.udid).and_then(|mut lockdown| {
+            lockdown.start_session()?;
+            lockdown.value(None, Some("ProductType"))
+        });
+        usb.iter()
+            .for_each(|route| lockdown::reach(&phone.udid, *route, true));
+        println!("lockdownd's session over Wi-Fi: {:?}", read.unwrap());
     }
 
     #[test]
@@ -475,11 +273,6 @@ mod tests {
         assert_eq!(macs(&answer("AA:BB:CC:00:11:22")), ["aa:bb:cc:00:11:22"]);
         assert!(macs(&answer("x")[..30]).is_empty());
         assert!(macs(&query()).is_empty());
-        let address = sockaddr(Ipv4Addr::new(192, 168, 1, 9));
-        assert_eq!(
-            address,
-            [16, 2, 0xf2, 0x7e, 192, 168, 1, 9, 0, 0, 0, 0, 0, 0, 0, 0]
-        );
     }
 
     #[test]
@@ -499,109 +292,22 @@ mod tests {
         );
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("fushi-wifi-{name}-{}", std::process::id()));
-        let _ = fs::remove_file(&path);
-        path
-    }
-
-    fn ask(path: &Path, kind: &str) -> UnixStream {
-        let mut stream = UnixStream::connect(path).unwrap();
-        let request = Value::Dict(vec![(
-            "MessageType".to_owned(),
-            Value::String(kind.to_owned()),
-        )]);
-        write_message(&mut stream, 7, &plist::to_xml(&request)).unwrap();
-        stream
-    }
-
-    fn next(stream: &mut UnixStream) -> Value {
-        plist::parse(&read_message(stream).unwrap().1).unwrap()
-    }
-
-    // The real usbmuxd played: one USB device, a Result then its Attached for Listen, an echo for anything else.
-    fn real_usbmuxd(path: &Path) {
-        let listener = UnixListener::bind(path).unwrap();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let (tag, body) = read_message(&mut stream).unwrap();
-                let usb = Value::Dict(vec![("DeviceID".to_owned(), Value::Int(3))]);
-                let network = Value::Dict(vec![
-                    ("DeviceID".to_owned(), Value::Int(4)),
-                    (
-                        "MessageType".to_owned(),
-                        Value::String("Attached".to_owned()),
-                    ),
-                    (
-                        "Properties".to_owned(),
-                        Value::Dict(vec![(
-                            "ConnectionType".to_owned(),
-                            Value::String("Network".to_owned()),
-                        )]),
-                    ),
-                ]);
-                match plist::parse(&body).unwrap().str("MessageType") {
-                    Some("ListDevices") => {
-                        let reply = Value::Dict(vec![(
-                            "DeviceList".to_owned(),
-                            Value::Array(vec![usb, network]),
-                        )]);
-                        write_message(&mut stream, tag, &plist::to_xml(&reply)).unwrap();
-                    }
-                    Some("Listen") => {
-                        let result = Value::Dict(vec![("Number".to_owned(), Value::Int(0))]);
-                        write_message(&mut stream, tag, &plist::to_xml(&result)).unwrap();
-                        write_message(&mut stream, 0, &plist::to_xml(&network)).unwrap();
-                        write_message(&mut stream, 0, &plist::to_xml(&usb)).unwrap();
-                        let gone = Value::Dict(vec![
-                            ("DeviceID".to_owned(), Value::Int(4)),
-                            (
-                                "MessageType".to_owned(),
-                                Value::String("Detached".to_owned()),
-                            ),
-                        ]);
-                        write_message(&mut stream, 0, &plist::to_xml(&gone)).unwrap();
-                        std::thread::sleep(Duration::from_secs(5));
-                    }
-                    _ => stream.write_all(b"echo").unwrap(),
-                }
-            }
-        });
-    }
-
     #[test]
-    fn libusbmuxd_sees_usb_devices_and_fushis_wifi_ones_which_leave() {
-        let (real, ours) = (scratch("real"), scratch("ours"));
-        real_usbmuxd(&real);
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let phone = Found {
-            id: id_of("aa:bb:cc:00:11:22"),
-            udid: "UDID".to_owned(),
-            address: Ipv4Addr::new(192, 168, 1, 9),
+    fn a_device_that_moves_or_leaves_is_detached() {
+        let at = |udid: &str, last: u8| Found {
+            udid: udid.to_owned(),
+            address: Ipv4Addr::new(192, 0, 2, last),
         };
-        publish(&shared, vec![phone.clone()]);
-        let listener = UnixListener::bind(&ours).unwrap();
-        let (upstream, served) = (real.clone(), shared.clone());
-        std::thread::spawn(move || serve(listener, upstream, served));
-
-        let mut list = ask(&ours, "ListDevices");
-        let Some(Value::Array(devices)) = next(&mut list).get("DeviceList").cloned() else {
-            panic!()
-        };
-        assert_eq!(devices.len(), 2);
-        assert_eq!(devices[1], attached(&phone));
-
-        let mut listen = ask(&ours, "Listen");
-        assert_eq!(next(&mut listen).get("Number"), Some(&Value::Int(0)));
-        assert_eq!(next(&mut listen), attached(&phone));
-        assert_eq!(next(&mut listen).get("DeviceID"), Some(&Value::Int(3)));
-        publish(&shared, Vec::new());
-        assert_eq!(next(&mut listen), detached(phone.id));
-
-        let mut other = ask(&ours, "ReadPairRecord");
-        let mut echo = [0u8; 4];
-        other.read_exact(&mut echo).unwrap();
-        assert_eq!(&echo, b"echo");
-        let _ = (fs::remove_file(real), fs::remove_file(ours));
+        let before = [at("fake-a", 1), at("fake-b", 2)];
+        let now = [at("fake-a", 1), at("fake-b", 3), at("fake-c", 4)];
+        assert_eq!(
+            changes(&before, &now),
+            [
+                (at("fake-b", 2), false),
+                (at("fake-b", 3), true),
+                (at("fake-c", 4), true)
+            ]
+        );
+        assert!(changes(&now, &now).is_empty());
     }
 }

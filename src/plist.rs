@@ -1,5 +1,5 @@
-//! Property lists: XML both ways, binary read only. libimobiledevice's values reach Fushi as binary ones, a backup
-//! keeps XML ones, and a `.savedSearch` is either. Apple's format: <https://opensource.apple.com/source/CF/CF-1153.18/CFBinaryPList.c>.
+//! Property lists: XML both ways, binary read only. usbmuxd and lockdownd speak them, the device's services answer
+//! in binary ones, a backup keeps XML ones, and a `.savedSearch` is either. Apple's format: <https://opensource.apple.com/source/CF/CF-1153.18/CFBinaryPList.c>.
 
 /// One plist value. A dictionary keeps its keys in the order read or written.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +32,28 @@ impl Value {
     pub fn str(&self, key: &str) -> Option<&str> {
         match self.get(key)? {
             Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn int(&self, key: &str) -> Option<i64> {
+        match self.get(key)? {
+            Value::Int(n) => Some(*n),
+            Value::Real(n) => Some(*n as i64),
+            _ => None,
+        }
+    }
+
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        match self.get(key)? {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn data(&self, key: &str) -> Option<&[u8]> {
+        match self.get(key)? {
+            Value::Data(bytes) => Some(bytes),
             _ => None,
         }
     }

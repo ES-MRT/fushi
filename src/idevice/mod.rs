@@ -1,18 +1,23 @@
-//! iPhone, iPad and iPod touch over USB through libimobiledevice, the same on Linux and macOS
-//! (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs and never writes to the
-//! device.
+//! iPhone, iPad and iPod touch over USB and Wi-Fi through Fushi's own usbmuxd, lockdownd, TLS and service clients,
+//! the same on Linux and macOS (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs
+//! and never writes to the device's files.
 
+mod afc;
 // shortcut: restoring a backup and changing its password run only against the device the tests play, held in
 // the window until the owner approves them on a real device.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod backup;
+mod crypto;
 mod curl;
-mod imobiledevice;
+mod lockdown;
 // shortcut: restore runs only against the device the tests play; the window holds Restore until the owner
 // approves it on a real device, then it needs a libirecovery `Restorable` and ASR.
 #[cfg_attr(not(test), allow(dead_code))]
 mod restore;
+mod services;
 pub mod software;
+mod tls;
+mod usbmux;
 mod wifi;
 
 use std::collections::HashMap;
@@ -24,9 +29,10 @@ use std::time::Duration;
 
 use crate::platform::lock;
 use crate::plist;
-pub use imobiledevice::Info;
-pub use imobiledevice::Link;
-use imobiledevice::{Afc, Attachment, Lockdown, Refused};
+use afc::Afc;
+pub use afc::Info;
+pub use lockdown::Link;
+use lockdown::{Attachment, Lockdown, MISSING_PAIR_RECORD, Refused};
 
 /// The URI scheme of a device's files, GVfs's: `afc://<udid>/DCIM/100APPLE`.
 pub const SCHEME: &str = "afc";
@@ -118,11 +124,16 @@ pub fn access_of(error: &io::Error) -> Access {
     let code = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Refused>())
-        .map(|refused| refused.0);
+        .map(|refused| refused.0.as_str());
     match code {
-        // UserDeniedPairing, PairingDialogResponsePending, InvalidHostID, SessionInactive, and no pair record here.
-        Some(-18 | -19 | -21 | -23 | imobiledevice::MISSING_PAIR_RECORD) => Access::NotTrusted,
-        Some(-17) => Access::Locked,
+        Some(
+            "UserDeniedPairing"
+            | "PairingDialogResponsePending"
+            | "InvalidHostID"
+            | "SessionInactive"
+            | MISSING_PAIR_RECORD,
+        ) => Access::NotTrusted,
+        Some("PasswordProtected") => Access::Locked,
         _ => Access::Failed(error.to_string()),
     }
 }
@@ -239,16 +250,10 @@ struct Registry {
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(|| {
-        // libusbmuxd pushes each attach and detach on a thread of its own, and reconnects to usbmuxd by itself.
-        // Off the caller's thread: the first events may arrive before this registry exists.
-        if let Err(error) = wifi::start() {
-            eprintln!("fushi: devices on Wi-Fi are not shown: {error}");
-        }
-        std::thread::spawn(|| {
-            if let Err(error) = imobiledevice::subscribe(heard) {
-                eprintln!("fushi: iOS devices are not shown: {error}");
-            }
-        });
+        // usbmuxd pushes each USB attach and detach and the browse each Wi-Fi one, each on a thread of its own: the
+        // first events may arrive before this registry exists.
+        wifi::start(heard);
+        std::thread::spawn(|| usbmux::subscribe(heard));
         Mutex::default()
     })
 }
@@ -496,7 +501,7 @@ pub fn set_wifi(udid: &str, on: bool) -> io::Result<()> {
 
 /// The apps that share files with this computer, as bundle id and name, by name.
 pub fn shared_apps(udid: &str) -> io::Result<Vec<(String, String)>> {
-    imobiledevice::shared_apps(&ready(udid)?.udid)
+    services::shared_apps(&ready(udid)?.udid)
 }
 
 /// The newest iOS release for the device, from Apple's catalog.
@@ -636,19 +641,17 @@ mod tests {
 
     #[test]
     fn errors_name_the_access_the_person_must_fix() {
-        let refused = |code| io::Error::new(io::ErrorKind::PermissionDenied, Refused(code));
-        assert_eq!(access_of(&refused(-21)), Access::NotTrusted);
-        assert_eq!(
-            access_of(&refused(imobiledevice::MISSING_PAIR_RECORD)),
-            Access::NotTrusted
-        );
-        assert_eq!(access_of(&refused(-17)), Access::Locked);
+        let refused =
+            |code: &str| io::Error::new(io::ErrorKind::PermissionDenied, Refused(code.to_owned()));
+        assert_eq!(access_of(&refused("InvalidHostID")), Access::NotTrusted);
+        assert_eq!(access_of(&refused(MISSING_PAIR_RECORD)), Access::NotTrusted);
+        assert_eq!(access_of(&refused("PasswordProtected")), Access::Locked);
         // AFC's "no such item" is not a trust problem.
+        assert!(matches!(access_of(&afc::afc_error(8)), Access::Failed(_)));
         assert!(matches!(
-            access_of(&imobiledevice::afc_error(8)),
+            access_of(&refused("InvalidService")),
             Access::Failed(_)
         ));
-        assert!(matches!(access_of(&refused(-24)), Access::Failed(_)));
     }
 
     #[test]
