@@ -301,6 +301,8 @@ impl Component for FinderWindow {
         // Split View, a Linux extra (docs/split-view.md): the window's state is the active pane's; the other pane keeps
         // its folder, selection and look here, and the two trade places when the other one becomes active.
         let split_view = use_app_storage("split", Split::default());
+        // Each window shows its own split, and a new one opens unsplit: F3 in one window leaves the others and the desktop.
+        let split_shown_here = use_state(|| false);
         let focus = use_state(Focus::default);
         let other_history = use_state(|| {
             let right = split_view.peek().right.clone();
@@ -735,7 +737,7 @@ impl Component for FinderWindow {
         });
         let other_list_columns =
             view_options::use_shown_list_columns(move || other_view.read().options);
-        let other_shown = preferences.read().split_view && split_view.read().shown;
+        let other_shown = preferences.read().split_view && *split_shown_here.read();
         let other_all_tags = {
             let view = other_view.read();
             view.sort_order()
@@ -797,7 +799,7 @@ impl Component for FinderWindow {
                 return;
             }
             // While each Split View pane has its own view, the active pane's folder takes that pane's.
-            let pane = split_view.read().shown.then_some(focus.read().active);
+            let pane = split_shown_here.read().then_some(focus.read().active);
             let view = views::stored_view(&folder_views.peek(), &folder)
                 .unwrap_or(desktop::default_view(&preferences, pane, desktop));
             let (mut mode, mut sort_order) = (mode, sort_order);
@@ -835,7 +837,7 @@ impl Component for FinderWindow {
             view.always_open = always_opens(&folder_views.peek(), &folder);
             // Showing the defaults, or the view a folder above browses in, does not give a folder a view of its own.
             let stored = views::stored_view(&folder_views.peek(), &folder);
-            let pane = split_view.peek().shown.then_some(focus.peek().active);
+            let pane = split_shown_here.peek().then_some(focus.peek().active);
             if stored.unwrap_or(desktop::default_view(&preferences.peek(), pane, desktop)) != view {
                 let mut folder_views = folder_views;
                 folder_views.write().insert(folder, view);
@@ -867,7 +869,7 @@ impl Component for FinderWindow {
                 }
                 view_options::Change::Own(false) => {
                     folder_views.write().remove(&folder);
-                    let pane = split_view.peek().shown.then_some(focus.peek().active);
+                    let pane = split_shown_here.peek().then_some(focus.peek().active);
                     desktop::default_view(&preferences.peek(), pane, desktop)
                 }
             };
@@ -1005,7 +1007,7 @@ impl Component for FinderWindow {
         };
         let activate = move |pane: PaneId| {
             let mut focus = focus;
-            if focus.write().focus(pane, split_view.peek().shown) {
+            if focus.write().focus(pane, *split_shown_here.peek()) {
                 trade();
             }
         };
@@ -1488,9 +1490,9 @@ impl Component for FinderWindow {
             match id {
                 _ if id == CUSTOMIZE_TOOLBAR.id => bk::titlebar::run_customization_palette(),
                 _ if id == SPLIT_VIEW.id => {
-                    if preferences.peek().split_view {
-                        let (mut split_view, mut focus) = (split_view, focus);
-                        let swaps = split_view.write().toggled(&mut focus.write());
+                    if preferences.peek().split_view && !desktop {
+                        let (mut shown, mut focus) = (split_shown_here, focus);
+                        let swaps = focus.write().toggled(&mut shown.write());
                         if swaps {
                             trade();
                         }
@@ -2250,7 +2252,7 @@ impl Component for FinderWindow {
         use_menu_enabled(COPY_AS_LINK.id, has_selection);
         // Split View is a Linux extra: its View entries exist only while Settings ▸ General turns it on.
         let split_enabled = preferences.read().split_view;
-        let split_shown = split_enabled && split_view.read().shown;
+        let split_shown = split_enabled && *split_shown_here.read();
         use_menu_hidden(SPLIT_VIEW.id, !split_enabled);
         use_menu_hidden(PANEL, !split_enabled);
         use_menu_label(

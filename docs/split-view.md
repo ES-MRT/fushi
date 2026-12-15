@@ -26,9 +26,10 @@ command that must act on the right pane.
 - **Input:** View ▸ Show Split View (F3) and the View ▸ Pane submenu. Both
   exist only while the setting is on (BarrierKit's `use_menu_hidden`).
 - **Output:** two panes under the toolbar, each with its own folder, history,
-  selection, path bar and status bar. The window remembers whether the split
-  shows, the divider's place and the right pane's folder in app storage
-  (`split`).
+  selection, path bar and status bar. F3 splits only the window in front: a
+  new window opens unsplit, and the desktop and the panels never split. App
+  storage (`split`) keeps the divider's place and the right pane's folder.
+  The toolbar runs unbroken over both panes; the divider starts below it.
 
 ## How the window keeps two panes
 

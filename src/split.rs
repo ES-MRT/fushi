@@ -21,10 +21,9 @@ pub fn clamped(ratio: f32) -> f32 {
     }
 }
 
-/// What a window keeps of its Split View between launches (app storage `split`).
+/// What the windows keep of their Split View between launches (app storage `split`); whether it shows is each window's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Split {
-    pub shown: bool,
     pub ratio: f32,
     /// Where the right pane is; it keeps its folder while the split is hidden.
     pub right: Option<Location>,
@@ -33,19 +32,9 @@ pub struct Split {
 impl Default for Split {
     fn default() -> Self {
         Self {
-            shown: false,
             ratio: 0.5,
             right: None,
         }
-    }
-}
-
-impl Split {
-    /// F3: shows or hides the split; hiding while the right pane is active swaps first (`Focus::hiding`).
-    pub fn toggled(&mut self, focus: &mut Focus) -> bool {
-        let swaps = self.shown && focus.hiding();
-        self.shown = !self.shown;
-        swaps
     }
 }
 
@@ -66,6 +55,13 @@ impl Focus {
         swaps
     }
 
+    /// F3: shows or hides the split; hiding while the right pane is active swaps first (`hiding`).
+    pub fn toggled(&mut self, shown: &mut bool) -> bool {
+        let swaps = *shown && self.hiding();
+        *shown = !*shown;
+        swaps
+    }
+
     /// Before the split hides, the left pane takes the window back, as it drives the title; true when that swaps.
     pub fn hiding(&mut self) -> bool {
         let swaps = self.active == PaneId::B;
@@ -77,7 +73,6 @@ impl Focus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn the_ratio_stays_within_twenty_and_eighty_percent() {
@@ -101,19 +96,12 @@ mod tests {
     }
 
     #[test]
-    fn toggling_keeps_the_right_pane_folder_and_gives_the_window_back_to_the_left() {
-        let folder = Location::Local(PathBuf::from("/srv/backup"));
-        let mut split = Split {
-            shown: true,
-            right: Some(folder.clone()),
-            ..Split::default()
-        };
-        let mut focus = Focus { active: PaneId::B };
-        assert!(split.toggled(&mut focus));
-        assert!(!split.shown);
+    fn hiding_the_split_gives_the_window_back_to_the_left_pane() {
+        let (mut shown, mut focus) = (true, Focus { active: PaneId::B });
+        assert!(focus.toggled(&mut shown));
+        assert!(!shown);
         assert_eq!(focus.active, PaneId::A);
-        assert!(!split.toggled(&mut focus));
-        assert!(split.shown);
-        assert_eq!(split.right, Some(folder));
+        assert!(!focus.toggled(&mut shown));
+        assert!(shown);
     }
 }
