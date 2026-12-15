@@ -167,22 +167,8 @@ const SIZED: [&str; 11] = [
 
 /// «Calcular todos los tamaños»: the bytes of `item` and all it holds, a symlink as itself; None once `stop` is set.
 pub fn folder_bytes(item: &Path, stop: &AtomicBool) -> Option<u64> {
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    let Ok(metadata) = std::fs::symlink_metadata(item) else {
-        return Some(0);
-    };
-    if !metadata.is_dir() {
-        return Some(metadata.len());
-    }
-    std::fs::read_dir(item)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .try_fold(0, |total, entry| {
-            Some(total + folder_bytes(&entry.path(), stop)?)
-        })
+    let (bytes, _, _) = crate::info::measure_until(item, stop);
+    (!stop.load(Ordering::Relaxed)).then_some(bytes)
 }
 
 type SizeRequest = (Vec<PathBuf>, Arc<AtomicBool>);

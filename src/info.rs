@@ -166,7 +166,7 @@ pub fn measure(path: &Path) -> (u64, u64, u64) {
 }
 
 /// `measure` that stops descending once `stop` is set; what it returns then is partial.
-fn measure_until(path: &Path, stop: &AtomicBool) -> (u64, u64, u64) {
+pub fn measure_until(path: &Path, stop: &AtomicBool) -> (u64, u64, u64) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return (0, 0, 0);
     };
