@@ -1,6 +1,6 @@
-//! Devices on Wi-Fi where usbmuxd lists USB ones only, as Linux's does (docs/ios-devices.md). Fushi asks Bonjour for
-//! `_apple-mobdev2._tcp` itself and serves libusbmuxd a usbmuxd of its own: the real one's answers, with the devices
-//! found on Wi-Fi added as network devices. libimobiledevice then reaches their lockdownd over TCP, and the real
+//! Devices on Wi-Fi (docs/ios-devices.md). Linux's usbmuxd lists USB ones only, and macOS's misses an iPhone 4 on
+//! Wi-Fi alone, so Fushi asks Bonjour for `_apple-mobdev2._tcp` itself and serves libusbmuxd a usbmuxd of its own:
+//! the real one's USB devices, with the devices found on Wi-Fi added as network devices. libimobiledevice then reaches their lockdownd over TCP, and the real
 //! usbmuxd keeps the pair records. A device found on Wi-Fi is known by the Wi-Fi address it gave over USB.
 
 use std::collections::HashMap;
@@ -241,6 +241,7 @@ fn client(mut stream: UnixStream, upstream: &Path, shared: &Mutex<Shared>) -> io
                 && let Some((_, Value::Array(devices))) =
                     pairs.iter_mut().find(|(key, _)| key == "DeviceList")
             {
+                devices.retain(|device| !on_network(device));
                 devices.extend(lock(shared).found.iter().map(attached));
             }
             write_message(&mut stream, tag, &plist::to_xml(&reply))
@@ -257,9 +258,26 @@ fn client(mut stream: UnixStream, upstream: &Path, shared: &Mutex<Shared>) -> io
                 }
                 shared.listeners.push(listener.clone());
             }
+            // The real usbmuxd's own network devices are left out, so one source says when a device leaves Wi-Fi.
+            let mut networked = Vec::new();
             loop {
-                let (tag, event) = read_message(&mut real)?;
-                write_message(&mut *lock(&listener), tag, &event)?;
+                let (tag, body) = read_message(&mut real)?;
+                let event = plist::parse(&body);
+                let id = event
+                    .as_ref()
+                    .and_then(|event| event.get("DeviceID"))
+                    .cloned();
+                match event.as_ref().and_then(|event| event.str("MessageType")) {
+                    Some("Attached") if event.as_ref().is_some_and(on_network) => {
+                        networked.extend(id);
+                        continue;
+                    }
+                    Some("Detached") if id.as_ref().is_some_and(|id| networked.contains(id)) => {
+                        continue;
+                    }
+                    _ => {}
+                }
+                write_message(&mut *lock(&listener), tag, &body)?;
             }
         }
         _ => {
@@ -271,6 +289,11 @@ fn client(mut stream: UnixStream, upstream: &Path, shared: &Mutex<Shared>) -> io
             io::copy(&mut real, &mut stream).map(drop)
         }
     }
+}
+
+fn on_network(device: &Value) -> bool {
+    let properties = device.get("Properties");
+    properties.and_then(|properties| properties.str("ConnectionType")) == Some("Network")
 }
 
 fn serve(listener: UnixListener, upstream: PathBuf, shared: Arc<Mutex<Shared>>) {
@@ -348,6 +371,8 @@ pub fn start() -> io::Result<()> {
     };
     let path = std::env::temp_dir().join(format!("fushi-usbmuxd-{}", std::process::id()));
     let _ = fs::remove_file(&path);
+    // shortcut: the socket file stays in the temporary folder after Fushi quits, one per run; remove it on quit if
+    // they pile up.
     let listener = UnixListener::bind(&path)?;
     let shared = Arc::new(Mutex::new(Shared::default()));
     let served = shared.clone();
@@ -501,16 +526,41 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let (tag, body) = read_message(&mut stream).unwrap();
                 let usb = Value::Dict(vec![("DeviceID".to_owned(), Value::Int(3))]);
+                let network = Value::Dict(vec![
+                    ("DeviceID".to_owned(), Value::Int(4)),
+                    (
+                        "MessageType".to_owned(),
+                        Value::String("Attached".to_owned()),
+                    ),
+                    (
+                        "Properties".to_owned(),
+                        Value::Dict(vec![(
+                            "ConnectionType".to_owned(),
+                            Value::String("Network".to_owned()),
+                        )]),
+                    ),
+                ]);
                 match plist::parse(&body).unwrap().str("MessageType") {
                     Some("ListDevices") => {
-                        let reply =
-                            Value::Dict(vec![("DeviceList".to_owned(), Value::Array(vec![usb]))]);
+                        let reply = Value::Dict(vec![(
+                            "DeviceList".to_owned(),
+                            Value::Array(vec![usb, network]),
+                        )]);
                         write_message(&mut stream, tag, &plist::to_xml(&reply)).unwrap();
                     }
                     Some("Listen") => {
                         let result = Value::Dict(vec![("Number".to_owned(), Value::Int(0))]);
                         write_message(&mut stream, tag, &plist::to_xml(&result)).unwrap();
+                        write_message(&mut stream, 0, &plist::to_xml(&network)).unwrap();
                         write_message(&mut stream, 0, &plist::to_xml(&usb)).unwrap();
+                        let gone = Value::Dict(vec![
+                            ("DeviceID".to_owned(), Value::Int(4)),
+                            (
+                                "MessageType".to_owned(),
+                                Value::String("Detached".to_owned()),
+                            ),
+                        ]);
+                        write_message(&mut stream, 0, &plist::to_xml(&gone)).unwrap();
                         std::thread::sleep(Duration::from_secs(5));
                     }
                     _ => stream.write_all(b"echo").unwrap(),
@@ -520,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn libusbmuxd_sees_usb_and_wifi_devices_and_wifi_ones_leave() {
+    fn libusbmuxd_sees_usb_devices_and_fushis_wifi_ones_which_leave() {
         let (real, ours) = (scratch("real"), scratch("ours"));
         real_usbmuxd(&real);
         let shared = Arc::new(Mutex::new(Shared::default()));
