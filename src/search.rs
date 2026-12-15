@@ -28,7 +28,7 @@ pub enum Criterion {
     Tag(String),
     /// Text the name contains, without case.
     Name(String),
-    /// A date field against a day, in days since 1970-01-01 (UTC); a day counted from today (`today-7`, `thisweek`)
+    /// A date field against a day, in local days since 1970-01-01; a day counted from today (`today-7`, `thisweek`)
     /// also keeps its Spotlight `$time` value, which a saved search holds instead of the date.
     Date(DateField, Comparison, i64, Option<Time>),
     /// Spotlight's `-kind:pdf`: what does not meet the criterion.
@@ -67,14 +67,14 @@ pub enum Comparison {
     After,
 }
 
-/// The day `time` falls on, in days since 1970-01-01.
-// shortcut: UTC days, not the local calendar; a search near midnight may take the next or last day. Use the local
-// offset when date criteria get their own row.
+/// The local calendar day `time` falls on, in days since 1970-01-01, as `$time.today` counts it.
 pub fn day_of(time: SystemTime) -> i64 {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(since) => (since.as_secs() / 86_400) as i64,
-        Err(before) => -((before.duration().as_secs() / 86_400) as i64) - 1,
-    }
+    let seconds = match time.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs() as i64,
+        Err(before) => -(before.duration().as_secs() as i64) - 1,
+    };
+    let offset = ctappearance::local_time(time).map_or(0, |local| local.tm_gmtoff);
+    (seconds + offset).div_euclid(86_400)
 }
 
 /// The typed text as a query. A keyword Fushi does not know, or a value it cannot read, stays a word, as Spotlight
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(iso_date(-1), "1969-12-31");
         assert_eq!(iso_date(civil_day("2026-02-28").unwrap() + 1), "2026-03-01");
         assert_eq!(
-            day_of(UNIX_EPOCH + std::time::Duration::from_secs(86_400 * 3 + 5)),
+            day_of(UNIX_EPOCH + std::time::Duration::from_secs(86_400 * 3 + 43_200)),
             3
         );
     }
