@@ -202,9 +202,17 @@ impl Component for GoToPanel {
         let GoToFolder { current, go } = self.0.clone();
         let home = use_hook(home);
         let typed = text.read().clone();
-        let rows = match typed.is_empty() {
-            true => recents.read().clone(),
-            false => completions(&typed, &home, &current),
+        // Listed once per typed text, not on every render: an arrow key over /nix/store would read it again.
+        let completed = use_memo({
+            let (home, current) = (home.clone(), current.clone());
+            move || {
+                let typed = text.read().clone();
+                (!typed.is_empty()).then(|| completions(&typed, &home, &current))
+            }
+        });
+        let rows = match completed.read().clone() {
+            Some(found) => found,
+            None => recents.read().clone(),
         };
         let row_height = SUBHEADLINE.line_height as f32 + SPACE_1;
         let leave = Callback::new({
