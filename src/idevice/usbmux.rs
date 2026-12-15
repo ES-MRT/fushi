@@ -172,14 +172,26 @@ pub fn connect(device: i64, port: u16) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-/// The host's pair record for `udid`, which usbmuxd keeps; NotFound when this computer was never trusted.
+/// usbmuxd keeps no pair record for the device: this computer was never trusted.
+#[derive(Debug)]
+pub struct NoPairRecord;
+
+impl std::fmt::Display for NoPairRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("no pair record")
+    }
+}
+
+impl std::error::Error for NoPairRecord {}
+
+/// The host's pair record for `udid`, which usbmuxd keeps; a `NoPairRecord` when this computer was never trusted.
 pub fn pair_record(udid: &str) -> io::Result<Value> {
     let (_, reply) = ask(
         "ReadPairRecord",
         vec![("PairRecordID".to_owned(), Value::from(udid))],
     )?;
     if reply.int("Number").is_some_and(|code| code != 0) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "no pair record"));
+        return Err(io::Error::new(io::ErrorKind::NotFound, NoPairRecord));
     }
     reply
         .data("PairRecordData")

@@ -101,7 +101,12 @@ pub fn access_of(error: &io::Error) -> Access {
         ) => Access::NotTrusted,
         Some("PasswordProtected") => Access::Locked,
         Some(code) => Access::Failed(code.to_owned()),
-        None if error.kind() == io::ErrorKind::NotFound => Access::NotTrusted,
+        None if error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<usbmux::NoPairRecord>()) =>
+        {
+            Access::NotTrusted
+        }
         None => Access::Failed(error.to_string()),
     }
 }
@@ -514,9 +519,17 @@ mod tests {
         assert_eq!(access_of(&refused("InvalidHostID")), Access::NotTrusted);
         assert_eq!(access_of(&refused("PasswordProtected")), Access::Locked);
         assert_eq!(
-            access_of(&io::Error::new(io::ErrorKind::NotFound, "no pair record")),
+            access_of(&io::Error::new(
+                io::ErrorKind::NotFound,
+                usbmux::NoPairRecord
+            )),
             Access::NotTrusted
         );
+        // AFC's "no such item" is not a trust problem.
+        assert!(matches!(
+            access_of(&afc::status_error(8)),
+            Access::Failed(_)
+        ));
         assert!(matches!(
             access_of(&refused("InvalidService")),
             Access::Failed(_)
