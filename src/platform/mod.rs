@@ -54,6 +54,7 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
 
 pub use search::{Search, gather, name_has_words, save_search, search};
 pub use sys::content_types;
+pub use sys::forget_thumbnails;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
 pub use sys::{
     FILE_ICONS, FOLDER_SYMBOLS, FORBIDDEN_IN_NAMES, SYMBOL_EM, Watcher, add_icon_waker, attribute,

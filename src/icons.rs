@@ -380,6 +380,7 @@ fn forget_changed_icons() {
     if changed.is_empty() && restyled.is_empty() {
         return;
     }
+    platform::forget_thumbnails(&restyled);
     PICTURES.with(|pictures| {
         pictures
             .borrow_mut()

@@ -407,6 +407,12 @@ pub fn add_icon_waker(waker: Weak<bk::platform::WakeHandle>) {
     lock(&ICON_WAKERS).push(waker);
 }
 
+/// Forgets the thumbnails and pictures made of `paths`, so the next ask makes them again from the changed files.
+pub fn forget_thumbnails(paths: &[PathBuf]) {
+    lock(&THUMBNAILS).retain(|(path, _), _| !paths.contains(path));
+    lock(&PICTURES).retain(|(path, _, _), _| !paths.contains(path));
+}
+
 /// The icons that changed since the last call, by file and size in pixels.
 pub fn changed_icons() -> Vec<(PathBuf, u32)> {
     std::mem::take(&mut *lock(&MADE))
