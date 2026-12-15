@@ -1867,27 +1867,33 @@ pub fn connect(
             bytes
         })
     });
-    // Bytes, decoded whole: a multibyte character may span two reads.
-    let mut output = Vec::new();
-    let mut chunk = [0; 1024];
-    loop {
-        let read = stdout.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        output.extend_from_slice(&chunk[..read]);
-        let Some(asked) = gvfs::waiting_for(&String::from_utf8_lossy(&output)) else {
-            continue;
-        };
-        output.clear();
-        match ask(asked) {
-            Some(answer) => writeln!(stdin, "{answer}")?,
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(None);
+    // Whether gio ran to its end (false: the person cancelled a prompt).
+    let talked = (|| -> io::Result<bool> {
+        // Bytes, decoded whole: a multibyte character may span two reads.
+        let mut output = Vec::new();
+        let mut chunk = [0; 1024];
+        loop {
+            let read = stdout.read(&mut chunk)?;
+            if read == 0 {
+                return Ok(true);
+            }
+            output.extend_from_slice(&chunk[..read]);
+            let Some(asked) = gvfs::waiting_for(&String::from_utf8_lossy(&output)) else {
+                continue;
+            };
+            output.clear();
+            match ask(asked) {
+                Some(answer) => writeln!(stdin, "{answer}")?,
+                None => return Ok(false),
             }
         }
+    })();
+    if !matches!(talked, Ok(true)) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if !talked? {
+        return Ok(None);
     }
     let errors = stderr
         .and_then(|thread| thread.join().ok())
