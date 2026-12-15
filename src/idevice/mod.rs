@@ -424,7 +424,8 @@ fn copy_into(
                 &target.join(&entry.name),
                 done,
                 progress,
-            )?;
+            )
+            .map_err(nested)?;
         }
         return Ok(());
     }
@@ -441,6 +442,15 @@ fn copy_into(
             let _ = fs::remove_file(target);
             Err(error)
         }
+    }
+}
+
+// Only a taken top target may fail with `AlreadyExists`: `ops::create_free` then tries the next name, and a clash
+// deeper inside would have it copy the folder again without end.
+fn nested(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::other(error),
+        _ => error,
     }
 }
 
@@ -487,6 +497,21 @@ mod tests {
     fn model_names_follow_finder_and_keep_unknown_identifiers() {
         assert_eq!(model_name("iPhone3,1"), "iPhone 4");
         assert_eq!(model_name("iPhone99,9"), "iPhone99,9");
+    }
+
+    #[test]
+    fn a_clash_inside_a_copied_folder_is_not_a_taken_name() {
+        let tries = std::cell::Cell::new(0);
+        let placed = crate::ops::create_free(
+            &std::env::temp_dir(),
+            |n| format!("fushi-no-such-folder {n}"),
+            |_| {
+                tries.set(tries.get() + 1);
+                Err(nested(io::ErrorKind::AlreadyExists.into()))
+            },
+        );
+        assert!(placed.is_err());
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]
