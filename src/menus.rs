@@ -57,6 +57,8 @@ pub const SHOW_ORIGINAL: Action =
     Action::new("show-original", || tr!("show-original")).shortcut(keys(COMMAND, 'r'));
 pub const ADD_TO_SIDEBAR: Action =
     Action::new("add-to-sidebar", || tr!("add-to-sidebar")).shortcut(keys(CONTROL_COMMAND, 't'));
+pub const ADD_TO_DOCK: Action =
+    Action::new("add-to-dock", || tr!("add-to-dock")).shortcut(keys(CONTROL_SHIFT_COMMAND, 't'));
 pub const MOVE_TO_TRASH: Action = Action::new("move-to-trash", || tr!("move-to-trash"))
     .shortcut(named(COMMAND, NamedKey::Backspace));
 pub const EJECT: Action = Action::new("eject", || tr!("eject")).shortcut(keys(COMMAND, 'e'));
@@ -405,6 +407,7 @@ pub fn commands() -> Commands {
                 separator(),
                 SHOW_ORIGINAL.item(false),
                 ADD_TO_SIDEBAR.item(false),
+                alternate(ADD_TO_DOCK, false),
                 separator(),
                 MOVE_TO_TRASH.item(false).with_icon(System(Symbol::Trash)),
                 alternate(DELETE_IMMEDIATELY, false).with_icon(System(Symbol::Trash)),

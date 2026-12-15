@@ -83,6 +83,7 @@ kind-alias = Alias
 quick-look = Quick Look
 show-original = Show Original
 add-to-sidebar = Add to Sidebar
+add-to-dock = Add to Dock
 move-to-trash = Move to Trash
 eject = Eject
 toolbar-edit-tags = Edit Tags

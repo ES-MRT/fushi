@@ -507,6 +507,13 @@ through BK's `Instance::open` to the window's `on_open_url`, as a second
 `fushi --gapplication-service` (section 14), so a call starts Fushi. The
 server stays in Fushi.
 
+**Add to Dock.** No freedesktop spec adds to a dock. File ▸ Add to Dock
+(⌃⇧⌘T) calls Malaysia's `org.malaysia.Dock.AddFolder(s path)` at
+`/org/malaysia/Dock` on the session bus once per selected folder, on its own
+thread (`platform::add_to_dock`). The Dock keeps the folder in
+`persistent-others`. With no Dock on the bus the call fails and nothing
+happens, so Fushi runs without Malaysia.
+
 ## 7. File operations and live updates
 
 **Copy.**

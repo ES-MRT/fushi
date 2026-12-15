@@ -83,6 +83,7 @@ kind-alias = Alias
 quick-look = Vista rápida
 show-original = Mostrar original
 add-to-sidebar = Agregar a la barra lateral
+add-to-dock = Agregar al Dock
 move-to-trash = Transferir al basurero
 eject = Expulsar
 toolbar-edit-tags = Editar etiquetas

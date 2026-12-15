@@ -79,6 +79,7 @@ pub struct QuickAction {
     pub id: String,
     pub name: String,
 }
+pub use sys::{ADDS_TO_DOCK, add_to_dock};
 pub use sys::{BROWSES_NETWORK, DELETE_IMMEDIATELY_SHORTCUT, OWNS_DESKTOP, app_icon_document};
 pub use sys::{this_computer, this_computer_labels};
 

@@ -1760,6 +1760,13 @@ impl Component for FinderWindow {
                         files.notice(tr!("operation-failed"), error.to_string());
                     }
                 }
+                _ if id == ADD_TO_DOCK.id => platform::add_to_dock(
+                    files
+                        .selected()
+                        .into_iter()
+                        .filter(|path| path.is_dir())
+                        .collect(),
+                ),
                 _ if id == EDIT_TAGS.id && !files.selected().is_empty() => {
                     let prefs = preferences.peek();
                     let color = |name: &String| {
@@ -2273,6 +2280,11 @@ impl Component for FinderWindow {
         // Finder's File ▸ Tags… works on any selection.
         use_menu_enabled(EDIT_TAGS.id, !selected_paths.is_empty() && !on_device);
         use_menu_enabled(ADD_TO_SIDEBAR.id, !selected_paths.is_empty() && !on_device);
+        // Malaysia's Dock keeps folders; Finder's also keeps files and apps.
+        use_menu_enabled(
+            ADD_TO_DOCK.id,
+            platform::ADDS_TO_DOCK && !on_device && selected.iter().any(|item| item.is_dir),
+        );
         // Finder prints documents; a folder has nothing to print.
         use_menu_enabled(PRINT.id, selected.iter().any(|item| !item.is_dir));
         use_menu_hidden(CUSTOMIZE_FOLDER.id, !one_folder);

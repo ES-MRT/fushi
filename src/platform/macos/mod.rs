@@ -469,6 +469,11 @@ pub fn display_name(path: &Path) -> String {
         .to_string()
 }
 
+/// The Dock on macOS is Finder's own, and Fushi, a test build there, leaves it alone.
+pub const ADDS_TO_DOCK: bool = false;
+
+pub fn add_to_dock(_folders: Vec<PathBuf>) {}
+
 /// Finder browses the network on macOS, so Fushi's Network place is Linux's alone (finder-menus.md, «Left out»).
 pub const BROWSES_NETWORK: bool = false;
 

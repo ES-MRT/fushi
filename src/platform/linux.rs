@@ -1748,6 +1748,28 @@ fn gvfs_shares() -> Vec<String> {
         .collect()
 }
 
+/// File ▸ Add to Dock reaches Malaysia's Dock (docs/linux-integration.md, section 6).
+pub const ADDS_TO_DOCK: bool = true;
+
+/// Malaysia's Dock keeps each folder (`org.malaysia.Dock.AddFolder`); with no Dock on the bus the call fails and
+/// nothing happens, so Fushi needs no Malaysia to run.
+pub fn add_to_dock(folders: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let Ok(connection) = zbus::blocking::Connection::session() else {
+            return;
+        };
+        for folder in folders.iter().filter_map(|folder| folder.to_str()) {
+            let _ = connection.call_method(
+                Some("org.malaysia.Dock"),
+                "/org/malaysia/Dock",
+                Some("org.malaysia.Dock"),
+                "AddFolder",
+                &(folder,),
+            );
+        }
+    });
+}
+
 /// Fushi shows a Network place: GVfs's `network:///`.
 pub const BROWSES_NETWORK: bool = true;
 

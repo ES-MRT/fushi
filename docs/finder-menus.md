@@ -514,7 +514,6 @@ dbusmenu has none.
 | Menu | Item | Why |
 |---|---|---|
 | File | Always Open With (hold ⌥) | BK has no submenu alternates; Get Info ▸ Open with ▸ «Cambiar todo…» sets the default app. |
-| File | Add to Dock (hold ⇧) | No dock offers an interface to add to on Linux. |
 | File | Manage Shared File… | iCloud. |
 | Go | Select Startup Disk (hold ⇧) | It selects the startup disk on the Desktop, which Fushi does not draw. |
 | Go | Library (hold ⌥) | Linux splits it into `~/.config`, `~/.local/share` and `~/.cache`. |
