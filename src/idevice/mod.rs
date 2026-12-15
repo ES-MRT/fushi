@@ -417,17 +417,23 @@ fn copy_into(
 ) -> io::Result<()> {
     if files.info(path)?.is_dir {
         fs::create_dir(target)?;
-        for entry in entries(files, path)? {
-            copy_into(
-                files,
-                &join(path, &entry.name),
-                &target.join(&entry.name),
-                done,
-                progress,
-            )
-            .map_err(nested)?;
+        let copied = entries(files, path).and_then(|entries| {
+            entries.iter().try_for_each(|entry| {
+                copy_into(
+                    files,
+                    &join(path, &entry.name),
+                    &target.join(&entry.name),
+                    done,
+                    progress,
+                )
+                .map_err(nested)
+            })
+        });
+        // A half-copied folder is not left behind as if it were whole.
+        if copied.is_err() {
+            let _ = fs::remove_dir_all(target);
         }
-        return Ok(());
+        return copied;
     }
     let mut file = fs::File::create_new(target)?;
     let start = *done;
