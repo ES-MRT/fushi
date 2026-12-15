@@ -718,20 +718,14 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
             DesktopEntry::parse(String::new(), path.to_path_buf(), &read_text(path)?, &[])
         });
     if let Some(entry) = launcher {
-        if let Some(icon) = entry
-            .icon
-            .as_ref()
-            .filter(|icon| Path::new(icon).is_absolute())
-        {
-            return read_small(Path::new(icon), ICON_BYTES);
-        }
-        // The app's own icon in every theme before the generic app's, which the user's theme may have.
+        // The app's own icon (an absolute `Icon=` file too) in every theme before the generic app's, which the user's
+        // theme may have. A launcher in a browsed folder names any file it likes.
         let mut icons = lock(&ICONS);
         let found = entry
             .icon
             .and_then(|icon| icons.find(vec![icon], size))
             .or_else(|| icons.find(vec!["application-x-executable".to_owned()], size))?;
-        return fs::read(found).ok();
+        return read_small(&found, ICON_BYTES);
     }
     let scale = *bk::prelude::Platform::get()
         .current_window()
