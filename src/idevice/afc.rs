@@ -161,12 +161,13 @@ impl<S: Read + Write> Afc<S> {
         }
     }
 
-    /// The names in a folder, without `.` and `..`.
+    /// The names in a folder, without `.`, `..` or a name that is not one path component: a copy joins them to a
+    /// local folder.
     pub fn read_dir(&mut self, path: &str) -> io::Result<Vec<String>> {
         let names = strings(&self.data(READ_DIR, &path_field(path))?);
         Ok(names
             .into_iter()
-            .filter(|name| name != "." && name != "..")
+            .filter(|name| name != "." && name != ".." && !name.contains('/'))
             .collect())
     }
 
@@ -315,8 +316,11 @@ mod tests {
     }
 
     #[test]
-    fn lists_a_folder_without_dot_entries() {
-        let mut afc = device(vec![reply(DATA, b".\0..\0DCIM\0Downloads\0")]);
+    fn lists_a_folder_without_dot_entries_or_paths() {
+        let mut afc = device(vec![reply(
+            DATA,
+            b".\0..\0DCIM\0../../.bashrc\0/etc/x\0Downloads\0",
+        )]);
         assert_eq!(afc.read_dir("/").unwrap(), ["DCIM", "Downloads"]);
         assert_eq!(&afc.stream.sent[0][HEADER..], b"/\0");
     }
