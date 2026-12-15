@@ -91,6 +91,7 @@ fn main() -> Result<(), RunError> {
         Err(_) => {}
     }
     let app = Application::new(ID)
+        .theme(Theme::tengen().style(IconButtonStyle::bordered))
         .window("Fushi", || FinderWindow(None))
         .options(|window| {
             window
