@@ -290,7 +290,10 @@ pub fn migrated<V>(old: BTreeMap<PathBuf, V>) -> BTreeMap<Location, V> {
 pub fn device_item(path: &Path) -> Option<Location> {
     let text = path.to_string_lossy();
     let marker = format!("{}:/", crate::idevice::SCHEME);
-    let at = text.find(&marker)?;
+    // At a component's start: a local folder named `xafc:` is no device.
+    let (at, _) = text
+        .match_indices(&marker)
+        .find(|(at, _)| *at == 0 || text[..*at].ends_with('/'))?;
     let rest = text[at + marker.len()..].trim_start_matches('/');
     Location::parse(&format!("{}://{rest}", crate::idevice::SCHEME))
         .filter(|item| item.on_device().is_some())
@@ -447,6 +450,7 @@ mod tests {
             assert_eq!(device_item(Path::new(path)), Some(photo.clone()), "{path}");
         }
         assert_eq!(device_item(Path::new("/home/ana/fotos")), None);
+        assert_eq!(device_item(Path::new("/home/ana/xafc:/ab12/DCIM")), None);
     }
 
     #[test]
