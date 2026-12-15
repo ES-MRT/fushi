@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{LazyLock, Mutex, mpsc};
 
 use bk::styles::{Rgba, SYSTEM_COLORS, SYSTEM_COLORS_DARK, TAG_COLORS, TAG_COLORS_DARK};
 use serde::{Deserialize, Serialize};
@@ -211,12 +211,24 @@ pub fn known(root: &Path) -> Vec<String> {
     names
 }
 
-/// One rename or delete at a time: two walks at once would leave the items split between names.
-static RETAGGING: Mutex<()> = Mutex::new(());
+/// `retag` on one thread, in the order asked: a rename and then a delete of the new name never run the other way round,
+/// and two walks never leave the items split between names.
+pub fn retag_in_order(root: PathBuf, tag: String, to: Option<String>) {
+    type Retag = (PathBuf, String, Option<String>);
+    static QUEUE: LazyLock<mpsc::Sender<Retag>> = LazyLock::new(|| {
+        let (queue, queued) = mpsc::channel::<Retag>();
+        std::thread::spawn(move || {
+            for (root, tag, to) in queued {
+                retag(&root, &tag, to.as_deref());
+            }
+        });
+        queue
+    });
+    let _ = QUEUE.send((root, tag, to));
+}
 
 /// Renames `tag` to `to` (removes it for `None`) on every item under `root` that has it; returns the items left as they were.
 pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
-    let _one_at_a_time = lock(&RETAGGING);
     tagged(root, tag)
         .iter()
         .filter(|path| {

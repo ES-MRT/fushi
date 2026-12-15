@@ -979,7 +979,7 @@ impl Component for TagsPane {
             lists.rename(index, &old, &name);
             let home = renamed.clone();
             // shortcut: the count of files retag could not rewrite is not shown; Finder shows PW34's progress window.
-            std::thread::spawn(move || tags::retag(&home, &old, Some(&name)));
+            tags::retag_in_order(home, old, Some(name));
         };
         let cancel = move |()| editing.set(None);
         let add = move |()| {
@@ -1281,12 +1281,9 @@ impl Component for TagsPane {
                     .destructive()
                     .confirm(button, move |_| {
                         lists.delete(&names);
-                        let (home, names) = (home.clone(), names.clone());
-                        std::thread::spawn(move || {
-                            names.iter().for_each(|name| {
-                                tags::retag(&home, name, None);
-                            })
-                        });
+                        for name in &names {
+                            tags::retag_in_order(home.clone(), name.clone(), None);
+                        }
                     })
             }
             Some(TagPrompt::Taken(name)) => Alert::new(tr!("name-taken", name = name), "")
