@@ -88,10 +88,10 @@ impl<S: Read + Write> Tls<S> {
         let server_random: [u8; 32] = body[2..34].try_into().unwrap();
         let session = body[34] as usize;
         let suite_at = 35 + session;
-        let suite = u16::from_be_bytes([
-            *body.get(suite_at).ok_or_else(|| bad("short ServerHello"))?,
-            body[suite_at + 1],
-        ]);
+        let suite = body
+            .get(suite_at..suite_at + 2)
+            .map(|id| u16::from_be_bytes([id[0], id[1]]))
+            .ok_or_else(|| bad("short ServerHello"))?;
         let key_length = SUITES
             .iter()
             .find(|(id, _)| *id == suite)
@@ -454,6 +454,49 @@ mod tests {
         let last = sealed.len() - 20;
         sealed[last] ^= 1;
         assert_eq!(open(&mut receiver, APPLICATION_DATA, TLS12, &sealed), None);
+    }
+
+    #[test]
+    fn a_short_server_hello_is_an_error() {
+        // A 38-byte ServerHello whose session id claims 2 bytes leaves no room for the suite.
+        let mut body = vec![3, 3];
+        body.extend([0; 32]);
+        body.extend([2, 0, 0, 0]);
+        let mut message = vec![SERVER_HELLO];
+        message.extend(u24(body.len()));
+        message.extend(body);
+        let mut record = vec![HANDSHAKE, 3, 3];
+        record.extend((message.len() as u16).to_be_bytes());
+        record.extend(message);
+        let device = (io::Cursor::new(record), Vec::new());
+        let key = RsaPrivate {
+            n: Vec::new(),
+            p: Vec::new(),
+            q: Vec::new(),
+            dp: Vec::new(),
+            dq: Vec::new(),
+            qinv: Vec::new(),
+        };
+        assert!(Tls::connect(Pipe(device), &[], &key, &[]).is_err());
+    }
+
+    // A device that answers from `.0` and takes what is sent into `.1`.
+    struct Pipe((io::Cursor<Vec<u8>>, Vec<u8>));
+
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.0.read(buf)
+        }
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.1.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
