@@ -159,37 +159,84 @@ const ICON_SLIDER_WIDTH: f32 = 82.0;
 pub const ICON_SIZES: std::ops::RangeInclusive<f32> = 16.0..=512.0;
 
 // The slider shows in icon view only; it edits the icon size the icon view reads.
-// Finder's search scope bar (micro-animations.md §1): "Search:", then This Mac and the window's folder; the chosen one is toggled.
+// Finder's search scope bar (micro-animations.md §1): "Search:", then This Mac and the window's folder; the chosen one (`scope`: 0 This Mac, 1 the folder) is toggled.
+// When it narrows, Finder's NSStackView detaches views by visibility priority (SearchScopeSlice.nib, toolbar-buttons.md §7): the scope buttons give way to a pop-up of at most 85 pt, then Save goes, then "Search:"; + stays.
 pub fn scope_bar(
     folder: &Path,
-    in_folder: bool,
-    choose: Callback<bool, ()>,
+    scope: State<usize>,
     save: Callback<(), ()>,
     add: Callback<(), ()>,
 ) -> Element {
-    let scope = |label: String, here: bool| {
-        let choose = choose.clone();
+    let (button, popup) = (ButtonStyle::tengen(), PopUpButtonStyle::tengen());
+    let measure = |text: &str, font: Font| bk::menu::measure_text(text, font.size as f32);
+    let button_width = |text: &str| measure(text, button.font) + 2.0 * button.padding_x;
+    let popup_chrome =
+        popup.leading_padding + popup.gap + popup.indicator_size + popup.trailing_padding;
+    let (search, this, here) = (
+        tr!("search-scope"),
+        platform::this_computer_labels().0.to_string(),
+        tr!("quoted", name = platform::display_name(folder)),
+    );
+    let popup_width = (popup_chrome + measure(&this, popup.font).max(measure(&here, popup.font)))
+        .min(POPUP_MAX_WIDTH);
+    let (search_width, save_width, plus_width) = (
+        measure(search, FOOTNOTE) + SPACE_2,
+        button_width(tr!("search-save")) + SPACE_2,
+        button_width("+") + 2.0 * SPACE_2,
+    );
+    let toggle = |label: String, index: usize| {
         Button::new(label)
-            .toggled(in_folder == here)
-            .on_press(move |_| choose.call(here))
+            .toggled(*scope.read() == index)
+            .on_press(move |_| {
+                let mut scope = scope;
+                scope.set(index);
+            })
+            .into_element()
     };
-    HStack::new()
-        .spacing(SPACE_2)
+    let row = |with_label: bool, buttons: bool, with_save: bool| {
+        let save = save.clone();
+        let add = add.clone();
+        HStack::new()
+            .spacing(SPACE_2)
+            .width(Size::fill())
+            .cross_align(Alignment::Center)
+            .maybe_child(with_label.then(|| Text::new(search).font(FOOTNOTE)))
+            .children(match buttons {
+                true => vec![toggle(this.clone(), 0), toggle(here.clone(), 1)],
+                false => vec![
+                    PopUpButton::new(search, scope)
+                        .item(this.clone())
+                        .item(here.clone())
+                        .width(Size::px(popup_width))
+                        .into_element(),
+                ],
+            })
+            .child(rect().width(Size::flex(1.0)))
+            .maybe_child(
+                with_save.then(|| Button::new(tr!("search-save")).on_press(move |_| save.call(()))),
+            )
+            .child(symbol_button(tr!("criteria-add"), Symbol::Plus).on_press(move |_| add.call(())))
+            .into_element()
+    };
+    let full = search_width + button_width(&this) + button_width(&here) + 2.0 * SPACE_2;
+    let compact = search_width + popup_width + SPACE_2;
+    rect()
         .padding(Gaps::new(0.0, SPACE_4, 0.0, SPACE_4))
         .width(Size::fill())
         .height(Size::px(32.0))
-        .cross_align(Alignment::Center)
-        .child(Text::new(tr!("search-scope")).font(FOOTNOTE))
-        .child(scope(platform::this_computer_labels().0.to_string(), false))
-        .child(scope(
-            tr!("quoted", name = platform::display_name(folder)),
-            true,
-        ))
-        .child(rect().width(Size::flex(1.0)))
-        .child(Button::new(tr!("search-save")).on_press(move |_| save.call(())))
-        .child(symbol_button(tr!("criteria-add"), Symbol::Plus).on_press(move |_| add.call(())))
+        .center()
+        .child(
+            ViewThatFits::new(Axis::Horizontal)
+                .candidate(full + save_width + plus_width, row(true, true, true))
+                .candidate(compact + save_width + plus_width, row(true, false, true))
+                .candidate(compact + plus_width, row(true, false, false))
+                .candidate(0.0, row(false, false, false)),
+        )
         .into_element()
 }
+
+// The most room Finder gives its narrow scope pop-up (the max-width constraint in SearchScopeSlice.nib).
+const POPUP_MAX_WIDTH: f32 = 85.0;
 
 // Finder's round − and + of the scope bar and the rows: the symbol alone, the label for accessibility.
 fn symbol_button(label: &'static str, symbol: Symbol) -> Button {

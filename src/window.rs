@@ -359,6 +359,22 @@ impl Component for FinderWindow {
                 .peek()
                 .searches_folder(*previous_in_folder.peek())
         });
+        // The scope bar's buttons and its narrow pop-up: 0 This Mac, 1 the window's folder; a choice is also the previous scope.
+        let scope_choice = view_options::use_field(
+            search_in_folder,
+            move |chosen: &Option<bool>| {
+                usize::from(chosen.unwrap_or_else(|| {
+                    preferences
+                        .peek()
+                        .searches_folder(*previous_in_folder.peek())
+                }))
+            },
+            move |chosen, index| {
+                let mut previous = previous_in_folder;
+                previous.set(index == 1);
+                *chosen = Some(index == 1);
+            },
+        );
         let scope = match history.peek().current().as_local() {
             Some(folder) if in_folder && folder.is_dir() => folder.to_path_buf(),
             _ => platform::this_computer(),
@@ -2599,13 +2615,7 @@ impl Component for FinderWindow {
                         .width(Size::fill())
                         .child(bars::scope_bar(
                             &current,
-                            in_folder,
-                            Callback::new(move |here: bool| {
-                                let (mut chosen, mut previous) =
-                                    (search_in_folder, previous_in_folder);
-                                chosen.set(Some(here));
-                                previous.set(here);
-                            }),
+                            scope_choice,
                             Callback::new({
                                 let (text, scope) = (query.read().clone(), scope.clone());
                                 move |()| {
