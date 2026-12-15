@@ -124,7 +124,7 @@ pub fn parse(bytes: &[u8]) -> Option<Value> {
     let mut reader = Xml {
         text: &body[body.find('>')? + 1..],
     };
-    reader.value()
+    reader.value(0)
 }
 
 // A reader over the plist body: tags, text and self-closing tags, nothing else XML allows.
@@ -161,12 +161,16 @@ impl<'a> Xml<'a> {
         Some(text)
     }
 
-    fn value(&mut self) -> Option<Value> {
+    fn value(&mut self, depth: usize) -> Option<Value> {
         let (name, empty) = self.tag()?;
-        self.value_of(name, empty)
+        self.value_of(name, empty, depth)
     }
 
-    fn value_of(&mut self, name: &str, empty: bool) -> Option<Value> {
+    // `depth` stops a reply nested deep enough to overflow the stack.
+    fn value_of(&mut self, name: &str, empty: bool, depth: usize) -> Option<Value> {
+        if depth > 64 {
+            return None;
+        }
         let text = |me: &mut Self| match empty {
             true => Some(String::new()),
             false => me.text_until(name),
@@ -186,7 +190,7 @@ impl<'a> Xml<'a> {
                 loop {
                     match self.tag()? {
                         ("/array", _) => break Value::Array(items),
-                        (name, empty) => items.push(self.value_of(name, empty)?),
+                        (name, empty) => items.push(self.value_of(name, empty, depth + 1)?),
                     }
                 }
             }
@@ -197,9 +201,9 @@ impl<'a> Xml<'a> {
                         ("/dict", _) => break Value::Dict(pairs),
                         ("key", false) => {
                             let key = self.text_until("key")?;
-                            pairs.push((key, self.value()?));
+                            pairs.push((key, self.value(depth + 1)?));
                         }
-                        ("key", true) => pairs.push((String::new(), self.value()?)),
+                        ("key", true) => pairs.push((String::new(), self.value(depth + 1)?)),
                         _ => return None,
                     }
                 }
@@ -439,6 +443,18 @@ mod tests {
         assert_eq!(value.str("Value"), Some("7.1.2"));
         assert_eq!(value.data("Blob"), Some(&b"Line"[..]));
         assert_eq!(value.int("Free"), Some(-1));
+    }
+
+    #[test]
+    fn a_deeply_nested_reply_is_refused() {
+        let deep = format!(
+            "<plist version=\"1.0\">{}{}</plist>",
+            "<array>".repeat(100_000),
+            "</array>".repeat(100_000)
+        );
+        assert_eq!(parse(deep.as_bytes()), None);
+        let shallow = "<plist><array><array><true/></array></array></plist>";
+        assert!(parse(shallow.as_bytes()).is_some());
     }
 
     #[test]
