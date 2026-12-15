@@ -34,7 +34,7 @@ pub enum Event {
 }
 
 /// One framed request: header and XML plist.
-pub fn frame(tag: u32, message: &Value) -> Vec<u8> {
+fn frame(tag: u32, message: &Value) -> Vec<u8> {
     let body = plist::to_xml(message);
     let mut out = Vec::with_capacity(HEADER + body.len());
     for word in [
@@ -50,7 +50,7 @@ pub fn frame(tag: u32, message: &Value) -> Vec<u8> {
 }
 
 /// The body length a header announces; an error for a header that is not a plist message.
-pub fn body_length(header: &[u8; HEADER]) -> io::Result<usize> {
+fn body_length(header: &[u8; HEADER]) -> io::Result<usize> {
     let word = |i: usize| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap());
     let length = word(0) as usize;
     if word(1) != PLIST_VERSION
@@ -113,7 +113,7 @@ fn result(reply: &Value) -> io::Result<()> {
 }
 
 /// A device from usbmuxd's `Properties` (ListDevices) or an `Attached` message.
-pub fn device(message: &Value) -> Option<Device> {
+fn device(message: &Value) -> Option<Device> {
     let properties = message.get("Properties").unwrap_or(message);
     Some(Device {
         id: message

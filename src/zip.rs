@@ -378,7 +378,7 @@ fn central_directory(file: &mut (impl Read + Seek)) -> io::Result<Vec<Entry>> {
 }
 
 /// The path an entry name stands for inside the destination; none for a name that is absolute or climbs out with `..`.
-pub fn safe_name(name: &[u8]) -> Option<PathBuf> {
+fn safe_name(name: &[u8]) -> Option<PathBuf> {
     let path = Path::new(OsStr::from_bytes(name));
     let inside = path
         .components()

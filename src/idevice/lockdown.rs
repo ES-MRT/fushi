@@ -42,7 +42,7 @@ pub struct Lockdown {
 }
 
 /// One message: a 4-byte big-endian length, then an XML plist.
-pub fn frame(message: &Value) -> Vec<u8> {
+fn frame(message: &Value) -> Vec<u8> {
     let body = plist::to_xml(message);
     let mut out = (body.len() as u32).to_be_bytes().to_vec();
     out.extend(body);
@@ -50,7 +50,7 @@ pub fn frame(message: &Value) -> Vec<u8> {
 }
 
 /// A request as lockdownd wants it: `Label`, `Request`, then the fields.
-pub fn request(kind: &str, fields: Vec<(String, Value)>) -> Value {
+fn request(kind: &str, fields: Vec<(String, Value)>) -> Value {
     let mut pairs = vec![
         ("Label".to_owned(), Value::from(LABEL)),
         ("Request".to_owned(), Value::from(kind)),
@@ -60,7 +60,7 @@ pub fn request(kind: &str, fields: Vec<(String, Value)>) -> Value {
 }
 
 /// The reply, or its `Error` as a `Refused`.
-pub fn checked(reply: Value) -> io::Result<Value> {
+fn checked(reply: Value) -> io::Result<Value> {
     match reply.str("Error") {
         Some(code) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -85,7 +85,7 @@ impl Lockdown {
     }
 
     /// Sends one request and reads its reply.
-    pub fn request(&mut self, kind: &str, fields: Vec<(String, Value)>) -> io::Result<Value> {
+    fn request(&mut self, kind: &str, fields: Vec<(String, Value)>) -> io::Result<Value> {
         self.stream.write_all(&frame(&request(kind, fields)))?;
         let mut length = [0; 4];
         self.stream.read_exact(&mut length)?;

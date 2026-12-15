@@ -69,7 +69,7 @@ pub struct Afc<S> {
 }
 
 /// One request packet: header, the operation's fields, and the data that follows them.
-pub fn packet(number: u64, operation: u64, fields: &[u8], data: &[u8]) -> Vec<u8> {
+fn packet(number: u64, operation: u64, fields: &[u8], data: &[u8]) -> Vec<u8> {
     let this = (HEADER + fields.len()) as u64;
     let mut out = MAGIC.to_vec();
     for word in [this + data.len() as u64, this, number, operation] {
@@ -87,7 +87,7 @@ fn path_field(path: &str) -> Vec<u8> {
 }
 
 /// NUL-separated strings, as ReadDir and the info replies carry them.
-pub fn strings(data: &[u8]) -> Vec<String> {
+fn strings(data: &[u8]) -> Vec<String> {
     data.split(|b| *b == 0)
         .filter(|part| !part.is_empty())
         .map(|part| String::from_utf8_lossy(part).into_owned())
@@ -95,7 +95,7 @@ pub fn strings(data: &[u8]) -> Vec<String> {
 }
 
 /// `key\0value\0` pairs.
-pub fn pairs(data: &[u8]) -> HashMap<String, String> {
+fn pairs(data: &[u8]) -> HashMap<String, String> {
     let list = strings(data);
     list.chunks(2)
         .filter_map(|pair| Some((pair.first()?.clone(), pair.get(1)?.clone())))
@@ -103,7 +103,7 @@ pub fn pairs(data: &[u8]) -> HashMap<String, String> {
 }
 
 /// GetFileInfo's pairs as an `Info`.
-pub fn info(pairs: &HashMap<String, String>) -> Info {
+fn info(pairs: &HashMap<String, String>) -> Info {
     let number = |key: &str| pairs.get(key).and_then(|value| value.parse::<u64>().ok());
     let kind = pairs.get("st_ifmt").map(String::as_str);
     Info {

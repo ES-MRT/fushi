@@ -174,7 +174,7 @@ fn remaining(done: u64, total: u64, elapsed: Duration) -> Option<Duration> {
 }
 
 /// Finder's rounded time left (U20–U26).
-pub fn time_left(left: Duration) -> String {
+fn time_left(left: Duration) -> String {
     let seconds = left.as_secs();
     match seconds {
         // Finder reads «Menos de un minuto» (U22) even with seconds left.

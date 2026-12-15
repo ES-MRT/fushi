@@ -334,14 +334,14 @@ pub fn use_shown_list_columns(options: impl Fn() -> Options + 'static) -> ListCo
 }
 
 /// The list columns `shown` hides, as BK's `Table::column_customization` keeps them.
-pub fn hidden_columns(shown: u16) -> Vec<usize> {
+fn hidden_columns(shown: u16) -> Vec<usize> {
     (1..LIST_COLUMNS)
         .filter(|column| shown & (1 << column) == 0)
         .collect()
 }
 
 /// The mask of the list columns shown when `hidden` are hidden.
-pub fn shown_mask(hidden: &[usize]) -> u16 {
+fn shown_mask(hidden: &[usize]) -> u16 {
     (1..LIST_COLUMNS)
         .filter(|column| !hidden.contains(column))
         .fold(0, |shown, column| shown | (1 << column))

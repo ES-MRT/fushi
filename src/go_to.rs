@@ -79,7 +79,7 @@ fn home_of(user: &str) -> Option<PathBuf> {
 
 /// The folders that complete `typed`: inside the folder before its last "/", those whose name starts with what follows,
 /// ignoring case, hidden ones only when that starts with "."; in Finder's name order.
-pub fn completions(typed: &str, home: &Path, current: &Path) -> Vec<PathBuf> {
+fn completions(typed: &str, home: &Path, current: &Path) -> Vec<PathBuf> {
     let cut = typed.rfind('/').map_or(0, |slash| slash + 1);
     let (folder, prefix) = typed.split_at(cut);
     let base = resolve(folder, home, current);
@@ -131,7 +131,7 @@ pub fn complete(typed: &str, completions: &[PathBuf]) -> Option<String> {
 /// A path as a row of Finder's panel: its names, the leading ones cut to one length until the row holds `room`
 /// characters, then the folder before the last name, which ends in "…"; the last name stays whole.
 // shortcut: counts characters, not drawn widths; upgrade when BK measures text for an app.
-pub fn breadcrumb(path: &Path, room: usize) -> Vec<String> {
+fn breadcrumb(path: &Path, room: usize) -> Vec<String> {
     let mut names: Vec<String> = path
         .components()
         .filter_map(|part| match part {

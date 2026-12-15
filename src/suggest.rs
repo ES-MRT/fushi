@@ -95,7 +95,7 @@ pub fn title(text: &str, extension: &str) -> Option<String> {
 
 /// The next name of the folder's commonest numbered series with `extension`: «Informe 3.txt» after «Informe 1.txt»
 /// and «Informe 2.txt», its digits padded as theirs.
-pub fn next_in_series(siblings: &[String], extension: &str) -> Option<String> {
+fn next_in_series(siblings: &[String], extension: &str) -> Option<String> {
     let mut series: Vec<(String, u64, usize, usize)> = Vec::new();
     for sibling in siblings {
         let Some(stem) = sibling

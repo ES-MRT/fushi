@@ -73,7 +73,7 @@ impl Database {
     }
 
     /// Adds a `globs2` file (`weight:type:pattern[:flags]`); a `__NOGLOBS__` line drops the type's earlier globs.
-    pub fn add_globs2(&mut self, contents: &str) {
+    fn add_globs2(&mut self, contents: &str) {
         self.glob_index = OnceLock::new();
         let start = self.globs.len();
         let mut seen = std::collections::HashSet::new();
@@ -121,7 +121,7 @@ impl Database {
     }
 
     /// Adds a binary `magic` file (spec section "The magic files").
-    pub fn add_magic(&mut self, data: &[u8]) {
+    fn add_magic(&mut self, data: &[u8]) {
         let Some(mut rest) = data.strip_prefix(b"MIME-Magic\0\n") else {
             return;
         };
@@ -247,7 +247,7 @@ impl Database {
     }
 
     /// The highest-priority magic type whose rules match `data`.
-    pub fn by_data(&self, data: &[u8]) -> Option<&str> {
+    fn by_data(&self, data: &[u8]) -> Option<&str> {
         self.magic
             .iter()
             .find(|magic| level(&magic.rules, data))

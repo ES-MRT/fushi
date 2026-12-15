@@ -116,7 +116,7 @@ const ACCOUNT_SYMBOLS: [Symbol; 3] = [
 ];
 
 /// `mode` with the read and write bits of the triplet `shift` bits up set to `privilege`; execute bits stay.
-pub fn with_privilege(mode: u32, shift: u32, privilege: Privilege) -> u32 {
+fn with_privilege(mode: u32, shift: u32, privilege: Privilege) -> u32 {
     let bits = match privilege {
         Privilege::ReadWrite => 0o6,
         Privilege::ReadOnly => 0o4,
@@ -142,7 +142,7 @@ pub fn privilege(mode: u32, shift: u32) -> Privilege {
 }
 
 /// The triplet that applies to the user, in POSIX order: the owner's, else a group of theirs, else everyone's.
-pub fn own_shift(owner: u32, group: u32, user: u32, groups: &[u32]) -> u32 {
+fn own_shift(owner: u32, group: u32, user: u32, groups: &[u32]) -> u32 {
     if user == owner {
         6
     } else if groups.contains(&group) {
