@@ -206,6 +206,13 @@ fn date(field: DateField, value: &str, today: i64) -> Option<Criterion> {
             None => (civil_day(day)?, None),
         },
     };
+    // A week, month or year with no sign means all of it so far, not its first day.
+    let comparison = match (comparison, &time) {
+        (Comparison::On, Some(Time::ThisWeek(_) | Time::ThisMonth(_) | Time::ThisYear(_))) => {
+            Comparison::OnOrAfter
+        }
+        _ => comparison,
+    };
     Some(Criterion::Date(field, comparison, day, time))
 }
 
@@ -680,6 +687,10 @@ mod tests {
         assert_eq!(
             day("created:>=thisweek", "2027-01-14"),
             ("2027-01-11".into(), week.1)
+        );
+        assert_eq!(
+            day("created:thisweek", "2027-01-14"),
+            ("2027-01-11".into(), Some(Time::ThisWeek(0)))
         );
         assert_eq!(
             day("modified:>=thismonth", "2027-01-14"),
