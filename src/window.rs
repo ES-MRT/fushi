@@ -407,7 +407,7 @@ impl Component for FinderWindow {
             all_tags || all_kinds,
         );
         let volumes = crate::live::use_volumes();
-        let phones = crate::live::use_phones();
+        let phones = crate::live::use_phones(preferences.read().sidebar_ios_devices);
         let silent = crate::live::use_silent_volumes(&volumes.read());
         let network = crate::live::use_network_items(
             *history.read().current() == Location::Network,

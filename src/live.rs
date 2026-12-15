@@ -99,13 +99,29 @@ pub fn use_applications(shown: bool, revision: u64) -> State<Vec<PathBuf>> {
     })
 }
 
-/// The iOS devices on USB, kept current by usbmuxd's attach and detach messages while the component lives.
-pub fn use_phones() -> State<Vec<Phone>> {
-    let handle = use_hook(|| Rc::new(RefCell::new(None::<idevice::Watch>)));
+/// The iOS devices on USB, kept current by usbmuxd's attach and detach messages while the component lives and `shown`
+/// holds; none while it does not, so Fushi talks to no device the person chose not to see.
+pub fn use_phones(shown: bool) -> State<Vec<Phone>> {
+    type Slot = (Option<Arc<Publisher<Vec<Phone>>>>, Option<idevice::Watch>);
+    let handle = use_hook(|| Rc::new(RefCell::new(Slot::default())));
     let slot = handle.clone();
-    use_published(Vec::new(), move |publisher| {
-        *slot.borrow_mut() = Some(idevice::watch(move |phones| publisher.send(phones)));
-    })
+    let phones = use_published(Vec::new(), move |publisher| {
+        slot.borrow_mut().0 = Some(Arc::new(publisher));
+    });
+    let mut held = handle.borrow_mut();
+    let (publisher, watch) = &mut *held;
+    match (shown, watch.is_some(), publisher) {
+        (true, false, Some(publisher)) => {
+            let publisher = publisher.clone();
+            *watch = Some(idevice::watch(move |phones| publisher.send(phones)));
+        }
+        (false, true, Some(publisher)) => {
+            *watch = None;
+            publisher.send(Vec::new());
+        }
+        _ => {}
+    }
+    phones
 }
 
 /// A folder on an iOS device as a window shows it: its items, or why they cannot be read.

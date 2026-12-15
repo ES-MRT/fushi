@@ -21,7 +21,7 @@ const GLYPH: f32 = 64.0;
 
 impl Component for DevicePageWindow {
     fn render(&self) -> impl IntoElement {
-        let phones = crate::live::use_phones();
+        let phones = crate::live::use_phones(true);
         let phone = phones
             .read()
             .iter()
