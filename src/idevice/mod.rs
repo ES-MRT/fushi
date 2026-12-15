@@ -244,14 +244,27 @@ fn watch_usbmuxd() {
     }
 }
 
-// Describes `device` while it stays attached.
+// Describes `device`, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
+// attached: a locked device shows its files once the person unlocks it.
 fn keep_described(device: usbmux::Device) {
-    let phone = describe(&device);
-    let mut registry = lock(registry());
-    if registry.attached.contains(&device.id) {
-        registry.phones.retain(|known| known.udid != phone.udid);
-        registry.phones.push(phone);
-        publish(&mut registry);
+    loop {
+        let phone = describe(&device);
+        let waiting = matches!(phone.access, Access::Locked | Access::NotTrusted);
+        {
+            let mut registry = lock(registry());
+            if !registry.attached.contains(&device.id) {
+                return;
+            }
+            if !registry.phones.contains(&phone) {
+                registry.phones.retain(|known| known.udid != phone.udid);
+                registry.phones.push(phone);
+                publish(&mut registry);
+            }
+        }
+        if !waiting {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(3));
     }
 }
 

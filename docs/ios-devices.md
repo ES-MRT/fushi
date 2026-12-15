@@ -68,8 +68,10 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    test below.
 6. **The registry** (`idevice/mod.rs`). One thread listens to usbmuxd and
    describes each device as it attaches: its name and kind, and whether it
-   can be read (`Access`: ready, not trusted, locked, disconnected). One AFC
-   connection per device is kept and reopened after an error.
+   can be read (`Access`: ready, not trusted, locked, disconnected). A locked
+   or untrusted device is described again every 3 seconds until it can be
+   read. One AFC connection per device is kept for browsing and reopened after
+   an error; a copy opens its own.
 
 ## What the window does
 
