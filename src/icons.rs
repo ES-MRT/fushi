@@ -133,10 +133,10 @@ fn tag_row_icon(name: &str) -> Bytes {
             .map(|(_, color)| *color)
     });
     let (fill, stroke) = match color {
-        Some(color) => (crate::settings::hex(color.rim()), "none".to_owned()),
+        Some(color) => (bk::color_picker::hex(color.rim()), "none".to_owned()),
         None => (
             "none".to_owned(),
-            crate::settings::hex(TagColor::Gray.rim()),
+            bk::color_picker::hex(TagColor::Gray.rim()),
         ),
     };
     Bytes::from(format!(

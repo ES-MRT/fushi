@@ -850,17 +850,6 @@ fn row_boundary(y: f32, rows: usize) -> usize {
     ((y / TAG_ROW).round().max(0.0) as usize).min(rows)
 }
 
-/// `color` as `#rrggbb`, for an SVG.
-pub fn hex(color: Rgba) -> String {
-    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        channel(color.r),
-        channel(color.g),
-        channel(color.b)
-    )
-}
-
 // An SVG, so lists that tint their icons keep the color: Finder's dot with its 1-point rim, or a ring without a color.
 pub fn tag_dot(color: Option<TagColor>, diameter: f32) -> Image {
     let radius = (diameter - 1.0) / 2.0;
@@ -868,8 +857,8 @@ pub fn tag_dot(color: Option<TagColor>, diameter: f32) -> Image {
         Some(color) => Image::data(
             format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="{radius}" fill="{}" stroke="{}" stroke-width="1"/></svg>"#,
-                hex(color.rgba()),
-                hex(color.rim()),
+                bk::color_picker::hex(color.rgba()),
+                bk::color_picker::hex(color.rim()),
             )
             .into_bytes(),
         ),
