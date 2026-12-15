@@ -38,9 +38,25 @@ use crate::window::home;
 
 /// A text file, lossy: freedesktop files are UTF-8, but one bad byte must not hide the whole file.
 fn read_text(path: &Path) -> Option<String> {
-    fs::read(path)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    read_small(path, TEXT_BYTES).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+const TEXT_BYTES: u64 = 16 << 20;
+const ICON_BYTES: u64 = 8 << 20;
+
+// A regular file of at most `limit` bytes: a launcher or `.directory` in a browsed folder may be, or name, a FIFO that
+// would block the UI thread, a device that never ends, or a huge file.
+fn read_small(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn languages() -> Vec<String> {
@@ -705,7 +721,7 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
             .as_ref()
             .filter(|icon| Path::new(icon).is_absolute())
         {
-            return fs::read(icon).ok();
+            return read_small(Path::new(icon), ICON_BYTES);
         }
         // The app's own icon in every theme before the generic app's, which the user's theme may have.
         let mut icons = lock(&ICONS);
@@ -732,7 +748,7 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         });
     }
     let names = match path.is_dir().then(|| directory_icon(path)).flatten() {
-        Some(icon) if icon.contains('/') => return fs::read(path.join(icon)).ok(),
+        Some(icon) if icon.contains('/') => return read_small(&path.join(icon), ICON_BYTES),
         Some(icon) => [icon].into_iter().chain(icon_names(path)).collect(),
         None => icon_names(path),
     };
@@ -2053,6 +2069,26 @@ pub fn set_attribute(path: &Path, name: &str, value: &[u8]) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_reads_refuse_what_is_not_a_small_regular_file() {
+        let dir = env::temp_dir().join(format!("fushi-read-small-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.desktop");
+        fs::write(&file, b"[Desktop Entry]").unwrap();
+        assert_eq!(
+            read_small(&file, 15).as_deref(),
+            Some(&b"[Desktop Entry]"[..])
+        );
+        assert_eq!(read_small(&file, 14), None);
+        let fifo = dir.join("trap.desktop");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_small(&fifo, 15), None);
+        assert_eq!(read_small(Path::new("/dev/zero"), 15), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_folders_icon_name_and_image_round_trip_through_its_directory_file() {
