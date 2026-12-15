@@ -1,15 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
   <!-- Flat render of data/icons/Fushi.icon in its default appearance, for icon themes that cannot read layered icons -->
   <defs>
     <linearGradient id="base" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff542b"/><stop offset="1" stop-color="#f04146"/></linearGradient>
     <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fefefe"/><stop offset="1" stop-color="#ffe5e3"/></linearGradient>
     <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
-    <clipPath id="plate"><path d="M0 739L0 285C0 135 112 0 285 0L739 0C912 0 1024 135 1024 285L1024 739C1024 889 912 1024 739 1024L285 1024C112 1024 0 889 0 739Z"/></clipPath>
+    <path id="body" d="M404.6 0L619.4 0C735.9 0 794.1 0 856.8 19.8C925.3 44.8 979.2 98.7 1004.2 167.2C1024 229.9 1024 288.1 1024 404.6L1024 619.4C1024 735.9 1024 794.1 1004.2 856.8C979.2 925.3 925.3 979.2 856.8 1004.2C794.1 1024 735.9 1024 619.4 1024L404.6 1024C288.1 1024 229.9 1024 167.2 1004.2C98.7 979.2 44.8 925.3 19.8 856.8C0 794.1 0 735.9 0 619.4L0 404.6C0 288.1 0 229.9 19.8 167.2C44.8 98.7 98.7 44.8 167.2 19.8C229.9 0 288.1 0 404.6 0Z"/>
+    <clipPath id="plate"><use xlink:href="#body"/></clipPath>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.15" stop-color="#fff" stop-opacity="0"/><stop offset="0.85" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient>
+    <filter id="mark-shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="9"/></filter>
   </defs>
+  <!-- On the 1024 grid like a macOS 27 icon: an 824 body from 100. The shadow under it is the Dock's (bk's app_icon plate). -->
+  <g transform="matrix(0.8047 0 0 0.8047 100 100)">
   <g clip-path="url(#plate)">
     <rect width="1024" height="1024" fill="url(#base)"/>
     <path d="M528 64 L710.6 64 C862 64 960 182.1 960 313.4 L960 710.6 C960 841.9 862 960 710.6 960 L636 960 Q560 960 560 884 L560 344 Q560 290 506 290 Q452 290 452 236 L452 140 Q452 64 528 64Z" fill="#000" opacity="0.18" transform="translate(0 14)" filter="url(#shadow)"/>
     <path d="M528 64 L710.6 64 C862 64 960 182.1 960 313.4 L960 710.6 C960 841.9 862 960 710.6 960 L636 960 Q560 960 560 884 L560 344 Q560 290 506 290 Q452 290 452 236 L452 140 Q452 64 528 64Z" fill="url(#card)"/>
+    <path d="M528 64 L710.6 64 C862 64 960 182.1 960 313.4 L960 710.6 C960 841.9 862 960 710.6 960 L636 960 Q560 960 560 884 L560 344 Q560 290 506 290 Q452 290 452 236 L452 140 Q452 64 528 64Z" fill="none" stroke="url(#edge)" stroke-width="8" stroke-opacity="0.9"/>
     <defs><clipPath id="off-card"><path clip-rule="evenodd" d="M0 0H1024V1024H0Z M528 64 L710.6 64 C862 64 960 182.1 960 313.4 L960 710.6 C960 841.9 862 960 710.6 960 L636 960 Q560 960 560 884 L560 344 Q560 290 506 290 Q452 290 452 236 L452 140 Q452 64 528 64Z"/></clipPath></defs><g clip-path="url(#off-card)">
     <rect x="310.5" y="369" width="39" height="102.6" rx="19.5" fill="#141417"/><line x1="276" y1="342" x2="384" y2="342" stroke="#141417" stroke-width="37" stroke-linecap="round"/>
     <path d="M290 690 L590 690 A408 408 0 0 0 857.6 590" stroke="#141417" stroke-width="37" stroke-linecap="round" fill="none"/>
@@ -17,9 +23,13 @@
 </g>
     <path d="M515.0 134.9 L516.8 144.3 L518.5 153.8 L520.3 163.2 L522.0 172.6 L523.8 182.1 L525.5 191.5 L527.3 200.9 L529.0 210.4 L530.8 219.8 L532.5 229.2 L534.3 238.7 L536.0 248.1 L540.0 247.9 L540.7 238.3 L541.5 228.8 L542.2 219.2 L543.0 209.6 L543.7 200.1 L544.5 190.5 L545.2 180.9 L546.0 171.4 L546.7 161.8 L547.5 152.2 L548.2 142.7 L549.0 133.1 A17.0 17.0 0 0 1 515.0 134.9Z" fill="#141417"/><path d="M588.0 151.8 L590.3 156.2 L592.4 160.3 L594.3 164.5 L596.0 168.6 L597.6 172.8 L599.1 177.0 L600.4 181.2 L601.5 185.5 L602.5 189.7 L603.4 194.0 L604.0 198.3 L604.6 202.7 L605.0 207.0 L605.2 211.4 L605.2 215.9 L605.1 220.3 L604.8 224.8 L604.4 229.3 L603.8 233.9 L603.0 238.5 L602.1 243.1 L601.0 247.7 L599.7 252.4 L598.2 257.2 L601.8 258.8 L604.5 254.6 L607.0 250.2 L609.4 245.8 L611.6 241.3 L613.7 236.8 L615.6 232.2 L617.3 227.5 L618.9 222.8 L620.3 218.0 L621.5 213.2 L622.5 208.3 L623.4 203.3 L624.1 198.3 L624.6 193.3 L625.0 188.1 L625.1 183.0 L625.1 177.8 L624.9 172.5 L624.5 167.2 L624.0 161.8 L623.2 156.4 L622.3 151.0 L621.2 145.5 L620.0 140.2 A17.0 17.0 0 0 1 588.0 151.8Z" fill="#141417"/><path d="M906.0 645.7 L903.9 654.3 L901.8 662.8 L899.7 671.3 L897.6 679.9 L895.5 688.4 L893.4 697.0 L891.4 705.5 L889.4 714.1 L887.4 722.6 L885.4 731.2 L883.5 739.8 L882.4 745.4 L878.3 749.4 L872.8 756.0 L867.3 762.7 L861.9 769.4 L856.5 776.1 L851.2 782.9 L845.9 789.7 L840.7 796.5 L835.5 803.3 L830.3 810.2 L825.2 817.2 L823.6 820.6 L816.8 823.3 L806.9 828.0 L796.9 832.9 L787.1 837.8 L777.2 842.9 L767.4 848.0 L757.7 853.2 L748.0 858.4 L738.3 863.8 L728.6 869.2 L719.0 874.6 L710.4 879.8 L705.1 881.3 L698.2 883.3 L691.3 885.3 L684.5 887.4 L677.6 889.4 L670.8 891.5 L663.9 893.5 L657.0 895.6 L650.2 897.7 L643.3 899.8 L636.5 901.9 L629.6 904.0 L630.4 908.0 L637.5 907.4 L644.7 906.8 L651.8 906.3 L659.0 905.7 L666.1 905.1 L673.2 904.5 L680.4 903.9 L687.5 903.3 L694.7 902.7 L701.8 902.0 L708.9 901.3 L717.6 900.2 L729.0 896.0 L739.4 892.2 L749.7 888.2 L760.0 884.2 L770.3 880.2 L780.6 876.0 L790.8 871.8 L800.9 867.5 L811.1 863.1 L821.1 858.6 L831.2 854.1 L844.4 847.4 L852.8 836.8 L857.7 829.8 L862.5 822.7 L867.3 815.5 L872.1 808.3 L876.8 801.1 L881.5 793.9 L886.1 786.6 L890.7 779.3 L895.2 772.0 L899.7 764.6 L905.6 754.6 L906.8 742.9 L907.2 734.1 L907.6 725.4 L908.0 716.6 L908.3 707.8 L908.6 699.0 L908.9 690.2 L909.1 681.4 L909.3 672.7 L909.6 663.9 L909.8 655.1 L910.0 646.3 A2.0 2.0 0 0 1 906.0 645.7Z" fill="#141417"/>
     <defs><clipPath id="card-clip"><path d="M528 64 L710.6 64 C862 64 960 182.1 960 313.4 L960 710.6 C960 841.9 862 960 710.6 960 L636 960 Q560 960 560 884 L560 344 Q560 290 506 290 Q452 290 452 236 L452 140 Q452 64 528 64Z"/></clipPath></defs><g clip-path="url(#card-clip)">
+      <g opacity="0.22" filter="url(#mark-shadow)" transform="translate(0 12)"><rect x="726.5" y="369" width="39" height="102.6" rx="19.5" fill="#141417"/><line x1="662" y1="344" x2="818" y2="312" stroke="#141417" stroke-width="37" stroke-linecap="round"/>
+      
+      <path d="M290 690 L590 690 A408 408 0 0 0 857.6 590" stroke="#141417" stroke-width="37" stroke-linecap="round" fill="none"/></g>
       <rect x="726.5" y="369" width="39" height="102.6" rx="19.5" fill="#141417"/><line x1="662" y1="344" x2="818" y2="312" stroke="#141417" stroke-width="37" stroke-linecap="round"/>
       
       <path d="M290 690 L590 690 A408 408 0 0 0 857.6 590" stroke="#141417" stroke-width="37" stroke-linecap="round" fill="none"/>
 </g>
+  </g>
   </g>
 </svg>
