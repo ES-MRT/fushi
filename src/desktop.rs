@@ -37,14 +37,19 @@ pub fn on_screen((column, row): (f32, f32), columns: usize) -> (f32, f32) {
     ((columns.max(1) - 1) as f32 - column, row)
 }
 
-/// Every one of `names` in `positions`: a name without a cell takes the next free one in Finder's order, `rows` to a
-/// column.
-pub fn fill(positions: &Positions, names: &[String], rows: usize) -> Positions {
+/// Every one of `names` in `positions`: a name without a cell, or with one past the `columns` × `rows` grid of a
+/// smaller screen, takes the next free one in Finder's order, `rows` to a column.
+pub fn fill(positions: &Positions, names: &[String], rows: usize, columns: usize) -> Positions {
     let rows = rows.max(1);
     let grid_cell = |(column, row): (f32, f32)| (column.round() as i64, row.round() as i64);
+    let fits = |cell: (f32, f32)| {
+        let (column, row) = grid_cell(cell);
+        column < columns.max(1) as i64 && row < rows as i64
+    };
     let mut filled: Positions = names
         .iter()
         .filter_map(|name| Some((name.clone(), *positions.get(name)?)))
+        .filter(|(_, cell)| fits(*cell))
         .collect();
     let mut taken: HashSet<_> = filled.values().copied().map(grid_cell).collect();
     let mut next = 0;
@@ -83,7 +88,7 @@ mod tests {
 
     #[test]
     fn new_items_fill_down_the_rightmost_column_then_leftward() {
-        let filled = fill(&Positions::new(), &names(&["a", "b", "c"]), 2);
+        let filled = fill(&Positions::new(), &names(&["a", "b", "c"]), 2, 4);
         assert_eq!(filled["a"], (0.0, 0.0));
         assert_eq!(filled["b"], (0.0, 1.0));
         assert_eq!(filled["c"], (1.0, 0.0));
@@ -92,10 +97,18 @@ mod tests {
     #[test]
     fn a_new_item_skips_the_cells_others_keep_and_drops_names_gone() {
         let stored = Positions::from([("kept".into(), (0.0, 0.0)), ("gone".into(), (0.0, 1.0))]);
-        let filled = fill(&stored, &names(&["kept", "new"]), 3);
+        let filled = fill(&stored, &names(&["kept", "new"]), 3, 4);
         assert_eq!(filled.len(), 2);
         assert_eq!(filled["kept"], (0.0, 0.0));
         assert_eq!(filled["new"], (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_cell_past_a_smaller_screen_takes_a_free_one() {
+        let stored = Positions::from([("far".into(), (14.0, 0.0)), ("low".into(), (0.0, 9.0))]);
+        let filled = fill(&stored, &names(&["far", "low"]), 3, 10);
+        assert_eq!(filled["far"], (0.0, 0.0));
+        assert_eq!(filled["low"], (0.0, 1.0));
     }
 
     #[test]

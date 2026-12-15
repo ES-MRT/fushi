@@ -2591,7 +2591,7 @@ impl Component for FinderWindow {
                     Some((columns, rows, _)) => {
                         let names: Vec<String> =
                             items.read().iter().map(views::position_key).collect();
-                        desktop::fill(&stored, &names, rows)
+                        desktop::fill(&stored, &names, rows, columns)
                             .into_iter()
                             .map(|(name, cell)| (name, desktop::on_screen(cell, columns)))
                             .collect()
