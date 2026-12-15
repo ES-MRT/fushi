@@ -1704,6 +1704,15 @@ pub fn backups_dir() -> PathBuf {
     data_home().join("fushi").join("backups")
 }
 
+/// Where files opened from an iOS device are copied: `$XDG_CACHE_HOME/fushi/opened`, on disk rather than in the
+/// runtime dir's RAM, as a video can be large (docs/ios-devices.md).
+pub fn opened_dir() -> PathBuf {
+    ctappearance::xdg::cache_home()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("fushi")
+        .join("opened")
+}
+
 /// Linux has no hidden-extension flag (docs/linux-integration.md §10): every name shows its extension.
 pub fn show_all_extensions(_on: bool) {}
 

@@ -91,6 +91,7 @@ fn main() -> Result<(), RunError> {
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
     }
+    std::thread::spawn(idevice::clean_opened);
     let app = Application::new(ID)
         .theme(Theme::tengen().style(IconButtonStyle::bordered))
         .window("Fushi", || FinderWindow(None))

@@ -842,6 +842,12 @@ pub fn saved_searches_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Saved Searches")
 }
 
+/// Where files opened from an iOS device are copied: Fushi's folder in `~/Library/Caches` (docs/ios-devices.md).
+pub fn opened_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join("Library/Caches/org.malaysia.Fushi/Opened")
+}
+
 /// Where Fushi keeps iOS device backups: its own folder, never Finder's MobileSync (docs/ios-devices.md).
 pub fn backups_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())

@@ -4968,21 +4968,13 @@ impl Files {
         true
     }
 
-    /// Opens a file on an iOS device: copied into a temporary folder of its own, then opened from there, as apps read
-    /// only local files.
+    /// Opens a file on an iOS device: copied into a folder of its own (`idevice::opened_folder`), then opened from there.
     fn open_from_device(self, item: Location) {
         let Some((udid, path)) = item.on_device().map(|(udid, path)| (udid.to_owned(), path))
         else {
             return;
         };
         let name = item.file_name().unwrap_or_default();
-        let folder = std::env::temp_dir().join(format!(
-            "fushi-device-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos())
-        ));
         let title = tr!(
             "copying-items",
             count = 1,
@@ -4990,17 +4982,13 @@ impl Files {
             folder = name.clone()
         );
         self.background(title, PathBuf::from(item.to_uri()), move |job| {
-            let target = folder.join(&name);
-            // Only its owner may read the copy: on Linux the temporary folder is shared by every user.
-            let private = {
-                use std::os::unix::fs::DirBuilderExt;
-                fs::DirBuilder::new().mode(0o700).create(&folder)
-            };
-            let opened = private.and_then(|()| {
+            let opened = crate::idevice::opened_folder().and_then(|folder| {
+                let target = folder.join(&name);
                 crate::idevice::copy_out(&udid, &path, &target, &mut |_| !job.stopped())
+                    .map(|_| target)
             });
             match opened {
-                Ok(_) => {
+                Ok(target) => {
                     platform::open(&target);
                     Finished::Step(Step::default(), None)
                 }

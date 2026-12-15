@@ -25,7 +25,8 @@ mod wifi;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -627,6 +628,60 @@ fn nested(error: io::Error) -> io::Error {
     }
 }
 
+/// A new owner-only folder for one file opened from a device, inside this process's folder of `platform::opened_dir`:
+/// apps read only local files, and the copy goes when Fushi quits or, if it was killed, when it next starts.
+pub fn opened_folder() -> io::Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let folder = own_opened_folder().join(stamp.to_string());
+    // Only its owner may read the copy: a shared cache would show the photos to other users.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    Ok(folder)
+}
+
+fn own_opened_folder() -> PathBuf {
+    crate::platform::opened_dir().join(std::process::id().to_string())
+}
+
+/// Removes the opened copies of Fushi processes that ended, then those of this one when it exits. Fushi cannot know
+/// when the app it opened a copy with closes it, so it deletes the copy on quit, as Mail's «Remove unedited
+/// downloads: When Mail Quits» (docs/ios-devices.md).
+pub fn clean_opened() {
+    sweep_opened(&crate::platform::opened_dir(), alive);
+    extern "C" fn remove_own() {
+        let _ = fs::remove_dir_all(own_opened_folder());
+    }
+    // SAFETY: `remove_own` is a plain function that touches only its own folder and never unwinds past `exit`.
+    unsafe { libc::atexit(remove_own) };
+}
+
+// Each folder in `root` named by the id of a process `alive` says has ended goes, with its copies.
+fn sweep_opened(root: &Path, alive: impl Fn(u32) -> bool) {
+    let Ok(folders) = fs::read_dir(root) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let ended = folder
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .is_some_and(|process| !alive(process));
+        if ended {
+            let _ = fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
+fn alive(process: u32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists; nothing is sent.
+    let found = unsafe { libc::kill(process as libc::pid_t, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// The total size of `path` on the device, for a copy's progress.
 pub fn size(udid: &str, path: &str) -> io::Result<u64> {
     let found = info(udid, path)?;
@@ -680,6 +735,23 @@ mod tests {
         );
         assert!(placed.is_err());
         assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn the_sweep_removes_only_the_copies_of_ended_processes() {
+        let root = std::env::temp_dir().join(format!("fushi-sweep-{}", std::process::id()));
+        for name in ["10", "20", "notes"] {
+            fs::create_dir_all(root.join(name).join("1")).unwrap();
+            fs::write(root.join(name).join("1/IMG_0001.JPG"), b"x").unwrap();
+        }
+        sweep_opened(&root, |process| process == 20);
+        let left: std::collections::BTreeSet<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["20".to_owned(), "notes".to_owned()].into());
+        assert!(alive(std::process::id()));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
