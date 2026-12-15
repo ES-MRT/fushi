@@ -4949,7 +4949,12 @@ impl Files {
         );
         self.background(title, PathBuf::from(item.to_uri()), move |job| {
             let target = folder.join(&name);
-            let opened = fs::create_dir_all(&folder).and_then(|()| {
+            // Only its owner may read the copy: on Linux the temporary folder is shared by every user.
+            let private = {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&folder)
+            };
+            let opened = private.and_then(|()| {
                 crate::idevice::copy_out(&udid, &path, &target, &mut |_| !job.stopped())
             });
             match opened {
