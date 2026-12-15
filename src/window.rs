@@ -4391,12 +4391,13 @@ impl Files {
             .first()
             .map(|(path, _)| platform::display_name(path))
             .unwrap_or_default();
-        let refused = planned.iter().any(|(from, name)| {
-            let changes = from
-                .file_name()
-                .is_some_and(|old| old.to_string_lossy() != name.as_str());
-            changes && (name.is_empty() || ops::refusal(name).is_some())
-        });
+        let refused = batch_rename::clashes(&planned)
+            || planned.iter().any(|(from, name)| {
+                let changes = from
+                    .file_name()
+                    .is_some_and(|old| old.to_string_lossy() != name.as_str());
+                changes && (name.is_empty() || ops::refusal(name).is_some())
+            });
         let mut error = refused.then(|| {
             let refused = io::ErrorKind::InvalidInput.into();
             (tr!("rename-failed").to_owned(), refused)

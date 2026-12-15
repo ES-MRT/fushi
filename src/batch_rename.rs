@@ -104,6 +104,14 @@ pub fn plan(rule: &Rule, items: &[PathBuf]) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Whether `planned` gives two items the same path: the second rename would fail after the first had run.
+pub fn clashes(planned: &[(PathBuf, String)]) -> bool {
+    let mut seen = HashSet::new();
+    !planned
+        .iter()
+        .all(|(from, name)| seen.insert(from.with_file_name(name)))
+}
+
 /// The renames `planned` asks for, ordered so that none meets a name another planned item still holds: that item goes
 /// first; items that trade names in a ring start with one parked under a hidden temporary name.
 pub fn steps(planned: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
@@ -286,6 +294,18 @@ impl Component for RenamePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_items_given_one_name_clash() {
+        let plan = |names: [&str; 2]| {
+            [
+                (PathBuf::from("/f/IMG_1.JPG"), names[0].to_owned()),
+                (PathBuf::from("/f/IMG_2.JPG"), names[1].to_owned()),
+            ]
+        };
+        assert!(clashes(&plan(["2026-12-15.JPG", "2026-12-15.JPG"])));
+        assert!(!clashes(&plan(["IMG_2.JPG", "IMG_1.JPG"])));
+    }
 
     #[test]
     fn steps_free_each_name_before_it_is_taken_and_park_one_item_of_a_ring() {
