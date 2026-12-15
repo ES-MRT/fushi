@@ -215,6 +215,11 @@ pub fn use_folder_sizes(
         }
     });
     let last_stop = use_hook(|| Rc::new(RefCell::new(Arc::new(AtomicBool::new(false)))));
+    // A closed window's walk stops too.
+    use_drop({
+        let last_stop = last_stop.clone();
+        move || last_stop.borrow().store(true, Ordering::Relaxed)
+    });
     use_side_effect(move || {
         let stop = Arc::new(AtomicBool::new(false));
         last_stop
