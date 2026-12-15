@@ -532,7 +532,9 @@ pub fn commands() -> Commands {
                     .item(true)
                     .with_icon(System(Symbol::ArrowDownCircle)),
                 HOME.item(true).with_icon(System(Symbol::House)),
-                COMPUTER.item(true),
+                COMPUTER
+                    .item(true)
+                    .with_icon(System(Symbol::DesktopComputer)),
                 NETWORK
                     .item(platform::BROWSES_NETWORK)
                     .with_icon(System(Symbol::Network)),
