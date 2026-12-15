@@ -40,9 +40,8 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
   Wi-Fi devices come from usbmuxd too: Apple's usbmuxd on macOS finds them
-  over Bonjour (`_apple-mobdev2._tcp`); the Linux `usbmuxd` daemon lists USB
-  devices only, so on Linux a device shows over Wi-Fi only behind a usbmuxd
-  that lists network devices.
+  over Bonjour (`_apple-mobdev2._tcp`). The Linux `usbmuxd` daemon lists USB
+  devices only, so on Linux Fushi finds them itself (`wifi.rs`, below).
 - **Input:** the pair record usbmuxd keeps for each device that trusts this
   computer. A device that never trusted it has none, and Fushi does not make
   one.
@@ -108,6 +107,17 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    usbmuxd reports each device per link, USB or Wi-Fi (`Link`); the registry
    keeps one row per device with the links that reach it now, and drops the
    row when the last one goes. libimobiledevice picks USB when both are up.
+   Where usbmuxd lists no Wi-Fi devices (`platform::USBMUXD_LISTS_WIFI`,
+   false on Linux), `wifi.rs` puts a usbmuxd of Fushi's own in front of it,
+   through libusbmuxd's `USBMUXD_SOCKET_ADDRESS`. It asks mDNS for
+   `_apple-mobdev2._tcp` every 3 seconds with a one-shot query (RFC 6762
+   §6.7), so it needs no port 5353 of its own. Each answer's instance names
+   the device's Wi-Fi address; a device described over USB left that address
+   in `wifi-devices` beside the backups folder, which gives its UDID. Its
+   ListDevices and Listen answers add those devices as network devices with
+   the answer's IPv4 address; every other request goes to the real usbmuxd,
+   which keeps the pair records. libimobiledevice then talks to lockdownd
+   over TCP itself. A device unanswered for 30 seconds leaves.
 5. **Restore** (`restore.rs`). The steps idevicerestore takes for a 32-bit
    IMG3 device from normal mode: Apple's tickets (`tickets`) first, then
    EnterRecovery, the APTicket and the personalized iBEC with `go`, auto-boot
@@ -179,6 +189,10 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    - `live_wifi` turns «Show when on Wi-Fi» on and waits a minute to see the
      device over Wi-Fi; `live_over_wifi`, with the cable out, waits for it on
      Wi-Fi only, reads it and backs it up.
+   - `live_own_wifi`, with the device on USB and Wi-Fi, runs Fushi's own
+     browse: it finds the device, lists it as a network device and asks its
+     lockdownd for its type over Wi-Fi. `FUSHI_OWN_WIFI=1` makes
+     `live_over_wifi` use it on macOS too.
    - `live_restore_dry_run` asks Apple to sign the newest release, reads the
      recovery images out of the restore image, personalizes the signed ones
      with their real blobs and walks every restore step against a device that

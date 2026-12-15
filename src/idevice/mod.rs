@@ -13,6 +13,7 @@ mod imobiledevice;
 #[cfg_attr(not(test), allow(dead_code))]
 mod restore;
 pub mod software;
+mod wifi;
 
 use std::collections::HashMap;
 use std::fs;
@@ -178,6 +179,7 @@ fn describe(udid: &str) -> Phone {
                 "BatteryCurrentCapacity",
             );
             phone.settings = settings(session);
+            wifi::remember(&text(session, None, "WiFiAddress"), udid);
         }
         Err(error) => phone.access = access_of(&error),
     }
@@ -239,6 +241,11 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(|| {
         // libusbmuxd pushes each attach and detach on a thread of its own, and reconnects to usbmuxd by itself.
         // Off the caller's thread: the first events may arrive before this registry exists.
+        if !crate::platform::USBMUXD_LISTS_WIFI
+            && let Err(error) = wifi::start()
+        {
+            eprintln!("fushi: devices on Wi-Fi are not shown: {error}");
+        }
         std::thread::spawn(|| {
             if let Err(error) = imobiledevice::subscribe(heard) {
                 eprintln!("fushi: iOS devices are not shown: {error}");
@@ -783,6 +790,10 @@ mod live_software {
             std::env::var_os("FUSHI_BACKUP_DIR").is_some(),
             "set FUSHI_BACKUP_DIR"
         );
+        // FUSHI_OWN_WIFI=1 puts Fushi's own browse in front of macOS's usbmuxd, as on Linux.
+        if std::env::var_os("FUSHI_OWN_WIFI").is_some() {
+            super::wifi::start().unwrap();
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         let _watch = super::watch(move |phones| {
             let _ = sender.send(phones);

@@ -52,6 +52,13 @@ pub const IMOBILEDEVICE: [&str; 2] = [
     "/usr/local/lib/libimobiledevice-1.0.6.dylib",
 ];
 
+/// Whether usbmuxd lists devices on Wi-Fi: Apple's does; Linux's lists USB ones only, so Fushi browses for them.
+#[cfg(target_os = "linux")]
+pub const USBMUXD_LISTS_WIFI: bool = false;
+/// Whether usbmuxd lists devices on Wi-Fi: Apple's does; Linux's lists USB ones only, so Fushi browses for them.
+#[cfg(target_os = "macos")]
+pub const USBMUXD_LISTS_WIFI: bool = true;
+
 /// The file libcurl is opened from: the soname on Linux, the system's copy on macOS.
 #[cfg(target_os = "linux")]
 pub const CURL: [&str; 1] = ["libcurl.so.4"];
