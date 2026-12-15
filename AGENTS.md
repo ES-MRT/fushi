@@ -74,7 +74,8 @@ This rule replaces any other commit rule.
    `i18n-embed-fl`, `rust-embed`, `libc`, `serde`, `serde_json` (the icon
    theme's folder palette), `simple` (thumbnails), `torin`, and `flate2` and
    `crc32fast` (ZIP); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
-   recents) and `zbus` (FileManager1, UDisks2); on macOS only `objc2`,
+   recents), `zbus` (FileManager1, UDisks2) and `blocking`, zbus's own pool,
+   held at 1.6.2; on macOS only `objc2`,
    `objc2-app-kit`, `objc2-foundation` and `block2` (QuickLook's thumbnail
    callback). All of them are already in BK's tree. Prefer a crate that
    `cargo tree` already shows. Nothing unrelated to a file manager.

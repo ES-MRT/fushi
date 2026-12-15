@@ -1072,6 +1072,7 @@ version = "0.1.0"
 dependencies = [
  "bk",
  "block2 0.6.2",
+ "blocking",
  "crc32fast",
  "ctappearance",
  "flate2",

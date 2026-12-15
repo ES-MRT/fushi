@@ -35,8 +35,10 @@ panic = "abort"
 strip = true
 
 # quick-xml reads shared-mime-info comments and recently-used.xbel; zbus serves FileManager1 and calls UDisks2;
-# nix watches the folders on screen (inotify). All three are already in BK's tree.
+# nix watches the folders on screen (inotify). All three are already in BK's tree. blocking, zbus's pool, is held at
+# 1.6.2: 1.7.0 wakes every idle pool thread twice a second (https://github.com/smol-rs/blocking/issues/83).
 [target.'cfg(target_os = "linux")'.dependencies]
+blocking = "=1.6.2"
 nix = { version = "0.31", features = ["inotify", "poll", "user"] }
 quick-xml = "0.41"
 zbus = "5"
