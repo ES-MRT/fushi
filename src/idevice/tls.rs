@@ -1,6 +1,6 @@
 //! The TLS client lockdownd's session needs: TLS 1.2 down to 1.0, RSA key exchange, AES-CBC with HMAC-SHA1, and the
 //! host certificate from the pair record as the client certificate (RFC 5246, RFC 2246). An iPhone 4 on iOS 7 offers
-//! nothing newer that a small client could share (research/iphone/NOTES.md §3). The device's certificate is pinned to
+//! nothing newer that a small client could share (docs/ios-devices.md). The device's certificate is pinned to
 //! the pair record's, so no chain or name check is needed.
 
 use std::io::{self, Read, Write};

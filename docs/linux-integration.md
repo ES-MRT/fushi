@@ -583,7 +583,8 @@ Keep Both, Skip or Stop with "Apply to All".
 - **Fushi.** `platform::watch` (`src/platform/inotify.rs`; kqueue on macOS)
   watches the folders a window shows: the current one, expanded list rows and
   open columns (`src/live.rs`). A burst of 100 ms (`src/platform/burst.rs`)
-  lists them again. It also watches GTK's settings folders, so an icon theme
+  lists them again; under steady changes each burst lasts twice the last, up
+  to 2 s. It also watches GTK's settings folders, so an icon theme
   change shows at once. Mount changes come from `poll` on mountinfo
   (section 1). `user-dirs.dirs`, the bookmarks file, `mimeapps.list`,
   `Trash/info` and `recently-used.xbel` are not watched.

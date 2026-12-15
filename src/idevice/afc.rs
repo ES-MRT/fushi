@@ -1,6 +1,5 @@
-//! The Apple File Conduit client (`com.apple.afc`, and house_arrest's container after `VendDocuments`): list, stat,
-//! read, and the few writes Fushi allows (research/iphone/NOTES.md §4). A write never replaces what is there:
-//! `create` refuses a path that exists, and nothing here renames.
+//! The Apple File Conduit client (`com.apple.afc`, docs/ios-devices.md): list, stat and read. The writes exist only for
+//! the opt-in live test, and `create` refuses a path that exists.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};

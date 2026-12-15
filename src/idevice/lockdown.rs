@@ -1,5 +1,5 @@
 //! lockdownd on port 62078: values about the device, and the session that starts a service
-//! (research/iphone/NOTES.md §2). Fushi only reads values and starts the services in `ALLOWED`: it never pairs,
+//! (docs/ios-devices.md). Fushi only reads values and starts the services in `ALLOWED`: it never pairs,
 //! activates or sets a value.
 
 use std::io::{self, Read, Write};

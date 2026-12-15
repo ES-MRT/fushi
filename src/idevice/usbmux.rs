@@ -1,5 +1,5 @@
 //! The usbmuxd client: devices, attach and detach, a pipe to a port on a device, and its pair record. usbmuxd listens
-//! on the same socket on macOS and Linux (research/iphone/NOTES.md §1).
+//! on the same socket on macOS and Linux (docs/ios-devices.md).
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
