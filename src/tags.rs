@@ -106,16 +106,23 @@ impl TagColor {
 
 /// The tags of an attribute value: comma-separated names, trimmed, empty ones and repeats dropped.
 pub fn parse(value: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(value)
-        .split(',')
-        .map(str::trim)
-        .filter(|tag| !tag.is_empty())
-        .fold(Vec::new(), |mut tags, tag| {
-            if !tags.iter().any(|kept: &String| kept == tag) {
-                tags.push(tag.to_owned());
-            }
-            tags
-        })
+    unique(
+        String::from_utf8_lossy(value)
+            .split(',')
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_owned),
+    )
+}
+
+// Each name once, where it first came.
+fn unique(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    names.into_iter().fold(Vec::new(), |mut kept, name| {
+        if !kept.contains(&name) {
+            kept.push(name);
+        }
+        kept
+    })
 }
 
 /// Finder's tag dot over several items: adds `tag` to each, or removes it when every item has it (TG5, N160.1).
@@ -232,18 +239,10 @@ pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
     tagged(root, tag)
         .iter()
         .filter(|path| {
-            let renamed = tags(path)
-                .into_iter()
-                .filter_map(|kept| match kept == tag {
-                    true => to.map(str::to_owned),
-                    false => Some(kept),
-                })
-                .fold(Vec::new(), |mut kept: Vec<String>, name| {
-                    if !kept.contains(&name) {
-                        kept.push(name);
-                    }
-                    kept
-                });
+            let renamed = unique(tags(path).into_iter().filter_map(|kept| match kept == tag {
+                true => to.map(str::to_owned),
+                false => Some(kept),
+            }));
             set_tags(path, &renamed).is_err()
         })
         .count()

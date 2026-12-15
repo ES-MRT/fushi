@@ -32,15 +32,15 @@ impl Drop for Search {
 }
 
 /// Finds what under `scope` (home for This Mac) matches `query`, on its own thread: `found` gets each batch of new
-/// items with the paths gone since the last one, then an empty batch with `true` once the first answer is complete,
-/// then what changes later while the search lives: an item renamed, moved, retagged or rewritten comes back gone and
-/// new. The search service answers names and contents; LocalSearch adds the contents it alone indexes; the walk
-/// covers what the service does not, so a search never stays blank without it, as Nautilus pairs its engines
-/// (docs/linux-integration.md, section 9). Every result meets the query's criteria.
+/// items with the paths gone since the last one, then what changes later while the search lives: an item renamed,
+/// moved, retagged or rewritten comes back gone and new. The search service answers names and contents; LocalSearch
+/// adds the contents it alone indexes; the walk covers what the service does not, so a search never stays blank
+/// without it, as Nautilus pairs its engines (docs/linux-integration.md, section 9). Every result meets the query's
+/// criteria.
 pub fn search(
     query: search::Query,
     scope: PathBuf,
-    found: impl Fn(Vec<Item>, Vec<PathBuf>, bool) + Send + 'static,
+    found: impl Fn(Vec<Item>, Vec<PathBuf>) + Send + 'static,
 ) -> Search {
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
@@ -56,7 +56,7 @@ pub fn search(
                 .filter(|item| meets(&item.path) && seen.insert(item.path.clone()))
                 .collect();
             if !fresh.is_empty() || !gone.is_empty() {
-                found(fresh, gone, false);
+                found(fresh, gone);
             }
         };
         let _names = MetadataQuery::start(&names_query(&query, &scope), move |update| {
@@ -103,7 +103,6 @@ pub fn search(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        found(Vec::new(), Vec::new(), true);
         while let Ok(Some(update)) = updates.recv() {
             apply(update, &mut hand_over);
         }

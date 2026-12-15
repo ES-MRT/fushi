@@ -451,7 +451,7 @@ pub fn use_search(
             // Replacing the old search drops it, which stops it.
             *searching.borrow_mut() = (!query.is_empty()).then(|| {
                 let parsed = search::parse(&query, today);
-                platform::search(parsed, scope, move |batch, gone, _ended| {
+                platform::search(parsed, scope, move |batch, gone| {
                     let items: Arc<[Item]> = match complete {
                         true => batch.into_iter().map(folder::complete).collect(),
                         false => batch.into(),
