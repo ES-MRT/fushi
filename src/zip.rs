@@ -277,7 +277,11 @@ fn deflate_file(
 }
 
 fn finish(out: &mut Counter<impl Write>, entries: &[Entry]) -> io::Result<()> {
-    let count = u16::try_from(entries.len()).map_err(|_| too_large())?;
+    // 0xFFFF itself means ZIP64 to a reader, this one's included.
+    let count = u16::try_from(entries.len())
+        .ok()
+        .filter(|count| *count != 0xFFFF)
+        .ok_or_else(too_large)?;
     let start = small(out.written)?;
     entries
         .iter()
