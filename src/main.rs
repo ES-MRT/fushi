@@ -93,7 +93,11 @@ fn main() -> Result<(), RunError> {
     }
     std::thread::spawn(idevice::clean_opened);
     let app = Application::new(ID)
-        .theme(Theme::tengen().style(IconButtonStyle::bordered))
+        .theme(
+            Theme::tengen()
+                .style(IconButtonStyle::bordered)
+                .style(MenuButtonStyle::bordered),
+        )
         .window("Fushi", || FinderWindow(None))
         .options(|window| {
             window

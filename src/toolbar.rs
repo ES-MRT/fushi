@@ -22,6 +22,8 @@ const VIEW_POPUP_WIDTH: f32 = 47.0;
 const GROUP_MENU_WIDTH: f32 = 49.0;
 // Finder's Back/Forward capsule (docs/finder-window.md, toolbar item 1).
 const BACK_FORWARD_WIDTH: f32 = 75.0;
+// Finder's shared Share/Edit Tags/Action capsule (docs/finder-window.md, toolbar items 4–6).
+const SHARED_CAPSULE_WIDTH: f32 = 113.0;
 
 // A history menu's rows: the offset `History::go` takes, after this prefix.
 const HISTORY: &str = "history:";
@@ -49,7 +51,22 @@ pub struct Chosen {
 // The slot that makes a group of `count` items `width` wide, separators included.
 fn slot_width(style: &ToolGroupStyle, width: f32, count: usize) -> f32 {
     let count = count as f32;
-    (width - 2.0 * style.padding - (count - 1.0) * style.separator_size.0) / count
+    let separators = if style.separator.is_some() {
+        count - 1.0
+    } else {
+        0.0
+    };
+    (width - 2.0 * style.padding - separators * style.separator_size.0) / count
+}
+
+// Even slots fit Finder's capsule with three members, 78 with two and its 38 circle with one (micro-animations.md §5).
+fn shared_capsule(style: ToolGroupStyle) -> ToolGroupStyle {
+    let slot = slot_width(&style, SHARED_CAPSULE_WIDTH, 3);
+    ToolGroupStyle {
+        item_size: (slot, style.item_size.1),
+        padding_alone: (style.item_size.1 - slot) / 2.0,
+        ..style
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,6 +234,7 @@ pub fn toolbar(
                 }),
             )
             .id("share")
+            .group_style(shared_capsule)
             .help(tr!("toolbar-help-share"))
             .menu_form(
                 vec![
@@ -240,6 +258,7 @@ pub fn toolbar(
                     }),
             )
             .id("edit-tags")
+            .group_style(shared_capsule)
             .help(tr!("toolbar-help-tags"))
             .menu_form(
                 vec![
@@ -261,6 +280,7 @@ pub fn toolbar(
                 .on_activate(on_action.clone()),
             )
             .id("action")
+            .group_style(shared_capsule)
             .help(tr!("toolbar-help-action"))
             .menu_form(
                 vec![MenuItem::submenu(
