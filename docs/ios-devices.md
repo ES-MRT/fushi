@@ -33,8 +33,12 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - **Input:** libcurl 4 (`platform::CURL`) for Apple's HTTPS servers only:
   the system's copy on macOS, `libcurl.so.4` on Linux. Without it the device
   page cannot check for updates; everything else works.
-- **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
+- **Input:** usbmuxd's socket, `/var/run/usbmuxd`, or the one
+  `USBMUXD_SOCKET_ADDRESS=UNIX:<path>` names, as libusbmuxd reads it
+  (source 2). macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
+  Tests default to a socket of their own, so `cargo test` never reaches a
+  real device.
   Fushi finds Wi-Fi devices itself (`wifi.rs`, below): the Linux `usbmuxd`
   daemon lists USB devices only, and Apple's on macOS did not find an
   iPhone 4 on Wi-Fi alone (measured below).
@@ -131,7 +135,11 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    ready, not trusted, locked, disconnected). lockdownd's error names give
    the access. A locked or untrusted device is described again every
    3 seconds until it can be read. One AFC connection per device is kept for
-   browsing and reopened after an error; a copy opens its own.
+   browsing and reopened after an error; a copy opens its own. When a route
+   to a device leaves (usbmuxd's `Detached`, the browse losing it), every
+   connection open over it is shut at once: a read waiting on a device gone
+   from Wi-Fi, or on a usbmuxd that keeps the socket, fails then instead of
+   after six 10-second timeouts, and a backup the device left stops.
    usbmuxd reports each device on USB and the browse each on Wi-Fi
    (`Link`); the registry keeps one row per device with the links that reach
    it now, and drops the row when the last one goes. `wifi.rs` asks mDNS for
@@ -210,13 +218,22 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 
 ## Check it on a device
 
-1. Run the unit tests: `cargo test idevice`. They play the held flows
+1. Run the unit tests: `cargo test idevice`. `fake.rs` plays usbmuxd and a
+   device on a socket of the test's own, and unplugs the device mid-listing,
+   mid-copy and mid-backup in three ways: `Detached` with its connections
+   closed (a cable pulled), `Detached` alone (a device gone from Wi-Fi) and
+   every socket closed (usbmuxd gone); each fails within seconds, leaves no
+   half copy, and the device works again when plugged back. To watch it in a
+   window, run `FAKE_MOMENT=listing|copy|backup USBMUXD_SOCKET_ADDRESS=UNIX:<path>
+   cargo test fake_usbmuxd -- --ignored` and Fushi with the same
+   `USBMUXD_SOCKET_ADDRESS`. The tests also play the held flows
    against scripted devices: a restore in idevicerestore's order, an unplug
    at each stage and where it leaves the device, an unsigned build, a failed
    status; a backup restore with its options and files; encryption on, off
    and with a wrong password.
 2. With a device plugged in, unlocked and trusting this computer, run the
-   opt-in live tests: `cargo test live_ -- --ignored --nocapture`.
+   opt-in live tests: `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo
+   test live_ -- --ignored --nocapture`.
    - `live_device` reads the description, the media root, free space and one
      file.
    - `live_software` reads Apple's catalog and asks whether Apple signs the

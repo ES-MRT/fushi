@@ -7,22 +7,22 @@ use std::io::{self, Read, Write};
 use super::lockdown::{Lockdown, Stream, read_whole};
 
 const MAGIC: &[u8; 8] = b"CFA6LPAA";
-const HEADER: usize = 40;
+pub(super) const HEADER: usize = 40;
 // The most a reply may carry; a larger one is not AFC talking.
 const MAX_PACKET: u64 = 1 << 26;
 /// The read size libimobiledevice uses: large enough for USB 2 speed, small enough to show progress.
-const CHUNK: usize = 1 << 20;
+pub(super) const CHUNK: usize = 1 << 20;
 
-const STATUS: u64 = 1;
-const DATA: u64 = 2;
-const READ_DIR: u64 = 3;
-const GET_FILE_INFO: u64 = 10;
-const GET_DEVICE_INFO: u64 = 11;
-const FILE_OPEN: u64 = 13;
-const FILE_OPEN_RESULT: u64 = 14;
-const FILE_READ: u64 = 15;
-const FILE_CLOSE: u64 = 20;
-const FILE_LOCK: u64 = 27;
+pub(super) const STATUS: u64 = 1;
+pub(super) const DATA: u64 = 2;
+pub(super) const READ_DIR: u64 = 3;
+pub(super) const GET_FILE_INFO: u64 = 10;
+pub(super) const GET_DEVICE_INFO: u64 = 11;
+pub(super) const FILE_OPEN: u64 = 13;
+pub(super) const FILE_OPEN_RESULT: u64 = 14;
+pub(super) const FILE_READ: u64 = 15;
+pub(super) const FILE_CLOSE: u64 = 20;
+pub(super) const FILE_LOCK: u64 = 27;
 
 const READ_ONLY: u64 = 1;
 /// "r+": read and write, never created; iTunes opens its sync lock file so.
@@ -76,7 +76,7 @@ impl Afc {
 }
 
 /// One request packet: header, the operation's fields, and the data that follows them.
-fn packet(number: u64, operation: u64, fields: &[u8], data: &[u8]) -> Vec<u8> {
+pub(super) fn packet(number: u64, operation: u64, fields: &[u8], data: &[u8]) -> Vec<u8> {
     let this = (HEADER + fields.len()) as u64;
     let mut out = MAGIC.to_vec();
     for word in [this + data.len() as u64, this, number, operation] {

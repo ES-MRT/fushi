@@ -280,8 +280,9 @@ mod tests {
     }
 
     /// Opt-in, read-only, with the device on USB and Wi-Fi: Fushi's own browse finds it, the registry shows it on
-    /// Wi-Fi too, and its lockdownd answers at that address: `FUSHI_BACKUP_DIR=<folder> cargo test live_own_wifi --
-    /// --ignored --nocapture`. Keeps the Wi-Fi address in `<folder>/../wifi-devices`.
+    /// Wi-Fi too, and its lockdownd answers at that address: `FUSHI_BACKUP_DIR=<folder>
+    /// USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_own_wifi -- --ignored --nocapture`.
+    /// Keeps the Wi-Fi address in `<folder>/../wifi-devices`.
     #[test]
     #[ignore]
     fn live_own_wifi() {

@@ -4,12 +4,15 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::lockdown::{self, Attachment, Link, Route};
 use crate::plist::{self, Value};
 
 const SOCKET: &str = "/var/run/usbmuxd";
+/// libusbmuxd's override (`UNIX:<path>`), which points Fushi at another usbmuxd, such as the lab's fake one.
+const SOCKET_ADDRESS: &str = "USBMUXD_SOCKET_ADDRESS";
 // Header: length (with the header), version 1 (plist), message 8 (plist), tag; all u32 little-endian.
 const HEADER: usize = 16;
 const PLIST_VERSION: u32 = 1;
@@ -36,7 +39,7 @@ enum Event {
 }
 
 /// One framed request: header and XML plist.
-fn frame(tag: u32, message: &Value) -> Vec<u8> {
+pub(super) fn frame(tag: u32, message: &Value) -> Vec<u8> {
     let body = plist::to_xml(message);
     let mut out = Vec::with_capacity(HEADER + body.len());
     for word in [
@@ -67,7 +70,7 @@ fn body_length(header: &[u8; HEADER]) -> io::Result<usize> {
     Ok(length - HEADER)
 }
 
-fn read_message(stream: &mut UnixStream) -> io::Result<Value> {
+pub(super) fn read_message(stream: &mut UnixStream) -> io::Result<Value> {
     let mut header = [0; HEADER];
     stream.read_exact(&mut header)?;
     let mut body = vec![0; body_length(&header)?];
@@ -92,10 +95,24 @@ fn request(kind: &str, extra: Vec<(String, Value)>) -> Value {
 }
 
 fn ask(kind: &str, extra: Vec<(String, Value)>) -> io::Result<(UnixStream, Value)> {
-    let mut stream = UnixStream::connect(SOCKET)?;
+    let mut stream = UnixStream::connect(socket())?;
     stream.write_all(&frame(1, &request(kind, extra)))?;
     let reply = read_message(&mut stream)?;
     Ok((stream, reply))
+}
+
+/// usbmuxd's socket: `SOCKET_ADDRESS` when set, else the system's; tests default to their own, so they never reach a
+/// real device.
+pub(super) fn socket() -> PathBuf {
+    let default = match cfg!(test) {
+        true => std::env::temp_dir().join(format!("fushi-usbmuxd-{}", std::process::id())),
+        false => PathBuf::from(SOCKET),
+    };
+    std::env::var(SOCKET_ADDRESS)
+        .ok()
+        .and_then(|address| address.strip_prefix("UNIX:").map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(default)
 }
 
 /// Result codes usbmuxd answers (`Number`): 0 is fine, 3 is a refused connection, 2 a device that left.

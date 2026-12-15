@@ -9,6 +9,8 @@ mod afc;
 pub mod backup;
 mod crypto;
 mod curl;
+#[cfg(test)]
+mod fake;
 mod lockdown;
 // shortcut: restore runs only against the device the tests play; the window holds Restore until the owner
 // approves it on a real device, then it needs a libirecovery `Restorable` and ASR.
@@ -686,8 +688,9 @@ mod tests {
         assert_eq!(join("/DCIM", "100APPLE"), "/DCIM/100APPLE");
     }
 
-    /// Opt-in, against a real device on USB that trusts this computer: `cargo test live_device -- --ignored
-    /// --nocapture`. Only reads: the device's description, the media root and one file's first bytes.
+    /// Opt-in, against a real device on USB that trusts this computer:
+    /// `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_device -- --ignored --nocapture`.
+    /// Only reads: the device's description, the media root and one file's first bytes.
     #[test]
     #[ignore]
     fn live_device() {
@@ -727,8 +730,9 @@ mod tests {
 
 #[cfg(test)]
 mod live_software {
-    /// Opt-in, against a real device on USB and Apple's servers: `cargo test live_software -- --ignored
-    /// --nocapture`. Reads the catalog, the build manifest and asks Apple whether it signs the newest release.
+    /// Opt-in, against a real device on USB and Apple's servers:
+    /// `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_software -- --ignored --nocapture`.
+    /// Reads the catalog, the build manifest and asks Apple whether it signs the newest release.
     #[test]
     #[ignore]
     fn live_software() {
@@ -754,7 +758,7 @@ mod live_software {
     }
 
     /// Opt-in, and it writes one setting: turns the device's «Show when on Wi-Fi» on, as its owner asked, and reads
-    /// it back: `cargo test live_wifi -- --ignored --nocapture`.
+    /// it back: `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_wifi -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn live_wifi() {
@@ -788,7 +792,7 @@ mod live_software {
 
     /// Opt-in, with the device off USB and on this computer's Wi-Fi: waits up to five minutes for it over Wi-Fi,
     /// then reads its root and free space and backs it up into `FUSHI_BACKUP_DIR`: `FUSHI_BACKUP_DIR=<folder>
-    /// cargo test live_over_wifi -- --ignored --nocapture`.
+    /// USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_over_wifi -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn live_over_wifi() {
@@ -825,8 +829,9 @@ mod live_software {
         );
     }
 
-    /// Opt-in: a full backup into `FUSHI_BACKUP_DIR`, which must be set: `FUSHI_BACKUP_DIR=<folder> cargo test
-    /// live_backup -- --ignored --nocapture`. Reads the device; writes only that folder.
+    /// Opt-in: a full backup into `FUSHI_BACKUP_DIR`, which must be set: `FUSHI_BACKUP_DIR=<folder>
+    /// USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/usbmuxd cargo test live_backup -- --ignored --nocapture`.
+    /// Reads the device; writes only that folder.
     #[test]
     #[ignore]
     fn live_backup() {

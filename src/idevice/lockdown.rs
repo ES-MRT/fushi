@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -55,13 +56,64 @@ fn routes() -> &'static Mutex<HashMap<String, Vec<Route>>> {
     ROUTES.get_or_init(Mutex::default)
 }
 
-/// Keeps or forgets `route` to `udid`, as usbmuxd and the Wi-Fi browse hear it come and go.
+/// Keeps or forgets `route` to `udid`, as usbmuxd and the Wi-Fi browse hear it come and go; a route that leaves
+/// ends the connections open over it.
 pub fn reach(udid: &str, route: Route, up: bool) {
     let mut routes = lock(routes());
     let known = routes.entry(udid.to_owned()).or_default();
     known.retain(|known| *known != route);
     if up {
         known.push(route);
+    } else {
+        lock(connections()).retain(|(_, over, end)| {
+            if *over == route {
+                end();
+            }
+            *over != route
+        });
+    }
+}
+
+type End = Box<dyn Fn() + Send>;
+
+// Each open connection's number, route and a way to end it.
+fn connections() -> &'static Mutex<Vec<(u64, Route, End)>> {
+    static CONNECTIONS: Mutex<Vec<(u64, Route, End)>> = Mutex::new(Vec::new());
+    &CONNECTIONS
+}
+
+// A connection that a detach ends at once: a device gone from Wi-Fi, or a usbmuxd that keeps the socket, would
+// otherwise hold a read for `WAITS` timeouts, and an idle backup for ever.
+struct Tracked<S> {
+    stream: S,
+    number: u64,
+}
+
+fn track<S: ReadWrite + 'static>(stream: S, route: Route, end: End) -> Stream {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    lock(connections()).push((number, route, end));
+    Box::new(Tracked { stream, number })
+}
+
+impl<S: Read> Read for Tracked<S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buffer)
+    }
+}
+
+impl<S: Write> Write for Tracked<S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl<S> Drop for Tracked<S> {
+    fn drop(&mut self) {
+        lock(connections()).retain(|(number, _, _)| *number != self.number);
     }
 }
 
@@ -85,13 +137,26 @@ fn open(udid: &str, port: u16) -> io::Result<Stream> {
         io::Error::new(io::ErrorKind::NotConnected, "the device is not connected")
     })?;
     match route {
-        Route::Usb(id) => Ok(Box::new(usbmux::connect(id, port)?)),
+        Route::Usb(id) => {
+            let stream = usbmux::connect(id, port)?;
+            let end = stream.try_clone()?;
+            Ok(track(
+                stream,
+                route,
+                Box::new(move || drop(end.shutdown(Shutdown::Both))),
+            ))
+        }
         Route::Wifi(address) => {
             let stream = TcpStream::connect_timeout(&SocketAddr::from((address, port)), TIMEOUT)?;
             stream.set_read_timeout(Some(TIMEOUT))?;
             stream.set_write_timeout(Some(TIMEOUT))?;
             stream.set_nodelay(true)?;
-            Ok(Box::new(stream))
+            let end = stream.try_clone()?;
+            Ok(track(
+                stream,
+                route,
+                Box::new(move || drop(end.shutdown(Shutdown::Both))),
+            ))
         }
     }
 }

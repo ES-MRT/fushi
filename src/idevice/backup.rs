@@ -318,8 +318,13 @@ pub fn serve(
     root: &Path,
     progress: &mut dyn FnMut(f64) -> bool,
 ) -> io::Result<()> {
+    let mut last = 0.0;
     loop {
+        // A device that says nothing for a while still lets Stop end the backup.
         let Some(message) = link.receive()? else {
+            if !progress(last) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+            }
             continue;
         };
         let Value::Array(message) = message else {
@@ -345,9 +350,8 @@ pub fn serve(
             "DLMessageUploadFiles" => progress_of(&message, 2),
             _ => progress_of(&message, 3),
         };
-        if let Some(percent) = percent
-            && !progress(percent)
-        {
+        last = percent.unwrap_or(last);
+        if percent.is_some() && !progress(last) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
         }
         match name.as_str() {
@@ -570,10 +574,16 @@ mod tests {
         sent: Vec<u8>,
         statuses: Vec<(i64, Option<String>, Option<Value>)>,
         requests: Vec<(String, Value)>,
+        // Replies the device leaves out before its messages, as it does while busy.
+        idle: usize,
     }
 
     impl Link for Script {
         fn receive(&mut self) -> io::Result<Option<Value>> {
+            if self.idle > 0 {
+                self.idle -= 1;
+                return Ok(None);
+            }
             self.messages
                 .pop_front()
                 .map(Some)
@@ -626,6 +636,21 @@ mod tests {
                 ("ErrorDescription".to_owned(), text(description)),
             ]),
         ])
+    }
+
+    #[test]
+    fn stop_ends_a_backup_while_the_device_is_silent() {
+        let mut script = Script {
+            idle: usize::MAX,
+            ..Script::default()
+        };
+        let mut asked = 0;
+        let stopped = serve(&mut script, Path::new("/nonexistent"), &mut |_| {
+            asked += 1;
+            asked < 3
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(asked, 3);
     }
 
     #[test]
