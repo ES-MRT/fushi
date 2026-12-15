@@ -9,14 +9,16 @@ libimobiledevice, the library GVfs and Nautilus use, which it opens at run
 time (`src/idevice/imobiledevice.rs`). The same code runs on Linux and macOS.
 Without the library Fushi runs as usual and shows no device.
 
-Fushi only reads the device. It lists folders, reads file info and free space,
-and copies items off the device. It never pairs, writes, renames or deletes on
-it, and it starts no service but AFC.
+Fushi reads the device, backs it up to this computer, and asks Apple about
+its software. It never pairs, restores, erases, updates or changes a setting
+on it; the controls that would are drawn and held (below). It starts lockdownd
+sessions and four services: AFC, notification_proxy and mobilebackup2 for a
+backup, and installation_proxy to list apps.
 
-This document covers the layers, what the window does with them and
-how to check them on a real device. Of Finder's device page only the General
-header and rows exist; its Music, Files and backup tabs and app file sharing
-(house_arrest, which needs installation_proxy to list the apps) are not built.
+This document covers the layers, what the window does with them and how to
+check them on a real device. Of Finder's device page, the header, the tabs,
+the General tab and the storage bar exist; Music, Movies, TV Shows, Photos and
+Info show their sync switch only.
 
 ## Reader
 
@@ -30,6 +32,8 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
   `libimobiledevice-1.0.so.6` on Linux (in nix, `pkgs.libimobiledevice` on the
   library path), Homebrew's `libimobiledevice-1.0.6.dylib` on macOS
   (`brew install libimobiledevice`).
+- **Input:** libcurl 4 (`platform::CURL`) for Apple's servers: the system's
+  copy on macOS, `libcurl.so.4` on Linux.
 - **Input:** usbmuxd's socket, `/var/run/usbmuxd`. macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
 - **Input:** the pair record usbmuxd keeps for each device that trusts this
@@ -61,8 +65,34 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
      and `afc_file_open` read-only with `afc_file_read` and `afc_file_close`.
      The library's write calls are never taken.
    - Values come back as libplist nodes; `plist_to_bin` hands them to
-     `src/plist.rs`, Fushi's property list reader, shared with saved searches.
-2. **The registry** (`idevice/mod.rs`). Each attach describes the device on
+     `src/plist.rs`, Fushi's property list reader, shared with saved searches;
+     `plist_from_memory` turns Fushi's values into nodes for replies.
+   - `instproxy_browse` with `ApplicationType` User lists the apps; those
+     with `UIFileSharingEnabled` are the Files tab's.
+   - `Backup2` holds a backup's connections: notification_proxy, AFC with
+     iTunes' sync lock (`/com.apple.itunes.lock_sync`, `afc_file_lock`), and
+     mobilebackup2 started with `lockdownd_start_service_with_escrow_bag`,
+     protocol 2.0 or 2.1. Dropping it releases the lock.
+2. **The backup** (`backup.rs`). The host writes `Info.plist` into
+   `<root>/<udid>/`, sends `Backup`, then serves the device's DeviceLink
+   messages (`serve`) until `DLMessageProcessMessage`: it sends the files the
+   device asks for, writes the files it uploads, and makes, moves, copies and
+   removes inside the backup folder only (`inside` refuses `..` and absolute
+   paths). A backup counts once its `Status.plist` says `SnapshotState`
+   `finished`; its `Date` is the page's last backup. The root is
+   `platform::backups_dir` (`$XDG_DATA_HOME/fushi/backups` on Linux, Fushi's
+   own folder under `~/Library/Application Support` on macOS), or
+   `FUSHI_BACKUP_DIR` when set.
+3. **Apple's servers** (`curl.rs`, `software.rs`). libcurl, opened at run
+   time as libimobiledevice is (`platform::CURL`), fetches Apple's catalog
+   `http://itunes.apple.com/check/version`; `software::latest` reads the
+   newest release for the model there, as idevicerestore does. Restore's
+   first step, `software::signed`, reads `BuildManifest.plist` out of the
+   restore image with four byte-range requests (`zip_entry`), builds
+   libtatsu's request for the erase identity of the device's board, with its
+   ECID, and posts it to `gs.apple.com`: `STATUS=0` means Apple signs it,
+   94 or 69 means it does not.
+4. **The registry** (`idevice/mod.rs`). Each attach describes the device on
    a thread of its own: its name, and whether it can be read (`Access`:
    ready, not trusted, locked, disconnected). lockdownd's error numbers give
    the access. A locked or untrusted device is described again every
@@ -74,43 +104,59 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 1. The sidebar lists each device after the disks, with the `Iphone` symbol and
    an Eject button. Eject closes its connection and hides it until it is
    plugged in again.
-2. A device folder lists through `live::use_device_folder`. Its items carry
-   their `afc://` URI as their path; a folder opens in place, and the path bar
-   starts at the device.
-3. The status bar shows the item count and the device's free space (AFC's
-   `FSFreeBytes`).
-4. A folder that cannot be read shows why in its place: not trusted, locked,
-   disconnected, or unreadable (`device_problem` in `window.rs`, strings
-   `device-*`).
-5. The place is read-only (`Abilities::READ_ONLY`): every menu item that
-   creates, renames, tags or removes is disabled, and `ops` refuses a relative
-   path, which a device item would be.
-6. File ▸ Get Info on a device's root, with nothing selected, opens the
-   device page (`device_page.rs`): the device's name, model
-   (`idevice::model_name`), capacity and battery, its iOS version, and a
-   capacity bar. Get Info on a device item stays disabled.
+2. A device's root is Finder's device page (`device_page::DeviceView`): the
+   header (name, model, capacity, free space, battery), the tabs, and the
+   storage bar with Sync. Get Info on the root opens the same page in a window.
+3. General ▸ Software shows the iOS version and checks Apple's catalog when the
+   page opens and on Check for Update. Restore runs the signing check and says
+   whether Apple signs the newest release; it does not restore.
+4. General ▸ Backups shows the device's iCloud and encryption settings, the
+   last backup, and Back Up Now, which backs up in a progress window row that
+   Stop ends. Manage Backups opens the backups folder.
+5. General ▸ Options: Prefer standard definition videos, Automatically sync,
+   Manually manage and Convert with its bit rate are this computer's settings
+   (`device_*` keys); Show when on Wi-Fi shows the device's
+   `EnableWifiConnections`.
+6. The Files tab lists the apps that share files and, as a Linux extra, the
+   media folders: one opens as any folder, whose path bar starts at the
+   device. A device folder lists through `live::use_device_folder` and is
+   read-only (`Abilities::READ_ONLY`); its free space is in the status bar,
+   and a folder that cannot be read says why in its place.
 7. A drop or a paste of device items into a local folder copies them off the
-   device in a progress window job, as one Undo step; a taken name keeps both.
-   Opening a device file copies it into a temporary folder and opens that copy.
+   device in a progress window job; opening a device file opens a temporary
+   copy.
+8. Held until the owner approves a test on a real device, drawn disabled:
+   restoring the device or a backup, turning encryption on and changing its
+   password, Show when on Wi-Fi and Configure Accessibility (both write the
+   device's settings), and Sync, which writes media into the device's
+   libraries.
 
 ## Check it on a device
 
 1. Run the unit tests: `cargo test idevice`.
 2. With a device plugged in, unlocked and trusting this computer, run the
-   opt-in live test: `cargo test live_device -- --ignored --nocapture`. It
-   only reads: the description, the media root, free space and one file.
-3. Open Fushi, click the device under Locations, open a folder, go Back and
-   Forward, and copy an item to a local folder.
+   opt-in live tests: `cargo test live_ -- --ignored --nocapture`.
+   - `live_device` reads the description, the media root, free space and one
+     file.
+   - `live_software` reads Apple's catalog and asks whether Apple signs the
+     newest release; it sends the device's ECID to Apple.
+   - `live_backup` backs up into `FUSHI_BACKUP_DIR`, which it requires.
+3. Open Fushi and click the device under Locations. Check for Update, Back Up
+   Now, then open a media folder from the Files tab, go Back and Forward.
 
 ## Measured on an iPhone 4 (iOS 7.1.2)
 
-- The device negotiates TLS 1.2 with `TLS_RSA_WITH_AES_128_CBC_SHA` and asks
-  for the client certificate; libimobiledevice 1.4.0 on OpenSSL 4 (Homebrew)
-  completes that session.
+- libimobiledevice 1.4.0 on OpenSSL 4 (Homebrew) completes the TLS session
+  (TLS 1.2, `TLS_RSA_WITH_AES_128_CBC_SHA`).
 - `ProductType` needs the session (`GetProhibited` before it).
-- AFC needs no TLS on this device (`EnableServiceSSL` false).
-- The media root holds `DCIM`, `Downloads`, `Books`, `PhotoData`, `Purchases`,
-  `Recordings`, `iTunes_Control` and a few app folders.
+- Apple's catalog lists iOS 7.1.2 (11D257) as the newest release for
+  `iPhone3,1`, and on 2026-12-15 Apple's signing server answers `SUCCESS` for
+  it.
+- A full backup takes about 9 seconds and 15 MB on this device: iOS 7 sends
+  `Manifest.mbdb`, `Manifest.plist`, `Status.plist` and flat blobs.
+- No user app on it shares files; the media root holds `DCIM`, `Downloads`,
+  `Books`, `PhotoData`, `Purchases`, `Recordings`, `iTunes_Control` and a few
+  app folders.
 
 ## Sources
 
@@ -119,10 +165,12 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 2. libusbmuxd, `src/libusbmuxd.c`: <https://github.com/libimobiledevice/libusbmuxd>
 3. go-ios: <https://github.com/danielpaulus/go-ios>
 4. pymobiledevice3: <https://github.com/doronz88/pymobiledevice3>
-5. libimobiledevice's headers, `include/libimobiledevice/lockdown.h` and
+5. idevicebackup2 (`tools/idevicebackup2.c`), idevicerestore and libtatsu
+   (`src/tss.c`): <https://github.com/libimobiledevice>
+6. libimobiledevice's headers, `include/libimobiledevice/lockdown.h` and
    `afc.h`, release 1.4.0.
-6. Apple, the Eject button of a device in Finder's sidebar:
+7. Apple, the Eject button of a device in Finder's sidebar:
    <https://support.apple.com/guide/mac-help/mchl4bd77d3a/mac>
-7. Apple, Finder Settings ▸ Sidebar («CDs, DVDs, and iOS Devices»):
+8. Apple, Finder Settings ▸ Sidebar («CDs, DVDs, and iOS Devices»):
    <https://support.apple.com/guide/mac-help/mchld88ac7da>
-8. Apple, the «Trust This Computer» alert: <https://support.apple.com/en-us/109054>
+9. Apple, the «Trust This Computer» alert: <https://support.apple.com/en-us/109054>

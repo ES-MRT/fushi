@@ -2,7 +2,10 @@
 //! (docs/ios-devices.md). Fushi reads the media folder and copies from it; it never pairs and never writes to the
 //! device.
 
+pub mod backup;
+mod curl;
 mod imobiledevice;
+pub mod software;
 
 use std::collections::HashMap;
 use std::fs;
@@ -38,6 +41,8 @@ pub enum Access {
 pub struct Phone {
     pub udid: String,
     pub name: String,
+    /// lockdownd's `DeviceClass`: "iPhone", "iPad", "iPod".
+    pub class: String,
     /// The model identifier (`iPhone3,1`); empty until a session reads it.
     pub model: String,
     pub version: String,
@@ -45,6 +50,21 @@ pub struct Phone {
     /// Bytes on the data partition and free on it.
     pub capacity: Option<(u64, u64)>,
     pub battery: Option<i64>,
+    /// What the device keeps for Finder's page: lockdownd's backup, Wi-Fi and accessibility settings.
+    pub settings: Settings,
+}
+
+/// The device's own settings the General tab shows; Fushi reads them and never writes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// `com.apple.mobile.backup` `CloudBackupEnabled`.
+    pub cloud_backup: bool,
+    /// `com.apple.mobile.backup` `WillEncrypt`: local backups are encrypted with a password the device keeps.
+    pub encrypted: bool,
+    /// `com.apple.mobile.wireless_lockdown` `EnableWifiConnections`.
+    pub wifi: bool,
+    /// `com.apple.Accessibility`'s `…EnabledByiTunes` switches, by name, as the device lists them.
+    pub accessibility: Vec<(String, bool)>,
 }
 
 /// The name Finder shows for a model identifier (`iPhone3,1` → iPhone 4); the identifier itself for one not listed.
@@ -101,11 +121,13 @@ fn describe(udid: &str) -> Phone {
     let mut phone = Phone {
         udid: udid.to_owned(),
         name: String::new(),
+        class: String::new(),
         model: String::new(),
         version: String::new(),
         access: Access::Ready,
         capacity: None,
         battery: None,
+        settings: Settings::default(),
     };
     let text = |lockdown: &mut Lockdown, domain: Option<&str>, key: &str| match lockdown
         .value(domain, Some(key))
@@ -128,6 +150,7 @@ fn describe(udid: &str) -> Phone {
     };
     phone.name = text(&mut lockdown, None, "DeviceName");
     phone.version = text(&mut lockdown, None, "ProductVersion");
+    phone.class = text(&mut lockdown, None, "DeviceClass");
     match lockdown.start_session() {
         Ok(()) => {
             let session = &mut lockdown;
@@ -143,10 +166,44 @@ fn describe(udid: &str) -> Phone {
                 "com.apple.mobile.battery",
                 "BatteryCurrentCapacity",
             );
+            phone.settings = settings(session);
         }
         Err(error) => phone.access = access_of(&error),
     }
     phone
+}
+
+fn settings(session: &mut Lockdown) -> Settings {
+    let mut flag = |domain: &str, key: &str| {
+        matches!(
+            session.value(Some(domain), Some(key)),
+            Ok(plist::Value::Bool(true))
+        )
+    };
+    let (cloud_backup, encrypted) = (
+        flag("com.apple.mobile.backup", "CloudBackupEnabled"),
+        flag("com.apple.mobile.backup", "WillEncrypt"),
+    );
+    let wifi = flag(
+        "com.apple.mobile.wireless_lockdown",
+        "EnableWifiConnections",
+    );
+    let accessibility = match session.value(Some("com.apple.Accessibility"), None) {
+        Ok(plist::Value::Dict(pairs)) => pairs
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                plist::Value::Bool(on) => Some((key, on)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Settings {
+        cloud_backup,
+        encrypted,
+        wifi,
+        accessibility,
+    }
 }
 
 type Subscriber = Weak<dyn Fn(Vec<Phone>) + Send + Sync>;
@@ -355,6 +412,57 @@ pub fn is_folder(udid: &str, path: &str) -> bool {
             .contains(&(udid.to_owned(), path.to_owned()))
 }
 
+/// Where backups go: `FUSHI_BACKUP_DIR` when set (the lab's live tests), else `platform::backups_dir`.
+pub fn backups_root() -> std::path::PathBuf {
+    std::env::var_os("FUSHI_BACKUP_DIR").map_or_else(crate::platform::backups_dir, Into::into)
+}
+
+/// Backs up the device with `udid` into `backups_root()`; `progress` gets the percent done and stops it by
+/// returning false.
+pub fn back_up(udid: &str, progress: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
+    backup::run(&ready(udid)?.udid, &backups_root(), progress)
+}
+
+/// When this computer last backed up the device, if a backup of it finished.
+pub fn last_backup(udid: &str) -> Option<std::time::SystemTime> {
+    backup::made(&backups_root().join(udid))
+}
+
+/// The apps that share files with this computer, as bundle id and name, by name.
+pub fn shared_apps(udid: &str) -> io::Result<Vec<(String, String)>> {
+    imobiledevice::shared_apps(&ready(udid)?.udid)
+}
+
+/// The newest iOS release for the device, from Apple's catalog.
+pub fn latest_release(udid: &str) -> io::Result<software::Release> {
+    software::latest(&ready(udid)?.model)
+}
+
+/// Whether Apple signs `release` for this device today; reads the device's board and ECID, writes nothing.
+pub fn release_signed(udid: &str, release: &software::Release) -> io::Result<bool> {
+    let mut lockdown = Lockdown::connect(&ready(udid)?.udid)?;
+    lockdown.start_session()?;
+    let board = match lockdown.value(None, Some("HardwareModel"))? {
+        plist::Value::String(board) => board,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no HardwareModel",
+            ));
+        }
+    };
+    let ecid = match lockdown.value(None, Some("UniqueChipID"))? {
+        plist::Value::Int(ecid) => ecid as u64,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no UniqueChipID",
+            ));
+        }
+    };
+    software::signed(release, &board, software::Chip { ecid })
+}
+
 /// The info of one path.
 pub fn info(udid: &str, path: &str) -> io::Result<Info> {
     with_files(udid, |files| files.info(path))
@@ -544,5 +652,64 @@ mod tests {
             });
             assert_eq!(read.unwrap(), file.info.size);
         }
+    }
+}
+
+#[cfg(test)]
+mod live_software {
+    /// Opt-in, against a real device on USB and Apple's servers: `cargo test live_software -- --ignored
+    /// --nocapture`. Reads the catalog, the build manifest and asks Apple whether it signs the newest release.
+    #[test]
+    #[ignore]
+    fn live_software() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watch = super::watch(move |phones| {
+            let _ = sender.send(phones);
+        });
+        let phone = receiver
+            .iter()
+            .flatten()
+            .find(|phone| !phone.model.is_empty())
+            .unwrap();
+        let release = super::latest_release(&phone.udid).unwrap();
+        println!(
+            "newest: iOS {} ({}), device: iOS {}",
+            release.version, release.build, phone.version
+        );
+        let signed = super::release_signed(&phone.udid, &release).unwrap();
+        println!(
+            "Apple signs iOS {} for {}: {signed}",
+            release.version, phone.model
+        );
+    }
+
+    /// Opt-in: a full backup into `FUSHI_BACKUP_DIR`, which must be set: `FUSHI_BACKUP_DIR=<folder> cargo test
+    /// live_backup -- --ignored --nocapture`. Reads the device; writes only that folder.
+    #[test]
+    #[ignore]
+    fn live_backup() {
+        assert!(
+            std::env::var_os("FUSHI_BACKUP_DIR").is_some(),
+            "set FUSHI_BACKUP_DIR"
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _watch = super::watch(move |phones| {
+            let _ = sender.send(phones);
+        });
+        let phone = receiver
+            .iter()
+            .flatten()
+            .find(|phone| !phone.model.is_empty())
+            .unwrap();
+        let mut last = 0.0;
+        super::back_up(&phone.udid, &mut |percent| {
+            if percent >= last + 10.0 {
+                println!("{percent:.0} %");
+                last = percent;
+            }
+            true
+        })
+        .unwrap();
+        println!("finished: {:?}", super::last_backup(&phone.udid));
     }
 }

@@ -842,6 +842,12 @@ pub fn saved_searches_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Saved Searches")
 }
 
+/// Where Fushi keeps iOS device backups: its own folder, never Finder's MobileSync (docs/ios-devices.md).
+pub fn backups_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join("Library/Application Support/org.malaysia.Fushi/Backup")
+}
+
 /// Finder's Last Opened: Spotlight's `kMDItemLastUsedDate`, which only opening an item sets.
 pub fn last_opened(path: &Path) -> Option<std::time::SystemTime> {
     let url = file_url(path)?;

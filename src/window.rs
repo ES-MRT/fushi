@@ -433,7 +433,7 @@ impl Component for FinderWindow {
             all_tags,
             Priority::Visible,
         );
-        // A folder on an iOS device lists through Fushi's own AFC client (docs/ios-devices.md).
+        // A folder on an iOS device lists through libimobiledevice's AFC (docs/ios-devices.md).
         let device_folder = crate::live::use_device_folder(
             shown_place
                 .on_device()
@@ -2670,7 +2670,24 @@ impl Component for FinderWindow {
             &folder_sizes.read(),
         );
         // A device folder that cannot be read says why in its place (the mockup's in-folder states).
+        // A device's root is Finder's device page; its folders list as any folder.
+        let device_root = location
+            .on_device()
+            .filter(|(_, path)| path == "/")
+            .map(|(udid, _)| udid.to_owned());
         let content = match &*device_folder.read() {
+            DeviceFolder::Items(at, _)
+                if *at == location && !searching && device_root.is_some() =>
+            {
+                crate::device_page::DeviceView(
+                    device_root.unwrap_or_default(),
+                    Callback::new(move |folder: Location| {
+                        let mut history = history;
+                        history.write().push(folder);
+                    }),
+                )
+                .into_element()
+            }
             DeviceFolder::Failed(at, access) if *at == location && !searching => {
                 let device = std::iter::successors(Some(location.clone()), Location::parent).last();
                 device_problem(

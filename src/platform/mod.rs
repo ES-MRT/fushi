@@ -52,6 +52,13 @@ pub const IMOBILEDEVICE: [&str; 2] = [
     "/usr/local/lib/libimobiledevice-1.0.6.dylib",
 ];
 
+/// The file libcurl is opened from: the soname on Linux, the system's copy on macOS.
+#[cfg(target_os = "linux")]
+pub const CURL: [&str; 1] = ["libcurl.so.4"];
+/// The file libcurl is opened from: the soname on Linux, the system's copy on macOS.
+#[cfg(target_os = "macos")]
+pub const CURL: [&str; 1] = ["/usr/lib/libcurl.4.dylib"];
+
 /// A poisoned lock still serves: a panicked worker leaves no half-written cache entry.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -77,7 +84,7 @@ pub use sys::{
     tags, thumbnail, utilities, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
-pub use sys::{SAVED_SEARCH_EXTENSION, saved_searches_dir};
+pub use sys::{SAVED_SEARCH_EXTENSION, backups_dir, saved_searches_dir};
 pub use sys::{date_added, metadata_date, metadata_text, version};
 pub use sys::{has_terminal, open_in_terminal};
 pub use sys::{locked, set_locked, set_stationery, stationery};

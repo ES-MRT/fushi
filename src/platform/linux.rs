@@ -1699,6 +1699,11 @@ pub fn saved_searches_dir() -> PathBuf {
     data_home().join("fushi").join("saved-searches")
 }
 
+/// Where Fushi keeps iOS device backups: `$XDG_DATA_HOME/fushi/backups/<udid>` (docs/ios-devices.md).
+pub fn backups_dir() -> PathBuf {
+    data_home().join("fushi").join("backups")
+}
+
 /// Linux has no hidden-extension flag (docs/linux-integration.md §10): every name shows its extension.
 pub fn show_all_extensions(_on: bool) {}
 

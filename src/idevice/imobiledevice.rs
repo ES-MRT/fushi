@@ -69,6 +69,23 @@ library! {
     plist_free: fn(Handle);
     plist_mem_free: fn(Handle);
     usbmuxd_read_pair_record: fn(*const c_char, *mut *mut c_char, *mut u32) -> c_int;
+    plist_from_memory: fn(*const c_char, u32, *mut Handle, *mut c_int) -> c_int;
+    lockdownd_start_service_with_escrow_bag: fn(Handle, *const c_char, *mut Handle) -> c_int;
+    afc_file_lock: fn(Handle, u64, c_int) -> c_int;
+    np_client_new: fn(Handle, Handle, *mut Handle) -> c_int;
+    np_client_free: fn(Handle) -> c_int;
+    np_post_notification: fn(Handle, *const c_char) -> c_int;
+    mobilebackup2_client_new: fn(Handle, Handle, *mut Handle) -> c_int;
+    mobilebackup2_client_free: fn(Handle) -> c_int;
+    mobilebackup2_receive_message: fn(Handle, *mut Handle, *mut *mut c_char) -> c_int;
+    mobilebackup2_send_raw: fn(Handle, *const c_char, u32, *mut u32) -> c_int;
+    mobilebackup2_receive_raw: fn(Handle, *mut c_char, u32, *mut u32) -> c_int;
+    mobilebackup2_version_exchange: fn(*mut c_void, *mut f64, c_char, *mut f64) -> c_int;
+    mobilebackup2_send_request: fn(Handle, *const c_char, *const c_char, *const c_char, Handle) -> c_int;
+    mobilebackup2_send_status_response: fn(Handle, c_int, *const c_char, Handle) -> c_int;
+    instproxy_client_new: fn(Handle, Handle, *mut Handle) -> c_int;
+    instproxy_client_free: fn(Handle) -> c_int;
+    instproxy_browse: fn(Handle, Handle, *mut Handle) -> c_int;
 }
 
 fn library() -> io::Result<&'static Library> {
@@ -250,26 +267,10 @@ impl Lockdown {
         refused(unsafe {
             (library.lockdownd_get_value)(self.client, raw(&domain), raw(&key), &mut node)
         })?;
-        let (mut bytes, mut length) = (ptr::null_mut(), 0u32);
-        // SAFETY: the node lockdownd gave; its binary form is copied out before both are freed.
-        let parsed = unsafe {
-            (library.plist_to_bin)(node, &mut bytes, &mut length);
-            let parsed = (!bytes.is_null())
-                .then(|| {
-                    plist::parse(std::slice::from_raw_parts(
-                        bytes.cast::<u8>(),
-                        length as usize,
-                    ))
-                })
-                .flatten();
-            (library.plist_mem_free)(bytes.cast());
-            (library.plist_free)(node);
-            parsed
-        };
-        parsed
+        // SAFETY: a node lockdownd gave, owned here.
+        unsafe { from_node(library, node) }
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable lockdownd value"))
     }
-
     /// Opens the TLS session with this computer's pair record; a device never trusted refuses with
     /// `MISSING_PAIR_RECORD` and nothing is paired.
     pub fn start_session(&mut self) -> io::Result<()> {
@@ -283,6 +284,50 @@ impl Lockdown {
         // SAFETY: null or malloc'd.
         unsafe { libc::free(session.cast()) };
         refused(code)
+    }
+}
+
+// A libplist node as Fushi's value; the node is freed.
+//
+// SAFETY: `node` is a live node owned by the caller, or null.
+unsafe fn from_node(library: &Library, node: Handle) -> Option<Value> {
+    let (mut bytes, mut length) = (ptr::null_mut(), 0u32);
+    // SAFETY: the caller's node; its binary form is copied out before both are freed.
+    unsafe {
+        (library.plist_to_bin)(node, &mut bytes, &mut length);
+        let parsed = (!bytes.is_null())
+            .then(|| {
+                plist::parse(std::slice::from_raw_parts(
+                    bytes.cast::<u8>(),
+                    length as usize,
+                ))
+            })
+            .flatten();
+        (library.plist_mem_free)(bytes.cast());
+        (library.plist_free)(node);
+        parsed
+    }
+}
+
+// Fushi's value as a libplist node the caller frees (or hands to a call that takes it).
+fn to_node(library: &Library, value: &Value) -> io::Result<Handle> {
+    let xml = plist::to_xml(value);
+    let mut node = ptr::null_mut();
+    // SAFETY: `xml.len()` bytes and an out-pointer; the format out-pointer may be null.
+    let code = unsafe {
+        (library.plist_from_memory)(
+            xml.as_ptr().cast(),
+            xml.len() as u32,
+            &mut node,
+            ptr::null_mut(),
+        )
+    };
+    match code {
+        0 if !node.is_null() => Ok(node),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unwritable property list",
+        )),
     }
 }
 
@@ -483,6 +528,389 @@ impl Afc {
         // SAFETY: the handle afc_file_open gave, closed once.
         unsafe { (library.afc_file_close)(self.client, handle) };
         result
+    }
+}
+
+/// The apps on the device that share files with a computer (`UIFileSharingEnabled`), as bundle id and name:
+/// installation_proxy's Browse, which only reads.
+pub fn shared_apps(udid: &str) -> io::Result<Vec<(String, String)>> {
+    let library = library()?;
+    let mut lockdown = Lockdown::connect(udid)?;
+    lockdown.start_session()?;
+    let mut service = ptr::null_mut();
+    // SAFETY: a live client in session, a C string and an out-pointer.
+    refused(unsafe {
+        (library.lockdownd_start_service)(
+            lockdown.client,
+            c"com.apple.mobile.installation_proxy".as_ptr(),
+            &mut service,
+        )
+    })?;
+    let mut client = ptr::null_mut();
+    // SAFETY: the device and the service just started; the descriptor is freed once the client holds it.
+    let code = unsafe {
+        let code = (library.instproxy_client_new)(lockdown.device.0, service, &mut client);
+        (library.lockdownd_service_descriptor_free)(service);
+        code
+    };
+    if code != 0 {
+        return Err(io::Error::other(format!("installation_proxy error {code}")));
+    }
+    let attributes = [
+        "CFBundleIdentifier",
+        "CFBundleDisplayName",
+        "CFBundleName",
+        "UIFileSharingEnabled",
+    ];
+    let options = Value::Dict(vec![
+        (
+            "ApplicationType".to_owned(),
+            Value::String("User".to_owned()),
+        ),
+        (
+            "ReturnAttributes".to_owned(),
+            Value::Array(
+                attributes
+                    .iter()
+                    .map(|name| Value::String((*name).to_owned()))
+                    .collect(),
+            ),
+        ),
+    ]);
+    let options = to_node(library, &options);
+    let mut result = ptr::null_mut();
+    // SAFETY: a live client, a node and an out-pointer; the client and the options are freed once.
+    let code = unsafe {
+        let code = match options {
+            Ok(options) => {
+                let code = (library.instproxy_browse)(client, options, &mut result);
+                (library.plist_free)(options);
+                code
+            }
+            Err(_) => -1,
+        };
+        (library.instproxy_client_free)(client);
+        code
+    };
+    if code != 0 {
+        return Err(io::Error::other(format!("installation_proxy error {code}")));
+    }
+    // SAFETY: the result node browse gave, owned here.
+    let Some(Value::Array(apps)) = (unsafe { from_node(library, result) }) else {
+        return Ok(Vec::new());
+    };
+    let mut shared: Vec<(String, String)> = apps
+        .iter()
+        .filter(|app| app.get("UIFileSharingEnabled") == Some(&Value::Bool(true)))
+        .filter_map(|app| {
+            let id = app.str("CFBundleIdentifier")?.to_owned();
+            let name = app
+                .str("CFBundleDisplayName")
+                .or(app.str("CFBundleName"))
+                .unwrap_or(&id)
+                .to_owned();
+            Some((id, name))
+        })
+        .collect();
+    shared.sort_by_key(|(_, name)| name.to_lowercase());
+    Ok(shared)
+}
+
+/// A mobilebackup2 connection with what a backup holds around it: the notification proxy that tells the device
+/// a sync runs, and AFC with the sync lock iTunes takes. Dropping it releases the lock and frees all three.
+pub struct Backup2 {
+    client: Handle,
+    notifications: Handle,
+    files: Afc,
+    lock: Option<u64>,
+}
+
+// SAFETY: one backup runs on one thread; libimobiledevice holds no thread-local state for these clients.
+unsafe impl Send for Backup2 {}
+
+/// The status of one raw frame of a backup's file stream.
+pub const RAW_DATA: u8 = 0x0c;
+
+impl Backup2 {
+    /// mobilebackup2 on the device with `udid`, protocol 2.0 or 2.1, inside the sync lock; also the device's
+    /// values Info.plist needs. Fails, starting nothing more, when the lock cannot be had in 10 seconds.
+    pub fn connect(udid: &str) -> io::Result<(Self, Value)> {
+        let library = library()?;
+        let mut lockdown = Lockdown::connect(udid)?;
+        lockdown.start_session()?;
+        let values = lockdown.value(None, None)?;
+        let service = |name: &CStr, escrow: bool| -> io::Result<Handle> {
+            let mut service = ptr::null_mut();
+            // SAFETY: a live client in session, a C string and an out-pointer.
+            refused(unsafe {
+                match escrow {
+                    true => (library.lockdownd_start_service_with_escrow_bag)(
+                        lockdown.client,
+                        name.as_ptr(),
+                        &mut service,
+                    ),
+                    false => (library.lockdownd_start_service)(
+                        lockdown.client,
+                        name.as_ptr(),
+                        &mut service,
+                    ),
+                }
+            })?;
+            Ok(service)
+        };
+        let made = |code: c_int, what: &str| match code {
+            0 => Ok(()),
+            code => Err(io::Error::other(format!("{what} error {code}"))),
+        };
+        let notify = service(c"com.apple.mobile.notification_proxy", false)?;
+        let mut notifications = ptr::null_mut();
+        // SAFETY: the device and the service just started; the descriptor is freed once the client holds it.
+        made(
+            unsafe {
+                let code = (library.np_client_new)(lockdown.device.0, notify, &mut notifications);
+                (library.lockdownd_service_descriptor_free)(notify);
+                code
+            },
+            "notification_proxy",
+        )?;
+        let files = Afc::connect(udid)?;
+        let backup = service(c"com.apple.mobilebackup2", true)?;
+        let mut client = ptr::null_mut();
+        // SAFETY: as above.
+        let code = unsafe {
+            let code = (library.mobilebackup2_client_new)(lockdown.device.0, backup, &mut client);
+            (library.lockdownd_service_descriptor_free)(backup);
+            code
+        };
+        let mut connection = Backup2 {
+            client: ptr::null_mut(),
+            notifications,
+            files,
+            lock: None,
+        };
+        made(code, "mobilebackup2")?;
+        connection.client = client;
+        let (mut versions, mut chosen) = ([2.0f64, 2.1], 0.0f64);
+        // SAFETY: two versions and an out-pointer.
+        made(
+            unsafe {
+                (library.mobilebackup2_version_exchange)(
+                    client,
+                    versions.as_mut_ptr(),
+                    2,
+                    &mut chosen,
+                )
+            },
+            "mobilebackup2 version",
+        )?;
+        connection.take_lock()?;
+        Ok((connection, values))
+    }
+
+    fn post(&mut self, name: &CStr) {
+        if let Ok(library) = library() {
+            // SAFETY: a live client and a C string.
+            unsafe { (library.np_post_notification)(self.notifications, name.as_ptr()) };
+        }
+    }
+
+    // iTunes' sync lock: syncWillStart, an exclusive lock on /com.apple.itunes.lock_sync, syncDidStart.
+    fn take_lock(&mut self) -> io::Result<()> {
+        let library = library()?;
+        self.post(c"com.apple.itunes-mobdev.syncWillStart");
+        let mut handle = 0;
+        // SAFETY: a live client, a C string and an out-pointer; AFC_FOPEN_RW, as iTunes opens the lock file.
+        afc_result(unsafe {
+            (library.afc_file_open)(
+                self.files.client,
+                c"/com.apple.itunes.lock_sync".as_ptr(),
+                2,
+                &mut handle,
+            )
+        })?;
+        self.post(c"com.apple.itunes-mobdev.syncLockRequest");
+        for _ in 0..50 {
+            // SAFETY: the handle just opened; AFC_LOCK_EX.
+            match unsafe { (library.afc_file_lock)(self.files.client, handle, 2 | 4) } {
+                0 => {
+                    self.lock = Some(handle);
+                    self.post(c"com.apple.itunes-mobdev.syncDidStart");
+                    return Ok(());
+                }
+                19 => std::thread::sleep(std::time::Duration::from_millis(200)),
+                code => {
+                    // SAFETY: the handle just opened, closed once.
+                    unsafe { (library.afc_file_close)(self.files.client, handle) };
+                    return Err(afc_error(code));
+                }
+            }
+        }
+        // SAFETY: as above.
+        unsafe { (library.afc_file_close)(self.files.client, handle) };
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another sync holds the device",
+        ))
+    }
+
+    /// Sends `request` ("Backup") for `udid`, with `options` if any.
+    pub fn request(
+        &mut self,
+        request: &str,
+        udid: &str,
+        options: Option<&Value>,
+    ) -> io::Result<()> {
+        let library = library()?;
+        let (request, udid) = (text(request)?, text(udid)?);
+        let options = options
+            .map(|options| to_node(library, options))
+            .transpose()?;
+        // SAFETY: a live client, C strings and a node or null, freed after the call copies it.
+        let code = unsafe {
+            let code = (library.mobilebackup2_send_request)(
+                self.client,
+                request.as_ptr(),
+                udid.as_ptr(),
+                udid.as_ptr(),
+                options.unwrap_or(ptr::null_mut()),
+            );
+            if let Some(options) = options {
+                (library.plist_free)(options);
+            }
+            code
+        };
+        match code {
+            0 => Ok(()),
+            code => Err(io::Error::other(format!(
+                "mobilebackup2 refused the request ({code})"
+            ))),
+        }
+    }
+
+    /// The next DeviceLink message, or None while the device is not ready.
+    pub fn receive(&mut self) -> io::Result<Option<Value>> {
+        let library = library()?;
+        let (mut message, mut name) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a live client and out-pointers; the name is malloc'd, the node is freed by from_node.
+        let code = unsafe {
+            (library.mobilebackup2_receive_message)(self.client, &mut message, &mut name)
+        };
+        // SAFETY: null or malloc'd.
+        unsafe { libc::free(name.cast()) };
+        match code {
+            0 => Ok(unsafe { from_node(library, message) }),
+            -5 => Ok(None),
+            code => Err(io::Error::other(format!("mobilebackup2 error {code}"))),
+        }
+    }
+
+    /// DLMessageStatusResponse with `code`, `description` and `value` (empty when None).
+    pub fn status(
+        &mut self,
+        code: i64,
+        description: Option<&str>,
+        value: Option<&Value>,
+    ) -> io::Result<()> {
+        let library = library()?;
+        let description = description.map(text).transpose()?;
+        let value = value.map(|value| to_node(library, value)).transpose()?;
+        // SAFETY: a live client, a C string or null, and a node or null that is freed after the call copies it.
+        let code = unsafe {
+            let code = (library.mobilebackup2_send_status_response)(
+                self.client,
+                code as c_int,
+                description
+                    .as_ref()
+                    .map_or(ptr::null(), |text| text.as_ptr()),
+                value.unwrap_or(ptr::null_mut()),
+            );
+            if let Some(value) = value {
+                (library.plist_free)(value);
+            }
+            code
+        };
+        match code {
+            0 => Ok(()),
+            code => Err(io::Error::other(format!("mobilebackup2 error {code}"))),
+        }
+    }
+
+    /// Writes all of `bytes` to the raw file stream.
+    pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let library = library()?;
+        let mut at = 0;
+        while at < bytes.len() {
+            let mut sent = 0;
+            // SAFETY: the rest of `bytes`.
+            let code = unsafe {
+                (library.mobilebackup2_send_raw)(
+                    self.client,
+                    bytes[at..].as_ptr().cast(),
+                    (bytes.len() - at) as u32,
+                    &mut sent,
+                )
+            };
+            if code != 0 || sent == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "the device stopped reading",
+                ));
+            }
+            at += sent as usize;
+        }
+        Ok(())
+    }
+
+    /// Fills `buffer` from the raw file stream.
+    pub fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
+        let library = library()?;
+        let (mut at, mut idle) = (0, 0);
+        while at < buffer.len() {
+            let mut read = 0;
+            // SAFETY: the rest of `buffer`.
+            let code = unsafe {
+                (library.mobilebackup2_receive_raw)(
+                    self.client,
+                    buffer[at..].as_mut_ptr().cast(),
+                    (buffer.len() - at) as u32,
+                    &mut read,
+                )
+            };
+            match (code, read) {
+                (0 | -5, 0) if idle < 300 => idle += 1,
+                (0, read) => (at, idle) = (at + read as usize, 0),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the device stopped sending",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Backup2 {
+    fn drop(&mut self) {
+        let Ok(library) = library() else {
+            return;
+        };
+        if let Some(handle) = self.lock.take() {
+            // SAFETY: the lock's handle, unlocked (AFC_LOCK_UN) and closed once.
+            unsafe {
+                (library.afc_file_lock)(self.files.client, handle, 8 | 4);
+                (library.afc_file_close)(self.files.client, handle);
+            }
+            self.post(c"com.apple.itunes-mobdev.syncDidFinish");
+        }
+        // SAFETY: clients from their _new calls, or null, freed once.
+        unsafe {
+            if !self.client.is_null() {
+                (library.mobilebackup2_client_free)(self.client);
+            }
+            (library.np_client_free)(self.notifications);
+        }
     }
 }
 
