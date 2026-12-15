@@ -101,8 +101,11 @@ pub fn sidebar(
         let row = match takes_drop {
             true => {
                 let (target, on_drop) = (location.clone(), on_drop.clone());
+                // A row dragged inside the sidebar only finds its place between the rows, as Finder's.
                 row.drop_destination(move |paths: Vec<PathBuf>| {
-                    on_drop.call((target.clone(), paths))
+                    if !SIDEBAR_DRAG.get() {
+                        on_drop.call((target.clone(), paths))
+                    }
                 })
             }
             false => row,
@@ -125,13 +128,14 @@ pub fn sidebar(
             menu(row, Location::Applications, true)
         });
     let own_favorites = usize::from(applications.is_some()) + shown(&FAVORITES).len();
+    let movable = user_favorites.to_vec();
     let favorites = shown(&FAVORITES).into_iter().map(|entry| {
         let location = Location::Local(entry.path.clone());
         let row = SidebarItem::new(place_name(places, &entry.path))
             .symbol(place_symbol(entry.kind))
             .tag(place, location.clone())
             .style(finder_glyph);
-        menu(row, location, true)
+        menu(dragged_out(row, &entry.path, |_| {}), location, true)
     });
     // The user's favorites follow Finder's own, as Add to Sidebar appends them.
     let added = user_favorites.iter().map(|path| {
@@ -145,15 +149,12 @@ pub fn sidebar(
             .style(finder_glyph);
         // A favorite dragged between the rows moves there (`place_favorites`); dropped where nothing takes it, it
         // leaves the sidebar, as Finder's.
-        let (dragged, left) = (path.clone(), path.clone());
-        let row = row.draggable(
-            move || DragPayload::Files(vec![dragged.clone()]),
-            move |end: DragEnd| {
-                if end.operation == DragOperation::None {
-                    let _ = forget_favorite(&left);
-                }
-            },
-        );
+        let left = path.clone();
+        let row = dragged_out(row, path, move |end: DragEnd| {
+            if end.operation == DragOperation::None {
+                let _ = forget_favorite(&left);
+            }
+        });
         menu(row, location, true)
     });
     // Saved searches follow, as Finder's save sheet adds a Smart Folder to Favorites.
@@ -197,7 +198,7 @@ pub fn sidebar(
             (false, false) => Symbol::InternalDrive,
         };
         let silent = crate::live::on_silent_volume(&path);
-        let location = Location::Local(path);
+        let location = Location::Local(path.clone());
         let row = SidebarItem::new(volume.name.clone())
             .symbol(symbol)
             .style(gray_symbol);
@@ -208,7 +209,7 @@ pub fn sidebar(
                 symbol: StateValue::new(ShapeStyle::Role(Role::TertiaryLabel)),
                 ..style
             }),
-            false => row.tag(place, location.clone()),
+            false => dragged_out(row.tag(place, location.clone()), &path, |_| {}),
         };
         // shortcut: Settings ▸ Sidebar hides volumes by kind, so one volume cannot be removed; enable it when the
         // settings keep hidden volumes by id.
@@ -274,11 +275,12 @@ pub fn sidebar(
         .partition::<Vec<_>, _>(|entry| entry.kind != PlaceKind::Trash);
     let row = |entry: Place| {
         let location = Location::Local(entry.path.clone());
-        menu(
-            gray_row(place_name(places, &entry.path), entry, place),
-            location,
-            true,
-        )
+        let row = gray_row(place_name(places, &entry.path), entry.clone(), place);
+        let row = match entry.kind {
+            PlaceKind::Trash => row,
+            _ => dragged_out(row, &entry.path, |_| {}),
+        };
+        menu(row, location, true)
     };
     let (home, disks) = before_trash
         .into_iter()
@@ -311,7 +313,11 @@ pub fn sidebar(
             SidebarSection::new(tr!("favorites"))
                 // A folder dropped on Favorites joins them; dropping between rows to place it needs BK API.
                 // Items dropped between the rows join the user's favorites there; Finder's own come first.
-                .on_insert(move |(before, paths): (usize, Vec<PathBuf>)| {
+                .on_insert(move |(before, mut paths): (usize, Vec<PathBuf>)| {
+                    // Finder's own places and the volumes keep their rows; only the user's favorites move.
+                    if SIDEBAR_DRAG.get() {
+                        paths.retain(|path| movable.contains(path));
+                    }
                     let _ = place_favorites(before.saturating_sub(own_favorites), &paths);
                 })
                 .children(favorites),
@@ -414,6 +420,7 @@ pub fn remove(places: &[Place], preferences: &Preferences, location: &Location) 
 
 // Every window's sidebar watches the favorites, so an Add to Sidebar shows in all of them.
 thread_local! {
+    static SIDEBAR_DRAG: Cell<bool> = const { Cell::new(false) };
     static WATCHERS: RefCell<HashMap<u64, Publisher<Vec<PathBuf>>>> = RefCell::new(HashMap::new());
     static NEXT_WATCHER: Cell<u64> = const { Cell::new(0) };
 }
@@ -506,6 +513,21 @@ fn set_favorites(favorites: Vec<PathBuf>) -> io::Result<()> {
 }
 
 // Finder tints the Favorites symbols with the accent and leaves the Locations ones gray.
+// A row carries its file out as the views' items do (`text/uri-list` on Linux), so the Dock keeps a dropped folder.
+fn dragged_out(row: SidebarItem, path: &Path, on_end: impl Fn(DragEnd) + 'static) -> SidebarItem {
+    let path = path.to_path_buf();
+    row.draggable(
+        move || {
+            SIDEBAR_DRAG.set(true);
+            DragPayload::Files(vec![path.clone()])
+        },
+        move |end: DragEnd| {
+            SIDEBAR_DRAG.set(false);
+            on_end(end)
+        },
+    )
+}
+
 fn gray_row(name: String, entry: Place, place: State<Location>) -> SidebarItem {
     SidebarItem::new(name)
         .symbol(place_symbol(entry.kind))
