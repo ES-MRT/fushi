@@ -898,6 +898,7 @@ mod tests {
         assert!(dir.join("from/sub/new").exists());
         assert!(!dir.join("from/sub/a").exists());
         assert!(dir.join("to/sub/a").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

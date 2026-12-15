@@ -1846,9 +1846,9 @@ pub fn connect(
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     let mounted = child.wait()?.success() || errors.contains("already mounted");
-    // GVfs adds the folder once the mount is done; give the FUSE dir a moment to list it.
-    for _ in 0..20 {
-        if let Some(share) = gvfs::share_for(uri, &before, &gvfs_shares()).filter(|_| mounted) {
+    // GVfs adds the folder once the mount is done; give the FUSE dir a moment to list it, but not after a failure.
+    for _ in 0..20 * usize::from(mounted) {
+        if let Some(share) = gvfs::share_for(uri, &before, &gvfs_shares()) {
             return Ok(Some(gvfs_root().join(share)));
         }
         std::thread::sleep(Duration::from_millis(100));
