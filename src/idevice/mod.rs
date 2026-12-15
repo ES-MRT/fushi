@@ -280,11 +280,8 @@ pub fn eject(udid: &str) {
     publish(&mut registry);
 }
 
-/// Runs `work` on the device's AFC connection, opening one if needed; an error drops it so the next call reconnects.
-fn with_files<T>(
-    udid: &str,
-    work: impl FnOnce(&mut Afc<ServiceStream>) -> io::Result<T>,
-) -> io::Result<T> {
+// The device with `udid`, if it is attached and readable.
+fn ready(udid: &str) -> io::Result<Phone> {
     let phone = phone(udid)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the device is not connected"))?;
     if phone.access != Access::Ready {
@@ -293,6 +290,15 @@ fn with_files<T>(
             format!("{:?}", phone.access),
         ));
     }
+    Ok(phone)
+}
+
+/// Runs `work` on the device's AFC connection, opening one if needed; an error drops it so the next call reconnects.
+fn with_files<T>(
+    udid: &str,
+    work: impl FnOnce(&mut Afc<ServiceStream>) -> io::Result<T>,
+) -> io::Result<T> {
+    let phone = ready(udid)?;
     let shared = lock(registry()).files.get(udid).cloned();
     let shared = match shared {
         Some(shared) => shared,
@@ -394,23 +400,26 @@ pub fn copy_out(
     target: &Path,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<u64> {
+    // A copy reads on a connection of its own, so browsing the device does not wait for it to end.
+    let phone = ready(udid)?;
+    let mut files = Afc::new(lockdown::service(phone.id, udid, "com.apple.afc")?);
     let mut done = 0;
-    copy_into(udid, path, target, &mut done, progress)?;
+    copy_into(&mut files, path, target, &mut done, progress)?;
     Ok(done)
 }
 
 fn copy_into(
-    udid: &str,
+    files: &mut Afc<ServiceStream>,
     path: &str,
     target: &Path,
     done: &mut u64,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<()> {
-    if info(udid, path)?.is_dir {
+    if files.info(path)?.is_dir {
         fs::create_dir(target)?;
-        for entry in list(udid, path)? {
+        for entry in entries(files, path)? {
             copy_into(
-                udid,
+                files,
                 &join(path, &entry.name),
                 &target.join(&entry.name),
                 done,
@@ -421,10 +430,7 @@ fn copy_into(
     }
     let mut file = fs::File::create_new(target)?;
     let start = *done;
-    let copied = with_files(udid, |files| {
-        files.read_file(path, &mut file, &mut |n| progress(start + n))
-    });
-    match copied {
+    match files.read_file(path, &mut file, &mut |n| progress(start + n)) {
         Ok(n) => {
             *done += n;
             Ok(())
