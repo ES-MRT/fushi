@@ -359,9 +359,10 @@ fn content_type(kind: Kind) -> &'static str {
 pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
     let today = search::day_of(std::time::SystemTime::now());
     let predicate = spotlight_predicate(&search::parse(text, today), true, true);
-    std::fs::write(
+    ctappearance::replace_file(
         path,
-        saved_search_plist(text, &scope.to_string_lossy(), &predicate),
+        saved_search_plist(text, &scope.to_string_lossy(), &predicate).as_bytes(),
+        0o644,
     )
 }
 
