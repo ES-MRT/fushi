@@ -39,6 +39,19 @@ fn read_text(path: &Path) -> Option<String> {
     read_small(path, TEXT_BYTES).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+// The text of a file Fushi rewrites whole: only a missing file reads as empty, so an unreadable, special, huge or
+// non-UTF-8 file is never replaced by one holding only Fushi's key.
+fn read_to_rewrite(path: &Path) -> io::Result<String> {
+    if let Err(error) = fs::symlink_metadata(path) {
+        return match error.kind() {
+            io::ErrorKind::NotFound => Ok(String::new()),
+            _ => Err(error),
+        };
+    }
+    let bytes = read_small(path, TEXT_BYTES).ok_or(io::ErrorKind::InvalidData)?;
+    String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 const TEXT_BYTES: u64 = 16 << 20;
 const ICON_BYTES: u64 = 8 << 20;
 
@@ -827,7 +840,7 @@ fn directory_icon(path: &Path) -> Option<String> {
 // Writes `.directory` with `Icon` set or removed; a file left with no key is deleted.
 fn set_directory_icon(path: &Path, icon: Option<&str>) -> io::Result<()> {
     let file = path.join(DIRECTORY);
-    let contents = read_text(&file).unwrap_or_default();
+    let contents = read_to_rewrite(&file)?;
     let updated = xdg::set_key(&contents, DESKTOP_ENTRY, "Icon", icon);
     match updated.lines().any(|line| line.contains('=')) {
         // Replaced whole: a full disk or a kill mid-write must not cut the folder's KDE settings short.
@@ -1282,14 +1295,12 @@ pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {
     let desktops = mimeapps::list_names(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     for name in desktops.iter().filter(|name| *name != "mimeapps.list") {
         let file = config.join(name);
-        if let Some(text) =
-            read_text(&file).and_then(|text| mimeapps::without_default(&text, &mime))
-        {
+        if let Some(text) = mimeapps::without_default(&read_to_rewrite(&file)?, &mime) {
             ctappearance::replace_file(&file, text.as_bytes(), 0o644)?;
         }
     }
     let file = config.join("mimeapps.list");
-    let changed = mimeapps::with_default(&read_text(&file).unwrap_or_default(), &mime, &app.id);
+    let changed = mimeapps::with_default(&read_to_rewrite(&file)?, &mime, &app.id);
     ctappearance::replace_file(&file, changed.as_bytes(), 0o644)
 }
 
