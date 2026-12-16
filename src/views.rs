@@ -355,7 +355,7 @@ pub fn content(
                 .drop_destination(
                     move |path: Vec<usize>| {
                         node_item(&accepting, &accept_items, &path, listing)
-                            .is_some_and(|item| item.is_dir && !platform::is_package(&item.path))
+                            .is_some_and(|item| is_folder(&item))
                     },
                     move |(dropped, target): (Vec<PathBuf>, Vec<usize>)| {
                         let folder = match &target[..] {
@@ -373,9 +373,7 @@ pub fn content(
                         Some(&[index]) => open(vec![index]),
                         Some(path) => match item_at(&shown, path, listing) {
                             // A folder opened in a later column becomes the window's folder, with a History entry.
-                            Some(item) if item.is_dir && !platform::is_package(&item.path) => {
-                                open_folder.call(item.path.clone())
-                            }
+                            Some(item) if is_folder(&item) => open_folder.call(item.path.clone()),
                             Some(item) => platform::open(&item.path),
                             None => {}
                         },
@@ -1070,12 +1068,6 @@ fn gallery_preview(item: &Item, (width, height): (f32, f32), previews: bool) -> 
     }
 }
 
-fn item_image(item: &Item, size: f32) -> Image {
-    item_bytes(&item.path, size)
-        .map_or_else(|| Image::system(fallback_symbol(item)), Image::data)
-        .size(size)
-}
-
 fn fallback_symbol(item: &Item) -> Symbol {
     match item.is_dir {
         true => Symbol::Folder,
@@ -1365,11 +1357,7 @@ fn drag_preview(items: &Rc<Vec<Item>>, size: f32) -> impl Fn(usize) -> Option<By
 // Folders take drops; packages, which open as one item, do not.
 fn accepts_drops(items: &Rc<Vec<Item>>) -> impl Fn(usize) -> bool + 'static {
     let items = items.clone();
-    move |index| {
-        items
-            .get(index)
-            .is_some_and(|item| item.is_dir && !platform::is_package(&item.path))
-    }
+    move |index| items.get(index).is_some_and(is_folder)
 }
 
 // A drop lands in the folder under the pointer, or in the folder shown.
@@ -2247,7 +2235,8 @@ fn disclosure_rows(
 }
 
 // A folder the list and column views open; a package (an app, a bundle) is one item there, as in Finder.
-fn is_folder(item: &Item) -> bool {
+/// A folder that opens as one: not a package, which opens as a document.
+pub fn is_folder(item: &Item) -> bool {
     item.is_dir && !platform::is_package(&item.path)
 }
 
@@ -2563,7 +2552,7 @@ impl Component for Preview {
                     .frame(width.min(picture), width.min(picture))
                     .into_element(),
                 None => text_preview(item, (width, picture))
-                    .unwrap_or_else(|| item_image(item, width.min(picture)).into_element()),
+                    .unwrap_or_else(|| view_image(item, width.min(picture), true).into_element()),
             },
             _ => stack(items, width.min(picture)),
         };
@@ -2728,7 +2717,7 @@ fn stack(items: &[Item], side: f32) -> Element {
                         .height(Size::px(side))
                         .center()
                         .rotate(tilt)
-                        .child(item_image(item, side * STACKED))
+                        .child(view_image(item, side * STACKED, true))
                         .into_element()
                 }),
         )

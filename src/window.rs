@@ -1395,7 +1395,7 @@ impl Component for FinderWindow {
                 if *history.peek().current() == Location::AllTags {
                     let mut history = history;
                     history.write().push(Location::Tag(item.name.clone()));
-                } else if item.is_dir && !platform::is_package(&item.path) {
+                } else if views::is_folder(&item) {
                     let mut history = history;
                     let target = item.path.to_string_lossy().into_owned();
                     match (item.path.is_absolute(), Location::parse(&target)) {

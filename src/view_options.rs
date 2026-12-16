@@ -23,12 +23,12 @@ use torin::prelude::Position;
 use crate::ID as APP;
 use crate::bars::ICON_SIZES;
 use crate::folder::Item;
+use crate::format;
 use crate::localize::tr;
 use crate::menus::{SHOW_VIEW_OPTIONS, SNAP_TO_GRID, SORT_ATTRIBUTES, SORT_BY_NONE};
 use crate::panels;
 use crate::settings::Preferences;
 use crate::views::{self, FolderView, GroupBy, ViewMode};
-use crate::{format, platform};
 
 pub const ID: &str = "view-options";
 
@@ -106,7 +106,7 @@ type KnownSize = (SystemTime, Option<(u32, u32)>);
 /// Icon view's «Mostrar información» line, as Finder writes it (icon-view.md "Show item info"): a folder's item count,
 /// a picture's pixel size (Apple's Mac User Guide), an archive's or a disk image's size; nothing for documents and apps.
 pub fn item_info(item: &Item) -> Option<String> {
-    if item.is_dir && !platform::is_package(&item.path) {
+    if views::is_folder(item) {
         let modified = std::fs::metadata(&item.path)
             .and_then(|metadata| metadata.modified())
             .ok()?;

@@ -112,10 +112,8 @@ folder-more-tags = Agregar
 edit-folder-tags = Editar etiquetas…
 edit-all-tags = Editar todas las etiquetas…
 remove-tag-from-folder = Eliminar etiqueta de la carpeta
-select-symbol-for-folder = Seleccionar símbolo para la carpeta
 clear-folder-symbol = Borrar
 folder-emojis = Emojis
-select-emoji-for-folder = Seleccionar emoji para la carpeta
 remove-icon-to-customize = Para mostrar el emoji o símbolo seleccionado, primero debes eliminar el ícono actual. Esta acción no se puede deshacer.
 remove-and-customize = Eliminar y personalizar
 keep-current-icon = Mantener ícono actual
@@ -552,7 +550,6 @@ info-on-disk-items = { $size } ({ $disk } en el disco) para { $count ->
     [one] 1 elemento
    *[other] { $count } elementos
 }
-info-privilege = Privilegio
 info-more-info = Más información:
 info-fetching = Descargando…
 info-last-opened = Última apertura:
@@ -893,8 +890,6 @@ device-page = Dispositivo
 device-battery = { $level } %
 device-software = Software:
 device-version = iOS { $version }
-device-capacity = Capacidad:
-device-available = { $available } disponibles de { $total }
 device-tabs = Secciones del dispositivo
 device-tab-general = General
 device-tab-music = Música
