@@ -936,7 +936,9 @@ impl Component for FinderWindow {
             let chosen = place.read().clone();
             match chosen.as_local().filter(|path| is_saved_search(path)) {
                 Some(path) => open_saved_search(path),
-                None => history.write().push(chosen),
+                // A write notifies even when the place is already current, which would list the folder again.
+                None if *history.peek().current() != chosen => history.write().push(chosen),
+                None => {}
             }
         });
         let window = use_hook(|| WAKES.fetch_add(1, Ordering::Relaxed) + 1);

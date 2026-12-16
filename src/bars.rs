@@ -400,8 +400,9 @@ impl Component for CriteriaRow {
                     ],
                 );
                 let mut parts = vec![text(tr!("criteria-is")), operators];
-                match DATE_OPERATORS[*operator.read()] {
-                    DateOperator::WithinLast => parts.extend([
+                // The operator still holds the Kind row's index until the attribute's reset reaches it.
+                match DATE_OPERATORS.get(*operator.read()) {
+                    Some(DateOperator::WithinLast) => parts.extend([
                         field(44.0, ""),
                         popup(
                             tr!("criteria-days"),
@@ -414,7 +415,7 @@ impl Component for CriteriaRow {
                             ],
                         ),
                     ]),
-                    DateOperator::Exactly | DateOperator::Before | DateOperator::After => {
+                    Some(DateOperator::Exactly | DateOperator::Before | DateOperator::After) => {
                         parts.push(field(96.0, tr!("criteria-date-format")))
                     }
                     _ => {}

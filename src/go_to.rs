@@ -93,9 +93,10 @@ fn completions(typed: &str, home: &Path, current: &Path) -> Vec<PathBuf> {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            path.is_dir()
-                && name.to_lowercase().starts_with(&wanted)
+            // The name first: a folder of 100k entries is not stat'ed on each key typed.
+            name.to_lowercase().starts_with(&wanted)
                 && (!name.starts_with('.') || prefix.starts_with('.'))
+                && path.is_dir()
         })
         .collect();
     found.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));

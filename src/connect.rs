@@ -340,6 +340,11 @@ struct Field {
 }
 
 impl Component for Field {
+    // Keyed by the question: each prompt starts from gio's default, not the previous answer.
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.label)
+    }
+
     fn render(&self) -> impl IntoElement {
         let text = use_state({
             let default = self.default.clone();

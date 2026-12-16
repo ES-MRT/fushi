@@ -950,12 +950,22 @@ pub fn set_custom_icon(path: &Path, png: Option<&[u8]>) -> io::Result<()> {
 
 /// The mimeapps levels with their desktop entries, read on each call so a new app shows at once.
 fn levels() -> Vec<mimeapps::Level> {
+    // `inside` holds the folders being read: a link back to one of them (`ln -s .. loop`) would recurse until the stack
+    // overflows. A linked folder elsewhere is read, as NixOS profiles link whole folders of entries.
     fn entries(
         applications: &Path,
         dir: &Path,
         languages: &[String],
         found: &mut Vec<DesktopEntry>,
+        inside: &mut Vec<PathBuf>,
     ) {
+        let Ok(real) = fs::canonicalize(dir) else {
+            return;
+        };
+        if inside.contains(&real) {
+            return;
+        }
+        inside.push(real);
         let mut paths: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -965,7 +975,7 @@ fn levels() -> Vec<mimeapps::Level> {
         paths.sort();
         for path in paths {
             if path.is_dir() {
-                entries(applications, &path, languages, found);
+                entries(applications, &path, languages, found, inside);
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == "desktop")
@@ -978,6 +988,7 @@ fn levels() -> Vec<mimeapps::Level> {
                 }
             }
         }
+        inside.pop();
     }
     let names = mimeapps::list_names(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     let languages = languages();
@@ -1002,7 +1013,7 @@ fn levels() -> Vec<mimeapps::Level> {
             entries: Vec::new(),
         };
         if has_entries {
-            entries(&dir, &dir, &languages, &mut level.entries);
+            entries(&dir, &dir, &languages, &mut level.entries, &mut Vec::new());
         }
         level
     })
@@ -1494,7 +1505,9 @@ pub fn eject(volume: &Volume, force: bool, only: bool) -> io::Result<()> {
     if volume.id.is_empty() {
         let path = volume.path.as_ref().ok_or(io::ErrorKind::NotFound)?;
         if let Some(uri) = gvfs_share(path).and_then(|name| gvfs::share_uri(&name)) {
-            let output = Command::new("gio").args(["mount", "-u", &uri]).output()?;
+            let output = Command::new("gio")
+                .args(["mount", "-u", "--", &uri])
+                .output()?;
             return match output.status.success() {
                 true => Ok(()),
                 false => Err(io::Error::other(
@@ -1842,7 +1855,7 @@ pub fn connect(
 ) -> io::Result<Option<PathBuf>> {
     let before = gvfs_shares();
     let mut child = Command::new("gio")
-        .args(["mount", uri])
+        .args(["mount", "--", uri])
         // gio's own prompts (User, Domain, Password, Choice) are what `gvfs::waiting_for` reads.
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())

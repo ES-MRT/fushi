@@ -115,7 +115,10 @@ fn next_in_series(siblings: &[String], extension: &str) -> Option<String> {
         .into_iter()
         .filter(|(_, _, count, _)| *count >= 2)
         .max_by_key(|(_, last, count, _)| (*count, *last))?;
-    Some(format!("{prefix}{:0width$}{extension}", last + 1))
+    Some(format!(
+        "{prefix}{:0width$}{extension}",
+        last.checked_add(1)?
+    ))
 }
 
 #[cfg(test)]
