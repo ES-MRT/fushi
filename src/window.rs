@@ -3521,10 +3521,12 @@ fn enclosing(location: &Location, volumes: &[Volume]) -> Option<Location> {
 }
 
 /// The home trash's `files/` and this user's trash on each mounted volume, which Empty Trash empties together.
+// A volume that does not answer is left out: its trash would hold the UI thread.
 fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
     let tops: Vec<PathBuf> = volumes
         .iter()
         .filter_map(|volume| volume.path.clone())
+        .filter(|top| !crate::live::on_silent_volume(top))
         .collect();
     trash::trash_directories(&tops)
 }
@@ -3747,7 +3749,9 @@ fn place(
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<()> {
     let (name, is_dir) = name_and_kind(from)?;
-    let here = from.parent() == Some(transfer.folder.as_path());
+    let here = from
+        .parent()
+        .is_some_and(|parent| ops::same_file(parent, &transfer.folder));
     let (moving, exact) = (transfer.moving, transfer.exact);
     let stopped_at = RefCell::new(None);
     let put = |to: &Path| match moving {
@@ -3781,7 +3785,11 @@ fn place(
         }
         Some(Choice::Replace) => {
             let target = transfer.folder.join(&name);
-            if from.starts_with(&target) {
+            // The taken item may be the source itself, or hold it, reached another way: trashing it would lose it.
+            if from.starts_with(&target)
+                || ops::same_file(from, &target)
+                || ops::inside(from, &target)
+            {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             // Finder deletes the replaced item; Fushi trashes it, so Undo can bring it back.
@@ -5210,12 +5218,12 @@ impl Files {
     }
 
     fn empty_trash(mut self, trashes: Vec<PathBuf>) {
-        // A step that would put back an erased item could bring back another one trashed under its name.
-        self.undo.write().retain(|step| !step.trashes());
-        self.redo.write().retain(|step| !step.trashes());
         let Some(first) = trashes.first().cloned() else {
             return;
         };
+        // A step that would put back an erased item could bring back another one trashed under its name.
+        self.undo.write().retain(|step| !step.trashes());
+        self.redo.write().retain(|step| !step.trashes());
         EMPTYING.store(true, Ordering::Relaxed);
         self.background(tr!("emptying-trash").to_owned(), first, move |_| {
             let emptied = trashes

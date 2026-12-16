@@ -1956,6 +1956,17 @@ pub fn hidden_flag(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Writes back the file system that holds the folder `path` (syncfs(2)); since Linux 5.8 it also reports a writeback
+/// error, as of a disk pulled out.
+pub fn sync_file_system(path: &Path) -> io::Result<()> {
+    let folder = fs::File::open(path)?;
+    // SAFETY: `folder` holds the descriptor open for the call.
+    match unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&folder)) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to`.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;

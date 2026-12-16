@@ -594,6 +594,13 @@ pub fn hidden_flag(metadata: &std::fs::Metadata) -> bool {
     metadata.st_flags() & libc::UF_HIDDEN != 0
 }
 
+/// Writes back every file system: macOS has no syncfs(2).
+pub fn sync_file_system(_path: &Path) -> io::Result<()> {
+    // SAFETY: sync(2) takes no argument and cannot fail.
+    unsafe { libc::sync() };
+    Ok(())
+}
+
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to` (`renamex_np`, `RENAME_EXCL`).
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;

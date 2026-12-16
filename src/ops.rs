@@ -71,6 +71,14 @@ pub fn inside(folder: &Path, item: &Path) -> bool {
     }
 }
 
+/// Whether `a` and `b` name one file or folder, links followed: a folder reached through a link or a bind mount.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
 /// What a counted copy or archive ends with when its `keep_going` answers false: Stop was pressed.
 #[derive(Debug)]
 pub struct Stopped;
@@ -429,16 +437,9 @@ pub fn is_mount_point(path: &Path) -> bool {
     }
 }
 
+/// `remove_item_until` to the end: a disk mounted inside is never emptied.
 pub fn remove_item(path: &Path) -> io::Result<()> {
-    absolute(path)?;
-    if is_mount_point(path) {
-        return Err(io::ErrorKind::ResourceBusy.into());
-    }
-    if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
+    remove_item_until(path, &|| true)
 }
 
 // A relative path is never a listed file: an iOS device's `afc://` item would resolve against the working folder.
@@ -465,6 +466,8 @@ pub fn move_item(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io
     match rename_item(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             copy_item_counted(from, to, keep_going)?;
+            // The copy is on the destination's disk before the source goes: a disk pulled mid-writeback would lose both.
+            platform::sync_file_system(to.parent().unwrap_or(to))?;
             remove_moved(from, to)
         }
         result => result,
