@@ -62,13 +62,12 @@ const CHUNK: usize = 32 * 1024;
 /// Seconds from 1970 to Core Foundation's 2001.
 const CF_EPOCH: f64 = 978_307_200.0;
 
-// A path the device names, inside `root` only: no absolute part and no `..`.
+// A path the device names, inside `root` only: no absolute part, no `..`, and never `root` itself, which holds every
+// device's backup.
 fn inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative = Path::new(relative);
-    match relative
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
+    let mut parts = relative.components().peekable();
+    match parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_))) {
         true => Ok(root.join(relative)),
         false => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -123,15 +122,28 @@ fn read_be32(link: &mut dyn Link) -> io::Result<usize> {
     Ok(u32::from_be_bytes(word) as usize)
 }
 
+// A name or an error text; the length comes off the wire, so it is bounded before it is allocated.
+const MAX_TEXT: usize = 64 * 1024;
+
 fn read_text(link: &mut dyn Link) -> io::Result<Option<String>> {
     match read_be32(link)? {
         0 => Ok(None),
-        length => {
-            let mut bytes = vec![0; length];
-            link.receive_exact(&mut bytes)?;
-            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
-        }
+        length => Ok(Some(
+            String::from_utf8_lossy(&receive_text(link, length)?).into_owned(),
+        )),
     }
+}
+
+fn receive_text(link: &mut dyn Link, length: usize) -> io::Result<Vec<u8>> {
+    if length > MAX_TEXT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a DeviceLink text is too long",
+        ));
+    }
+    let mut bytes = vec![0; length];
+    link.receive_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 // The host sends files the device asks for: each as chunks of data, then a success or an error code.
@@ -202,12 +214,17 @@ fn upload(link: &mut dyn Link, root: &Path) -> io::Result<()> {
             link.receive_exact(&mut code)?;
         }
         while length > 0 && code[0] == DATA {
-            let mut data = vec![0; length - 1];
-            link.receive_exact(&mut data)?;
-            if let Ok(file) = &mut file
-                && let Err(error) = file.write_all(&data)
-            {
-                failure.get_or_insert(error);
+            let mut left = length - 1;
+            let mut data = vec![0; left.min(CHUNK)];
+            while left > 0 {
+                let piece = &mut data[..left.min(CHUNK)];
+                link.receive_exact(piece)?;
+                left -= piece.len();
+                if let Ok(file) = &mut file
+                    && let Err(error) = file.write_all(piece)
+                {
+                    failure.get_or_insert(error);
+                }
             }
             length = read_be32(link)?;
             if length > 0 {
@@ -218,8 +235,7 @@ fn upload(link: &mut dyn Link, root: &Path) -> io::Result<()> {
         if length == 0 {
             break;
         }
-        let mut rest = vec![0; length - 1];
-        link.receive_exact(&mut rest)?;
+        let rest = receive_text(link, length - 1)?;
         if code[0] == REMOTE_ERROR {
             failure.get_or_insert(io::Error::other(
                 String::from_utf8_lossy(&rest).into_owned(),
@@ -289,11 +305,18 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    if to.starts_with(from) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    copy_tree(from, to)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     if from.is_dir() {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
         }
         return Ok(());
     }
@@ -389,9 +412,10 @@ pub fn serve(
                     let Value::String(to) = to else {
                         return Ok(());
                     };
-                    let to = inside(root, to)?;
+                    let (from, to) = (inside(root, from)?, inside(root, to)?);
+                    fs::symlink_metadata(&from)?;
                     remove(&to)?;
-                    fs::rename(inside(root, from)?, to)
+                    fs::rename(from, to)
                 });
                 reply(link, moved)?;
             }
@@ -486,9 +510,9 @@ pub fn made(folder: &Path) -> Option<SystemTime> {
     }
     let status = plist::parse(&fs::read(folder.join("Status.plist")).ok()?)?;
     match status.get("Date")? {
-        Value::Date(seconds) => {
-            Some(UNIX_EPOCH + std::time::Duration::from_secs_f64((seconds + CF_EPOCH).max(0.0)))
-        }
+        Value::Date(seconds) => UNIX_EPOCH.checked_add(
+            std::time::Duration::try_from_secs_f64((seconds + CF_EPOCH).max(0.0)).ok()?,
+        ),
         _ => None,
     }
 }
@@ -815,6 +839,7 @@ mod tests {
         assert!(inside(root, "UDID/Manifest.plist").is_ok());
         assert!(inside(root, "../etc/passwd").is_err());
         assert!(inside(root, "/etc/passwd").is_err());
+        assert!(inside(root, "").is_err());
     }
 
     #[test]
