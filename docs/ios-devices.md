@@ -203,9 +203,11 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    (`$XDG_CACHE_HOME/fushi/opened/<pid>/`, `~/Library/Caches/org.malaysia.Fushi/Opened/<pid>/`
    on macOS; on disk, as a video would fill the runtime dir's RAM). Fushi
    cannot tell when the app it opened the copy with closes it, so, as Mail's
-   «Remove unedited downloads: When Mail Quits» (source 11), the copies go
-   when Fushi exits, and those of a Fushi that was killed go when the next
-   one starts: each folder whose process has ended is removed.
+   «Remove unedited downloads: When Mail Quits» (source 11), the unedited
+   copies go when Fushi exits, and those of a Fushi that was killed go when
+   the next one starts. A copy is unedited while its modification time is
+   still its folder's stamp, which `idevice::copy_to_open` sets; an edited
+   copy stays where it is.
 8. Held, drawn disabled: restoring a backup, turning encryption on and
    changing its password (the owner holds them on a real device; the tests
    play them), Configure Accessibility (it writes the device's settings), and

@@ -4968,7 +4968,7 @@ impl Files {
         true
     }
 
-    /// Opens a file on an iOS device: copied into a folder of its own (`idevice::opened_folder`), then opened from there.
+    /// Opens a file on an iOS device: copied into a folder of its own (`idevice::copy_to_open`), then opened from there.
     fn open_from_device(self, item: Location) {
         let Some((udid, path)) = item.on_device().map(|(udid, path)| (udid.to_owned(), path))
         else {
@@ -4982,11 +4982,7 @@ impl Files {
             folder = name.clone()
         );
         self.background(title, PathBuf::from(item.to_uri()), move |job| {
-            let opened = crate::idevice::opened_folder().and_then(|folder| {
-                let target = folder.join(&name);
-                crate::idevice::copy_out(&udid, &path, &target, &mut |_| !job.stopped())
-                    .map(|_| target)
-            });
+            let opened = crate::idevice::copy_to_open(&udid, &path, &name, &mut |_| !job.stopped());
             match opened {
                 Ok(target) => {
                     platform::open(&target);

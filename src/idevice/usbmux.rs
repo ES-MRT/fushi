@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::lockdown::{self, Attachment, Link, Route};
+use crate::idevice::invalid;
 use crate::plist::{self, Value};
 
 const SOCKET: &str = "/var/run/usbmuxd";
@@ -76,10 +77,6 @@ pub(super) fn read_message(stream: &mut UnixStream) -> io::Result<Value> {
     let mut body = vec![0; body_length(&header)?];
     stream.read_exact(&mut body)?;
     plist::parse(&body).ok_or_else(|| invalid("unreadable usbmuxd reply"))
-}
-
-fn invalid(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
 }
 
 // Every request names its client, as libusbmuxd does; usbmuxd logs it.

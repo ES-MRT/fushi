@@ -5,6 +5,7 @@
 use std::io::{self, Read};
 
 use super::curl::{self, Request};
+use crate::idevice::invalid;
 use crate::plist::{self, Value};
 
 /// Apple's catalog of iOS releases, by model, that iTunes and idevicerestore read.
@@ -73,10 +74,6 @@ fn newest_in(catalog: &Value, product_type: &str) -> Option<Release> {
         build: text(restore, &["BuildVersion"]).unwrap_or(build),
         firmware_url: text(restore, &["FirmwareURL"])?,
     })
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
 
 fn word(bytes: &[u8], at: usize, size: usize) -> Option<u64> {

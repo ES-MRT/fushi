@@ -628,32 +628,53 @@ fn nested(error: io::Error) -> io::Error {
     }
 }
 
-/// A new owner-only folder for one file opened from a device, inside this process's folder of `platform::opened_dir`:
-/// apps read only local files, and the copy goes when Fushi quits or, if it was killed, when it next starts.
-pub fn opened_folder() -> io::Result<PathBuf> {
+/// Copies the device file `path` into a new owner-only folder of this process's folder of `platform::opened_dir`,
+/// for an app to open: apps read only local files. The copy goes when Fushi quits or, if it was killed, when it next
+/// starts, unless it was edited.
+pub fn copy_to_open(
+    udid: &str,
+    path: &str,
+    name: &str,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> io::Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+        .map_or(0, |since| since.as_secs());
     let folder = own_opened_folder().join(stamp.to_string());
     // Only its owner may read the copy: a shared cache would show the photos to other users.
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&folder)?;
-    Ok(folder)
+    let target = folder.join(name);
+    copy_out(udid, path, &target, progress)?;
+    // The folder's stamp as the copy's modification time marks it unedited; whole seconds survive any file system.
+    fs::File::options()
+        .write(true)
+        .open(&target)?
+        .set_modified(unedited_time(stamp))?;
+    Ok(target)
+}
+
+fn unedited_time(stamp: u64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(stamp)
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
 }
 
 fn own_opened_folder() -> PathBuf {
     crate::platform::opened_dir().join(std::process::id().to_string())
 }
 
-/// Removes the opened copies of Fushi processes that ended, then those of this one when it exits. Fushi cannot know
-/// when the app it opened a copy with closes it, so it deletes the copy on quit, as Mail's «Remove unedited
-/// downloads: When Mail Quits» (docs/ios-devices.md).
+/// Removes the unedited opened copies of Fushi processes that ended, then those of this one when it exits. Fushi
+/// cannot know when the app it opened a copy with closes it, so it deletes the copy on quit, as Mail's «Remove
+/// unedited downloads: When Mail Quits» (docs/ios-devices.md); an edited copy stays.
 pub fn clean_opened() {
     sweep_opened(&crate::platform::opened_dir(), alive);
     extern "C" fn remove_own() {
-        let _ = fs::remove_dir_all(own_opened_folder());
+        remove_unedited(&own_opened_folder());
     }
     // SAFETY: `remove_own` is a plain function that touches only its own folder and never unwinds past `exit`.
     unsafe { libc::atexit(remove_own) };
@@ -671,9 +692,36 @@ fn sweep_opened(root: &Path, alive: impl Fn(u32) -> bool) {
             .and_then(|name| name.parse().ok())
             .is_some_and(|process| !alive(process));
         if ended {
-            let _ = fs::remove_dir_all(folder.path());
+            remove_unedited(&folder.path());
         }
     }
+}
+
+// Each copy in a process's folder whose modification time is still its folder's stamp goes; the folders go once
+// empty.
+fn remove_unedited(process: &Path) {
+    let Ok(folders) = fs::read_dir(process) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let Some(stamp) = folder
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        for copy in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+            let unedited = copy.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.modified().ok() == Some(unedited_time(stamp))
+            });
+            if unedited {
+                let _ = fs::remove_file(copy.path());
+            }
+        }
+        let _ = fs::remove_dir(folder.path());
+    }
+    let _ = fs::remove_dir(process);
 }
 
 fn alive(process: u32) -> bool {
@@ -742,14 +790,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fushi-sweep-{}", std::process::id()));
         for name in ["10", "20", "notes"] {
             fs::create_dir_all(root.join(name).join("1")).unwrap();
-            fs::write(root.join(name).join("1/IMG_0001.JPG"), b"x").unwrap();
+            let copy = root.join(name).join("1/IMG_0001.JPG");
+            fs::write(&copy, b"x").unwrap();
+            let file = fs::File::options().write(true).open(copy).unwrap();
+            file.set_modified(unedited_time(1)).unwrap();
         }
+        fs::create_dir_all(root.join("30/2")).unwrap();
+        fs::write(root.join("30/2/edited.txt"), b"saved by an editor").unwrap();
         sweep_opened(&root, |process| process == 20);
         let left: std::collections::BTreeSet<_> = fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(left, ["20".to_owned(), "notes".to_owned()].into());
+        assert_eq!(left, ["20", "30", "notes"].map(str::to_owned).into());
+        assert!(root.join("30/2/edited.txt").exists());
         assert!(alive(std::process::id()));
         fs::remove_dir_all(&root).unwrap();
     }

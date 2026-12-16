@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::crypto;
 use super::tls::Tls;
 use super::usbmux;
+use crate::idevice::invalid;
 use crate::platform::lock;
 use crate::plist::{self, Value};
 
@@ -223,10 +224,6 @@ pub fn receive(stream: &mut (impl Read + ?Sized), idle: bool) -> io::Result<Opti
 /// The next message, waiting as long as `read_whole` does.
 pub fn receive_now(stream: &mut (impl Read + ?Sized)) -> io::Result<Value> {
     receive(stream, false)?.ok_or_else(|| invalid("no message"))
-}
-
-fn invalid(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
 }
 
 /// lockdownd's refusal, by its error string (`PasswordProtected`, `InvalidHostID`…).
