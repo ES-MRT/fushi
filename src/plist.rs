@@ -1,6 +1,8 @@
 //! Property lists: XML both ways, binary read only. usbmuxd and lockdownd speak them, the device's services answer
 //! in binary ones, a backup keeps XML ones, and a `.savedSearch` is either. Apple's format: <https://opensource.apple.com/source/CF/CF-1153.18/CFBinaryPList.c>.
 
+use std::cell::Cell;
+
 /// One plist value. A dictionary keeps its keys in the order read or written.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -263,7 +265,7 @@ pub fn unbase64(text: &str) -> Option<Vec<u8>> {
 const EPOCH_2001: i64 = 978_307_200;
 
 fn iso_date(seconds: f64) -> String {
-    let unix = seconds as i64 + EPOCH_2001;
+    let unix = (seconds as i64).saturating_add(EPOCH_2001);
     let (days, rest) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -303,16 +305,21 @@ fn parse_binary(bytes: &[u8]) -> Option<Value> {
     let count = be(&trailer[8..16]) as usize;
     let top = be(&trailer[16..24]) as usize;
     let table = be(&trailer[24..32]) as usize;
+    // Each object takes a byte at least, and a size past 8 bytes does not fit the u64 it encodes.
+    if !(1..=8).contains(&offset_size) || !(1..=8).contains(&ref_size) || count > bytes.len() {
+        return None;
+    }
     let offsets = (0..count)
         .map(|i| {
-            let at = table + i * offset_size;
-            Some(be(bytes.get(at..at + offset_size)?) as usize)
+            let at = table.checked_add(i * offset_size)?;
+            Some(be(bytes.get(at..at.checked_add(offset_size)?)?) as usize)
         })
         .collect::<Option<Vec<_>>>()?;
     let reader = Binary {
         bytes,
         offsets,
         ref_size,
+        visits: Cell::new(bytes.len()),
     };
     reader.object(top, 0)
 }
@@ -325,14 +332,18 @@ struct Binary<'a> {
     bytes: &'a [u8],
     offsets: Vec<usize>,
     ref_size: usize,
+    // Apple's writer shares no array or dictionary (_flattenPlist), so a real file visits each reference once; a
+    // crafted one whose containers share children would expand exponentially.
+    visits: Cell<usize>,
 }
 
 impl Binary<'_> {
     // `depth` stops a crafted file whose objects refer to each other.
     fn object(&self, index: usize, depth: usize) -> Option<Value> {
-        if depth > 64 {
+        if depth > 64 || self.visits.get() == 0 {
             return None;
         }
+        self.visits.set(self.visits.get() - 1);
         let at = *self.offsets.get(index)?;
         let marker = *self.bytes.get(at)?;
         let (kind, info) = (marker >> 4, (marker & 15) as usize);
@@ -393,7 +404,8 @@ impl Binary<'_> {
                             Value::String(key) => key,
                             _ => return None,
                         };
-                        let value = self.object(self.reference(from, len + i)?, depth + 1)?;
+                        let value =
+                            self.object(self.reference(from, len.checked_add(i)?)?, depth + 1)?;
                         Some((key, value))
                     })
                     .collect::<Option<_>>()?;
@@ -404,8 +416,8 @@ impl Binary<'_> {
     }
 
     fn reference(&self, from: usize, i: usize) -> Option<usize> {
-        let at = from + i * self.ref_size;
-        Some(be(self.bytes.get(at..at + self.ref_size)?) as usize)
+        let at = from.checked_add(i.checked_mul(self.ref_size)?)?;
+        Some(be(self.bytes.get(at..at.checked_add(self.ref_size)?)?) as usize)
     }
 }
 
@@ -512,5 +524,30 @@ mod tests {
         assert_eq!(value.get("D"), Some(&Value::Data(vec![1, 2])));
         assert_eq!(value.get("L"), Some(&Value::Array(vec![Value::Bool(true)])));
         assert_eq!(parse(&file[..40]), None);
+    }
+
+    fn binary(objects: &[Vec<u8>], offset_size: u8, count: u64) -> Vec<u8> {
+        let mut file = b"bplist00".to_vec();
+        let mut offsets = Vec::new();
+        for object in objects {
+            offsets.push(file.len() as u8);
+            file.extend(object);
+        }
+        let table = file.len() as u64;
+        file.extend(&offsets);
+        file.extend([0, 0, 0, 0, 0, 0, offset_size, 1]);
+        file.extend(count.to_be_bytes());
+        file.extend(0u64.to_be_bytes());
+        file.extend(table.to_be_bytes());
+        file
+    }
+
+    #[test]
+    fn a_crafted_trailer_or_shared_containers_read_as_nothing() {
+        assert_eq!(parse(&binary(&[vec![0x09]], 0, u64::MAX)), None);
+        // Arrays 0..=40 each hold the next one twice: 2^40 visits if shared children were followed.
+        let mut objects: Vec<Vec<u8>> = (1..=41u8).map(|next| vec![0xA2, next, next]).collect();
+        objects.push(vec![0x09]);
+        assert_eq!(parse(&binary(&objects, 1, objects.len() as u64)), None);
     }
 }
