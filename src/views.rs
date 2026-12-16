@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{self, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use bk::app::{Action, COPY, PASTE, use_published};
 use bk::buttons::MenuButton;
@@ -46,9 +46,7 @@ use crate::ops::Rename;
 use crate::platform::lock;
 use crate::pool::{self, Priority};
 use crate::view_options::{self, ListColumns, Options};
-use crate::{
-    format, icons, info, location::Location, platform, preview_options, progress, quick_look, tags,
-};
+use crate::{format, icons, info, location::Location, platform, preview_options, progress, tags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewMode {
@@ -686,7 +684,12 @@ pub fn kind_group(item: &Item) -> usize {
         ) => 7,
         (_, Some("txt" | "text" | "md" | "csv" | "rtf" | "doc" | "docx" | "odt" | "pages")) => 2,
         // Spotlight's Other holds what is neither a known kind nor text: an archive, an unknown binary.
-        _ if quick_look::text(&item.path).is_some() => 2,
+        _ if platform::content_types(&item.path)
+            .iter()
+            .any(|known| known == "text/plain") =>
+        {
+            2
+        }
         _ => 8,
     }
 }
@@ -1178,6 +1181,24 @@ impl FolderView {
             options: Options::default(),
             columns: COLUMN_ORDER,
             always_open: false,
+        }
+    }
+
+    /// Icon view arranged by `arrangement`, the list and column views sorted the same way or else by name.
+    pub fn arranged(self, arrangement: Option<SortOrder>) -> Self {
+        let sorts = (arrangement.or(Some(SORT_MENU[0].1)), arrangement);
+        let sorted = Self::new(
+            self.mode,
+            sorts,
+            self.icon_size,
+            self.grouped,
+            self.snaps_to_grid,
+        );
+        Self {
+            sort: sorted.sort,
+            arrangement: sorted.arrangement,
+            columns: sorted.columns,
+            ..self
         }
     }
 
@@ -2236,6 +2257,7 @@ struct Cached {
     items: Vec<Item>,
     fresh: bool,
     sorted: Option<(SortOrder, Vec<Item>)>,
+    used: Instant,
 }
 
 impl Cached {
@@ -2260,8 +2282,10 @@ static LISTING_ASKED: LazyLock<Mutex<HashSet<ListingKey>>> = LazyLock::new(Mutex
 static LISTING_WAKERS: Mutex<Vec<Weak<WakeHandle>>> = Mutex::new(Vec::new());
 // Goes up with each `forget_listings`: a listing read before a change lands stale, so it is asked again.
 static LISTINGS_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
-// shortcut: emptied whole past this many folders, so a long browse refills the open columns once; an LRU if it shows.
+// Past this many folders, those no view asked for lately go. One still on screen stays, as each landing wakes every view
+// and so marks it used: dropping it would list it again, and that landing would drop another, for ever.
 const LISTINGS_KEPT: usize = 256;
+const LISTING_IDLE: Duration = Duration::from_secs(60);
 
 fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
     // A silent volume's folder is not asked for: a dead server would hold a pool thread.
@@ -2272,6 +2296,7 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
     let (items, fresh) = lock(&LISTINGS)
         .get_mut(&key)
         .map_or((Vec::new(), false), |cached| {
+            cached.used = Instant::now();
             (cached.in_order(order), cached.fresh)
         });
     if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
@@ -2280,13 +2305,14 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
             let items = folder::list(&key.0, key.1).unwrap_or_default();
             let mut listings = lock(&LISTINGS);
             if listings.len() >= LISTINGS_KEPT {
-                listings.clear();
+                listings.retain(|_, cached| cached.used.elapsed() < LISTING_IDLE);
             }
             let fresh = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed) == asked;
             let cached = Cached {
                 items,
                 fresh,
                 sorted: None,
+                used: Instant::now(),
             };
             listings.insert(key.clone(), cached);
             drop(listings);
@@ -2929,7 +2955,7 @@ fn gallery_step(
     names: &[String],
 ) -> Option<Vec<usize>> {
     let last = names.len().checked_sub(1)?;
-    let at = chosen.last().copied();
+    let at = chosen.last().map(|&at| at.min(last));
     let to = match key {
         NamedKey::Home => 0,
         NamedKey::End => last,
@@ -3448,6 +3474,7 @@ mod tests {
                 items,
                 fresh: true,
                 sorted: None,
+                used: Instant::now(),
             };
             lock(&LISTINGS).insert((folder.to_path_buf(), false), cached);
         }
@@ -3616,7 +3643,21 @@ mod tests {
         assert_eq!(kind_group(&item("documento.pdf", false, 1, 1)), 6);
         assert_eq!(kind_group(&item("script.sh", false, 1, 1)), 7);
         assert_eq!(kind_group(&item("archivo.zip", false, 1, 1)), 8);
-        assert_eq!(kind_group(&item("grande.bin", false, 1, 1)), 8);
+        let folder = std::env::temp_dir().join(format!("fushi-kind-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for (name, bytes, group) in [
+            ("grande.bin", &[0u8, 1, 2, 255][..], 8),
+            ("LEEME", b"hola\n", 2),
+        ] {
+            let path = folder.join(name);
+            fs::write(&path, bytes).unwrap();
+            let file = Item::from(ItemData {
+                path,
+                ..(*item(name, false, 1, 1)).clone()
+            });
+            assert_eq!(kind_group(&file), group);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

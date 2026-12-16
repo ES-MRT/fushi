@@ -1694,17 +1694,19 @@ impl Component for ViewPane {
         });
         let each_pane = *split.read() && *pane_views.read();
         use_side_effect(move || {
+            let mut view = *defaults.peek();
             let arrangement = sort
                 .read()
                 .checked_sub(1)
                 .map(|index| views::SORT_MENU[index].1);
-            let mut view = FolderView::new(
-                MODES[*mode.read()],
-                (arrangement.or(Some(views::SORT_MENU[0].1)), arrangement),
-                *icon_size.read(),
-                *grouped.read(),
-                defaults.peek().snaps_to_grid,
-            );
+            // Only a new arrangement sorts anew: opening the pane keeps the sort and grouping saved with «Use as
+            // Defaults».
+            if view.arrangement() != arrangement {
+                view = view.arranged(arrangement);
+            }
+            view.mode = MODES[*mode.read()];
+            view.icon_size = *icon_size.read();
+            view.grouped = *grouped.read();
             view.options = *options.read();
             let mut defaults = defaults;
             defaults.set_if_modified(view);
