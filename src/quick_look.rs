@@ -1,7 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -666,6 +664,18 @@ enum Preview {
 // A picture decodes at full size: past these a file of gigabytes, or a header of 40000×40000, would need gigabytes.
 const PICTURE_BYTES: u64 = 64 << 20;
 const PICTURE_PIXELS: u64 = 64 << 20;
+// Skia reads the size from the header; a JPEG's EXIF and colour profile can push it past the first few KB.
+const HEADER_BYTES: u64 = 256 << 10;
+
+/// A picture file's bytes, when it is a regular file of at most `PICTURE_BYTES`.
+pub fn picture_bytes(path: &Path) -> Option<Vec<u8>> {
+    folder::head(path, PICTURE_BYTES + 1).filter(|bytes| bytes.len() as u64 <= PICTURE_BYTES)
+}
+
+/// A picture's pixel size from its header.
+pub fn pixel_size(path: &Path) -> Option<(u32, u32)> {
+    bk::symbol::pixel_size(&folder::head(path, HEADER_BYTES)?)
+}
 
 // A picture Skia cannot decode, a larger one, or a kind Fushi cannot draw, falls back to the platform's thumbnail (a PDF's page), then to
 // the generic layout.
@@ -678,13 +688,12 @@ fn preview_of(item: &Item) -> Preview {
             .filter(|(wide, high)| u64::from(*wide) * u64::from(*high) <= PICTURE_PIXELS)
             .map(|pixels| Preview::Picture(bytes, pixels))
     };
-    let read = || head(&item.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let read = || {
+        folder::head(&item.path, TEXT_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
     let shown = match kind_of(&platform::content_types(&item.path)) {
-        Kind::Picture => fs::metadata(&item.path)
-            .ok()
-            .filter(|metadata| metadata.len() <= PICTURE_BYTES)
-            .and_then(|_| fs::read(&item.path).ok())
-            .and_then(picture),
+        Kind::Picture => picture_bytes(&item.path).and_then(picture),
         Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
         Kind::RichText => read().map(|rtf| Preview::Text(rtf_text(&rtf))),
         Kind::Text => read().map(Preview::Text),
@@ -1004,21 +1013,9 @@ fn index_sheet(
     (wanted, Some(grid), true)
 }
 
-fn head(path: &Path) -> Option<Vec<u8>> {
-    // A FIFO or device would block the UI thread until a writer comes.
-    fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(TEXT_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(bytes)
-}
-
 /// A file read as UTF-8 text, as far as `TEXT_BYTES`; `None` for anything else.
 pub fn text(path: &Path) -> Option<String> {
-    utf8_head(head(path)?).filter(|text| !text.contains('\0'))
+    utf8_head(folder::head(path, TEXT_BYTES)?).filter(|text| !text.contains('\0'))
 }
 
 // The cut at `TEXT_BYTES` may fall inside a character: what comes before it is still the text.

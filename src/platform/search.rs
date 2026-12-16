@@ -366,9 +366,11 @@ pub fn save_search(path: &Path, text: &str, scope: &Path) -> io::Result<()> {
     )
 }
 
+const SAVED_SEARCH_BYTES: u64 = 1 << 20;
+
 /// A `.savedSearch`'s text and scope (`saved_search`), from the XML or binary property list Finder or Fushi wrote.
 pub fn read_saved_search(path: &Path) -> Option<(String, PathBuf)> {
-    let plist = plist::parse(&std::fs::read(path).ok()?)?;
+    let plist = plist::parse(&crate::folder::head(path, SAVED_SEARCH_BYTES)?)?;
     let string = |key: &str| {
         let value = key
             .split('/')

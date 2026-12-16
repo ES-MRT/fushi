@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub fn available_space(dir: &Path) -> Option<u64> {
         }
         stats.assume_init()
     };
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
 }
 
 /// The item at `path`, described as `list` describes the entries of a folder.
@@ -140,6 +140,21 @@ pub fn list(dir: &Path, show_hidden: bool) -> io::Result<Vec<Item>> {
         .collect())
 }
 
+/// At most the first `limit` bytes of a regular file; None for anything else, as a FIFO or device would block the
+/// reader or never end.
+pub fn head(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+const HIDDEN_BYTES: u64 = 1 << 20;
+
 /// The first stage: `dir`'s shown entries by name alone, in Finder's order of shown names, each with the directory
 /// entry its metadata comes from. Nothing is stat'ed: `d_type` tells a folder (ext4, Btrfs, XFS with `ftype`,
 /// tmpfs); where it cannot, std asks `lstat`. A link counts as a file until `fill`.
@@ -147,7 +162,8 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
     if crate::live::on_silent_volume(dir) {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let listed = fs::read_to_string(dir.join(".hidden")).unwrap_or_default();
+    let listed = head(&dir.join(".hidden"), HIDDEN_BYTES).unwrap_or_default();
+    let listed = String::from_utf8_lossy(&listed);
     let listed = hidden_names(&listed);
     // An entry that fails to read, as one removed mid-listing, is left out.
     let mut named: Vec<(Item, fs::DirEntry)> = fs::read_dir(dir)?

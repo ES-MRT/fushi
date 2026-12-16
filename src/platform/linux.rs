@@ -58,16 +58,7 @@ const ICON_BYTES: u64 = 8 << 20;
 // A regular file of at most `limit` bytes: a launcher or `.directory` in a browsed folder may be, or name, a FIFO that
 // would block the UI thread, a device that never ends, or a huge file.
 fn read_small(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    if !fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
+    crate::folder::head(path, limit + 1).filter(|bytes| bytes.len() as u64 <= limit)
 }
 
 fn languages() -> Vec<String> {

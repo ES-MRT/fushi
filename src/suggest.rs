@@ -2,8 +2,6 @@
 //! content and the names of the other files in its folder. Finder asks an Apple Intelligence model; Fushi keeps
 //! what can be read locally: a text file's own title, and the next name of a numbered series beside it.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use crate::ops::split_extension;
@@ -41,16 +39,7 @@ pub fn names(path: &Path, is_dir: bool, siblings: &[String]) -> Vec<String> {
 }
 
 fn head(path: &Path) -> Option<String> {
-    // A FIFO or device would block the UI thread until a writer comes.
-    std::fs::metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)?;
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(READ_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let bytes = crate::folder::head(path, READ_BYTES)?;
     let text = String::from_utf8_lossy(&bytes);
     // A binary file is no text to title from.
     (!text.contains('\u{0}') && text.chars().filter(|c| *c == '\u{fffd}').count() < 4)

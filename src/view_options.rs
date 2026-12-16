@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,12 +145,7 @@ fn pixel_size(item: &Item) -> Option<(u32, u32)> {
     if let Some((_, size)) = known.filter(|(when, _)| *when == modified) {
         return size;
     }
-    // Skia reads the size from the header; a JPEG's EXIF and colour profile can push it past the first few KB.
-    let mut header = Vec::new();
-    let size = std::fs::File::open(&item.path)
-        .and_then(|file| file.take(256 * 1024).read_to_end(&mut header))
-        .ok()
-        .and_then(|_| bk::symbol::pixel_size(&header));
+    let size = crate::quick_look::pixel_size(&item.path);
     PIXEL_SIZES.with(|sizes| {
         sizes
             .borrow_mut()

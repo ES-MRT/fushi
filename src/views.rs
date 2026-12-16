@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -2728,16 +2727,8 @@ fn picture_bytes(item: &Item) -> Option<Vec<u8>> {
 // shortcut: plain text is guessed from the first 2 KB, and only that much shows, unscrolled; read the MIME type and
 // add a scroller when longer files matter.
 fn text_preview(item: &Item, (width, height): (f32, f32)) -> Option<Element> {
-    // A FIFO or device would block the UI thread until a writer comes.
-    fs::metadata(&item.path)
-        .ok()
-        .filter(fs::Metadata::is_file)?;
-    let mut head = [0; 2048];
-    let read = fs::File::open(&item.path)
-        .and_then(|mut file| file.read(&mut head))
-        .ok()
-        .filter(|&read| read > 0)?;
-    let text = match std::str::from_utf8(&head[..read]) {
+    let head = folder::head(&item.path, 2048).filter(|head| !head.is_empty())?;
+    let text = match std::str::from_utf8(&head) {
         Ok(text) => text,
         Err(error) if error.error_len().is_none() => {
             std::str::from_utf8(&head[..error.valid_up_to()]).ok()?

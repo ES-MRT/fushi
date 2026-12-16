@@ -414,14 +414,6 @@ fn use_flag(
     (checked, shown.is_some())
 }
 
-/// A picture's pixel size, read off the UI thread for More Info.
-fn dimensions(path: &Path) -> Option<(u32, u32)> {
-    fs::read(path)
-        .ok()
-        .filter(|_| path.is_file())
-        .and_then(|bytes| bk::symbol::pixel_size(&bytes))
-}
-
 /// Get Info's Preview section: a text file's text, a picture, a thumbnail, else the 128 pt icon (get-info.md).
 fn preview(path: &Path) -> Element {
     let file = path.is_file();
@@ -445,10 +437,11 @@ fn preview(path: &Path) -> Element {
             .into_element();
     }
     let picture = file
-        .then(|| fs::read(path).ok())
+        .then(|| quick_look::pixel_size(path))
         .flatten()
-        .filter(|bytes| bk::symbol::pixel_size(bytes).is_some())
-        .or_else(|| platform::thumbnail(path, (PREVIEW_WIDTH * 2.0) as u32).filter(|_| file));
+        .and_then(|_| quick_look::picture_bytes(path))
+        .map(Bytes::from)
+        .or_else(|| icons::picture(path, PREVIEW_WIDTH, false));
     match picture {
         Some(bytes) => Image::data(bytes).size(PREVIEW_WIDTH).into_element(),
         None => rect()
@@ -623,7 +616,7 @@ impl Component for InfoWindow {
         let more = use_published(None, {
             let path = path.clone();
             move |publisher| {
-                std::thread::spawn(move || publisher.send(Some(dimensions(&path))));
+                std::thread::spawn(move || publisher.send(Some(quick_look::pixel_size(&path))));
             }
         });
         // Open with: the default app, then the others by name, as Finder's pop-up (get-info.md).
