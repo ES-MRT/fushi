@@ -160,17 +160,25 @@ fn quick_sizes(paths: &[PathBuf]) -> Option<Vec<(u64, u64, u64)>> {
         .collect()
 }
 
-/// Bytes, bytes on disk and items of `path` and all it holds, the folder included; a symlink counts as itself.
+/// Bytes, bytes on disk and items of `path` and all it holds, the folder included; a symlink counts as itself, and a
+/// disk mounted inside counts as its folder alone, as `du -x`: a network share or `/proc` would never end.
 pub fn measure(path: &Path) -> (u64, u64, u64) {
     measure_until(path, &AtomicBool::new(false))
 }
 
 /// `measure` that stops descending once `stop` is set; what it returns then is partial.
 pub fn measure_until(path: &Path, stop: &AtomicBool) -> (u64, u64, u64) {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => measure_on(path, metadata.dev(), stop),
+        Err(_) => (0, 0, 0),
+    }
+}
+
+fn measure_on(path: &Path, device: u64, stop: &AtomicBool) -> (u64, u64, u64) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return (0, 0, 0);
     };
-    if !metadata.is_dir() {
+    if !metadata.is_dir() || metadata.dev() != device {
         return (metadata.len(), metadata.blocks() * 512, 1);
     }
     fs::read_dir(path)
@@ -178,7 +186,7 @@ pub fn measure_until(path: &Path, stop: &AtomicBool) -> (u64, u64, u64) {
         .flatten()
         .flatten()
         .take_while(|_| !stop.load(Ordering::Relaxed))
-        .map(|entry| measure_until(&entry.path(), stop))
+        .map(|entry| measure_on(&entry.path(), device, stop))
         .fold((0, 0, 1), |total, item| {
             (total.0 + item.0, total.1 + item.1, total.2 + item.2)
         })
@@ -684,7 +692,8 @@ impl Component for InfoWindow {
             None => (String::new(), tr!("no-size").to_owned()),
         };
         let place = path.parent().map(place).unwrap_or_default();
-        let (mode, owner, group) = metadata.as_ref().map_or((0, 0, 0), |metadata| {
+        // chmod(2) follows a link, so Sharing shows and changes what the link points to, never the link's own 0777.
+        let (mode, owner, group) = fs::metadata(&path).map_or((0, 0, 0), |metadata| {
             (metadata.mode(), metadata.uid(), metadata.gid())
         });
         // SAFETY: getuid has no preconditions and cannot fail.
@@ -703,7 +712,7 @@ impl Component for InfoWindow {
         use_side_effect(move || {
             let wanted = chosen.map(|state| *state.read());
             let path = current.peek().clone();
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
+            let Ok(metadata) = fs::metadata(&path) else {
                 return;
             };
             let old = metadata.mode() & 0o7777;
