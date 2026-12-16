@@ -71,7 +71,7 @@ pub use sys::{
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
     rename_new, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
     set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
-    tags, thumbnail, utilities, watch, watch_volumes,
+    tags, thumbnail, utilities, wait_for, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SAVED_SEARCH_EXTENSION, backups_dir, opened_dir, saved_searches_dir};

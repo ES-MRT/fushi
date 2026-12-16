@@ -204,8 +204,11 @@ pub fn subscribe(heard: fn(Attachment)) {
             lockdown::reach(&udid, Route::Usb(id), false);
             heard(Attachment::Detached(udid, Link::Usb));
         }
-        // shortcut: without usbmuxd (Linux starts it when a device plugs in) this retries every few seconds; watch
-        // /var/run with inotify if that ever costs.
+        // Linux starts usbmuxd when a device plugs in: until its socket shows, nothing is asked.
+        let socket = socket();
+        if listened.is_err() && !socket.exists() && crate::platform::wait_for(&socket).is_ok() {
+            continue;
+        }
         std::thread::sleep(Duration::from_secs(if listened.is_ok() { 1 } else { 5 }));
     }
 }

@@ -15,7 +15,7 @@ use crate::folder_style::Adornment;
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
-pub use crate::platform::inotify::Watcher;
+pub use crate::platform::inotify::{Watcher, wait_for};
 use crate::platform::mime::{self, Database};
 use crate::platform::{
     App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, udisks,
@@ -1533,7 +1533,8 @@ type VolumesChanged = Arc<dyn Fn(Vec<Volume>) + Send + Sync>;
 static DISK_LISTENERS: Mutex<Vec<(Weak<()>, VolumesChanged)>> = Mutex::new(Vec::new());
 
 /// Calls `changed` from its own threads with the volumes: at once, after each mount or unmount (`poll` on
-/// mountinfo, proc(5)) and after each disk UDisks2 adds or removes, until the `Watcher` drops. A disk UDisks2 says
+/// mountinfo, proc(5)), after each GVfs mount or unmount and after each disk UDisks2 adds or removes, until the
+/// `Watcher` drops. A disk UDisks2 says
 /// to mount on its own is mounted, as a desktop without GVfs must (docs/linux-integration.md, section 1).
 pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> io::Result<Watcher> {
     let changed = Arc::new(changed);
@@ -1545,54 +1546,29 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
     listeners.retain(|(alive, _)| alive.strong_count() > 0);
     listeners.push((Arc::downgrade(&alive), changed.clone()));
     drop(listeners);
-    // One follower for the app: each window would otherwise mount a new disk again and keep a bus connection.
+    // One follower of each bus for the app: each window would otherwise mount a new disk again and keep a connection.
     static FOLLOWING: std::sync::Once = std::sync::Once::new();
     FOLLOWING.call_once(|| {
-        std::thread::spawn(|| {
-            udisks::follow(|| {
-                let listeners: Vec<_> = {
-                    let mut listeners = lock(&DISK_LISTENERS);
-                    listeners.retain(|(alive, _)| alive.strong_count() > 0);
-                    listeners
-                        .iter()
-                        .map(|(_, changed)| changed.clone())
-                        .collect()
-                };
-                if !listeners.is_empty() {
-                    let volumes = volumes();
-                    listeners
-                        .iter()
-                        .for_each(|changed| changed(volumes.clone()));
-                }
-            })
-        });
+        std::thread::spawn(|| udisks::follow(tell_disk_listeners));
+        std::thread::spawn(|| follow_gvfs(tell_disk_listeners));
     });
     std::thread::spawn(move || {
         let _alive = alive;
         changed(volumes());
         let mut scratch = Vec::new();
-        let mut shares = gvfs_shares();
         loop {
             let mut fds = [
                 PollFd::new(mountinfo.as_fd(), PollFlags::POLLPRI),
                 PollFd::new(stopped.as_fd(), PollFlags::POLLIN),
             ];
-            // shortcut: GVfs mounts change no mountinfo line, so its FUSE dir is read every 2 s; watch GVfs's
-            // D-Bus mount tracker instead if that shows in profiles.
-            let ready = match poll(&mut fds, PollTimeout::from(2000u16)) {
-                Ok(ready) => ready,
-                Err(Errno::EINTR) => 0,
+            match poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) | Err(Errno::EINTR) => {}
                 Err(_) => return,
-            };
+            }
             if fds[1].revents().is_some_and(|events| !events.is_empty()) {
                 return;
             }
-            if ready == 0 {
-                let now = gvfs_shares();
-                if now != shares {
-                    shares = now;
-                    changed(volumes());
-                }
+            if !fds[0].revents().is_some_and(|events| !events.is_empty()) {
                 continue;
             }
             // proc(5): the file stays marked until it is read again from the start.
@@ -1753,6 +1729,45 @@ fn gvfs_root() -> &'static Path {
 // The share folder `path` is, when it is one of GVfs's FUSE dir.
 fn gvfs_share(path: &Path) -> Option<String> {
     (path.parent()? == gvfs_root()).then(|| path.file_name()?.to_str().map(str::to_owned))?
+}
+
+fn tell_disk_listeners() {
+    let listeners: Vec<_> = {
+        let mut listeners = lock(&DISK_LISTENERS);
+        listeners.retain(|(alive, _)| alive.strong_count() > 0);
+        listeners
+            .iter()
+            .map(|(_, changed)| changed.clone())
+            .collect()
+    };
+    if !listeners.is_empty() {
+        let volumes = volumes();
+        listeners
+            .iter()
+            .for_each(|changed| changed(volumes.clone()));
+    }
+}
+
+const GVFS_SETTLE: Duration = Duration::from_secs(2);
+
+// GVfs mounts change no mountinfo line; its mount tracker signals each one (GVfs `common/org.gtk.vfs.xml`). gvfsd-fuse
+// hears the same signal, so its folder may show the share a moment later.
+fn follow_gvfs(changed: fn()) -> zbus::Result<()> {
+    let connection = zbus::blocking::Connection::session()?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.gtk.vfs.MountTracker")?
+        .build();
+    let mut shares = gvfs_shares();
+    for _ in zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)? {
+        let asked = Instant::now();
+        while gvfs_shares() == shares && asked.elapsed() < GVFS_SETTLE {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shares = gvfs_shares();
+        changed();
+    }
+    Ok(())
 }
 
 fn gvfs_shares() -> Vec<String> {

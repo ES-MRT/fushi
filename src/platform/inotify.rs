@@ -2,8 +2,8 @@
 
 use std::io::{self, PipeWriter};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -32,6 +32,20 @@ const EVENTS: AddWatchFlags = AddWatchFlags::IN_CREATE
     .union(AddWatchFlags::IN_MOVE_SELF)
     .union(AddWatchFlags::IN_ONLYDIR);
 
+/// Blocks until `path` exists, woken by its folder's create and rename events.
+pub fn wait_for(path: &Path) -> io::Result<()> {
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let inotify = Inotify::init(InitFlags::IN_CLOEXEC)?;
+    inotify.add_watch(
+        folder,
+        AddWatchFlags::IN_CREATE | AddWatchFlags::IN_MOVED_TO,
+    )?;
+    while !path.exists() {
+        inotify.read_events()?;
+    }
+    Ok(())
+}
+
 /// Calls `changed` on its own thread with the folders whose entries changed, a burst at a time; a full queue
 /// (`IN_Q_OVERFLOW`) counts as a change of every folder. A folder that cannot be watched is left out.
 pub fn watch(
@@ -51,7 +65,9 @@ pub fn watch(
             let timeout = burst
                 .wait(Instant::now())
                 .map_or(PollTimeout::NONE, |wait| {
-                    PollTimeout::try_from(wait).unwrap_or(PollTimeout::ZERO)
+                    // Whole milliseconds, rounded up: a wait under one would poll at 0 in a loop until the burst is due.
+                    PollTimeout::try_from(wait + Duration::from_micros(999))
+                        .unwrap_or(PollTimeout::ZERO)
                 });
             let mut fds = [
                 PollFd::new(inotify.as_fd(), PollFlags::POLLIN),

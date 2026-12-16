@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::lockdown::{self, Attachment, Link, Route};
@@ -154,7 +155,13 @@ pub fn remember(mac: &str, udid: &str) {
         .append(true)
         .open(&path)
         .and_then(|mut file| writeln!(file, "{mac} {udid}"));
+    let _waiting = crate::platform::lock(&WAITING);
+    REMEMBERED.notify_all();
 }
+
+// Woken when a device's Wi-Fi address is kept: until one is, the browse sends no query.
+static REMEMBERED: Condvar = Condvar::new();
+static WAITING: Mutex<()> = Mutex::new(());
 
 // A device on Wi-Fi: its UDID and the address it answered from.
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +233,13 @@ fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Res
     let mut seen: HashMap<String, (Ipv4Addr, Instant)> = HashMap::new();
     let mut shown: Vec<Found> = Vec::new();
     loop {
+        let mut waiting = crate::platform::lock(&WAITING);
+        while shown.is_empty() && known(known_at).is_empty() {
+            waiting = REMEMBERED
+                .wait(waiting)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(waiting);
         for (mac, address) in browse_once(&socket, target)? {
             seen.insert(mac, (address, Instant::now()));
         }

@@ -424,6 +424,14 @@ pub fn open(path: &Path) {
     }
 }
 
+/// Blocks until `path` exists. macOS keeps usbmuxd running, so this returns at once in practice.
+pub fn wait_for(path: &Path) -> io::Result<()> {
+    while !path.exists() {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    Ok(())
+}
+
 pub fn has_terminal() -> bool {
     true
 }
