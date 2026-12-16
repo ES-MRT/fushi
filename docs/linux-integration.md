@@ -71,7 +71,7 @@ specs.
   DOCUMENTS, MUSIC, PICTURES and VIDEOS ([user-dirs.5]). A folder set to
   `$HOME` is disabled ([xdg-user-dirs]). Nautilus also maps a Projects folder
   ([N-icons]), so read every `XDG_*_DIR` key, not a fixed list.
-- **Fushi.** `src/platform/xdg.rs` `user_dirs` parses the file;
+- **Fushi.** `ctappearance::xdg::user_dirs()` parses the file;
   `src/platform/linux.rs` `places` keeps Desktop, Documents and Downloads.
 
 **Applications.** Linux has no folder of apps, so Fushi lists them.
@@ -399,9 +399,7 @@ thumbnail.
   signals ([sushi]).
 - **Window handle.** It is an exported Wayland handle. BK does not bind
   xdg-foreign ([BK-platform]).
-- **Fushi.** It draws its own panel: images through `use_artwork`, text from the
-  first 64 KiB, everything else as the `xx-large` thumbnail with name, kind and
-  size. This needs no GNOME stack and no new protocol.
+- **Fushi.** It draws its own panel; see [quick-look.md](finder-behavior/quick-look.md).
 
 ## 5. Open, Open With, default apps
 
@@ -531,7 +529,7 @@ happens, so Fushi runs without Malaysia.
 - **Move.** `rename(2)`. On `EXDEV`, copy, then delete the source after the
   whole copy succeeds.
 - **Rename.** `renameat2(RENAME_NOREPLACE)` never replaces a file. `EEXIST`
-  opens the conflict dialog ([rename.2]). `nix` has `renameat2` ([nix]).
+  opens the conflict dialog ([rename.2]). `libc` has `renameat2`.
 - **Duplicate** copies to "name copy". **New Folder** creates "untitled folder".
   Both are Finder's names and use `create_new` or `create_dir` in a counter
   loop.

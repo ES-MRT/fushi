@@ -1,4 +1,4 @@
-# The desktop: research and plan
+# The desktop
 
 Goal: Fushi owns the desktop on Linux as Finder owns it on macOS 27: the
 items of `~/Desktop` and the mounted volumes, on a grid above the wallpaper
@@ -130,7 +130,7 @@ is not merged.
    `malaysia-wallpaper` stays alone on Background. Why: xfdesktop and COSMIC
    do exactly this, it needs no new protocol, and it works on sway, niri and
    labwc too. A private `limitless` role would buy nothing today; the one
-   private request later is «click on bare wallpaper» (§8 step 5).
+   private request later is «click on bare wallpaper» (§8 step 2).
 2. **Process: the running Fushi.** The desktop is a scene of the
    `--gapplication-service` process, as Finder's desktop is Finder's: one
    process, one menu, one clipboard and drag source. Malaysia starts the
@@ -162,22 +162,7 @@ is not merged.
    pill as Finder's; BK's `CollectionViewStyle` gains the label shadow, its
    values as ctdesign tokens once measured (§7).
 
-## 7. Measurements on the Mac
-
-Accessibility only, no Finder setting changed (lab rules). To capture, with
-`screencapture` and `sips -m` to sRGB, into
-`fushi-lab/scratch/desktop/`:
-
-1. The desktop's two context menus, read as AX menus (`AXShowMenu` on the
-   desktop's AX group and on one item, then Escape).
-2. A selected item's look, focused and unfocused: backing inset and radius,
-   pill padding and radius, label shadow, grey of an inactive selection. A
-   selection is not a setting; selecting one item by AX and clearing it after
-   is the one state touched.
-3. The first cell's offset under the menu bar and the column pitch at 64/54/12.
-4. Show Desktop's slivers and Mission Control with desktop icons: needs the
-   keyboard shortcut posted, which the lab rules forbid; the owner runs it
-   once, or it stays unverified.
+## 7. Measured look
 
 Measured on 2026-12-11 (AX frames, and `screencapture -l` of Finder's desktop
 window, which keeps its alpha): icons 64 pt at 34 pt from the right edge, the
@@ -185,52 +170,29 @@ first 8 pt under the menu bar, rows 112 pt apart; an inactive selection is a
 72 × 72 backing (black α 0.30, a 2 pt #979797 α 0.51 rim, radius ≈ 6) and a
 #d0d0d0 pill per name line (16 pt tall, radius ≈ 3) with #666666 text 2 pt
 below it; unselected names are white over a black shadow (≈ 1 pt down,
-≈ 3 pt blur). Item 1 (the context menus) and the active selection did not
+≈ 3 pt blur). The desktop's context menus and the active selection did not
 open over AX: `AXShowMenu` on the desktop group fails while Finder is not
 frontmost. They wait for one right click by the owner.
 
 ## 8. Plan
-
-Status: steps 1–3 landed (BK `75439a8`, Fushi `325ae05`, and Malaysia) and were checked together in the box: the grid, white names, focused
-and unfocused selection, both context menus, double-click opening a window,
-drag desktop → window and window → desktop, moving an icon (kept, anchored
-right), a click on the desktop taking focus and Fushi's menu, and ⇧⌘N making a
-folder there. Step 4 holds the shadow as fitted constants (`views.rs`); the
-menus' exact order waits on §7 item 1.
 
 Each step: built and checked (`./dev.sh check` in BK; build, clippy, fmt on
 the HEAD export and tests in Fushi; Malaysia's checks in the `vm.sh` box with
 its own sway, `dbus-run-session`, `TMPDIR` and `MALAYSIA_CONFIG_DIR`, the VM
 stopped after); committed per repo rules; pushed after the owner's yes.
 
-1. **BK: `WindowLevel::DesktopIcon`.** Layer surface per output on Linux
-   (configure, scale, close, output add and remove), service keep-alive,
-   popups and context menus, drag source and target, the appmenu export on
-   the layer surface; NSWindow level on macOS; `label_shadow` on
-   `CollectionViewStyle`; glossary row, chapter, recipe.
-2. **Fushi: the desktop scene** (`src/desktop.rs`): `~/Desktop` through the
-   existing folder model and inotify watch, plus volumes per the four
-   settings, made live in General; top-right anchored positions; the icon
-   view, rename, Quick Look, drag and drop, keyboard, Get Info; desktop
-   context menus and the menu bar's commands on the desktop; View Options for
-   the desktop; Settings › Advanced «Keep folders on top: On Desktop» made
-   live; `OWNS_DESKTOP` gate. Tests for the position mapping.
-3. **Malaysia: host it.** Trust `fushi` on Bottom (`layers.rs`
-   `new_layer_surface`, `commit_layer`); draw Bottom between the wallpaper
-   and the windows, still during a Space slide and under full-screen Spaces;
-   hit-test it after windows (`input.rs` `surface_under`); click focus for
-   `on_demand`; `clear_focus` falls back to it; menu address for it
-   (`handlers.rs` `focus_changed`), `menu_closed_on_bar` skips it; start the
-   Fushi service at session start; `dev.sh`/`flake.nix` put `fushi` in the
-   compositor's bin dir for the sibling check.
-4. **Measured look (after §7):** ctdesign tokens for the label shadow and
+The desktop itself, its grid, selection, menus and drag and drop are built.
+The label shadow is a fitted constant in `views.rs`; the context menus' exact
+order waits on one right click by the owner (§7).
+
+1. **Measured look (§7):** ctdesign tokens for the label shadow and
    desktop selection; the context menus as captured.
-5. **Show Desktop and click-to-reveal:** a compositor mode that moves windows
+2. **Show Desktop and click-to-reveal:** a compositor mode that moves windows
    aside to slivers and focuses the desktop, toggled by a shortcut and, per
    `EnableStandardClickToShowDesktop`'s Linux setting, by a click on bare
    desktop (one request on `limitless_focus_surface_v1` tells the compositor
    the click hit no item).
-6. **Stacks:** Use Stacks and Group Stacks By in Fushi's desktop.
+3. **Stacks:** Use Stacks and Group Stacks By in Fushi's desktop.
 
 Left out: desktop widgets (WindowManager owns them, not Finder), iCloud
 Desktop, Import from iPhone, and Stage Manager's own hide setting.

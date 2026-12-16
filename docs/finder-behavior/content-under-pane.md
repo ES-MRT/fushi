@@ -7,8 +7,7 @@ Finder's preview pane (View ▸ «Mostrar vista previa», ⇧⌘P) can sit over 
 - when that happens;
 - what the pane draws over the content;
 - how AppKit builds it;
-- how BK and Fushi compare;
-- a proposal for each, and for Linux.
+- how Fushi draws it.
 
 The pane's own layout, text and values are in [preview-pane.md](preview-pane.md).
 
@@ -83,62 +82,9 @@ AppKit's public mechanism, from macOS 26:
 
 This is not `NSBackgroundExtensionView`. That view fills the covered area with a mirrored, blurred copy of the content's edge ([reference](https://developer.apple.com/documentation/appkit/nsbackgroundextensionview)). Finder shows the real items that lie under the pane.
 
-## 4. BK and Fushi today
+## 4. In Fushi
 
-**BK `2bdcd91e`** ("the inspector takes the sidebar's material and content bleeds into both panes"):
-
-- What it does:
-  - Where the compositor draws the panes, `SplitView` publishes the inspector as glass beside the sidebar.
-  - `glass_panel::bleed` reads the strip of content beside the divider and clamps its edge into the pane. It blurs it with `MATERIAL_SIDEBAR_BLUR` (27.6 pt), saturates it (2.2 dark, 3.4 light), and fades it from the divider by `MATERIAL_SIDEBAR_BLEED_NEAR`/`FAR`/`REACH`.
-  - It draws under the pane's rows (`DstOver`), takes no clicks, and appears only in the active window.
-- **Where it matches Finder:**
-  - the inspector is a glass pane;
-  - blurred, saturated content shows under its rows;
-  - the pane's rows stay on top;
-  - the bleed takes no clicks.
-- **Where it does not:**
-
-| Point | BK | Finder |
-|---|---|---|
-| Source | The content's edge beside the divider, clamped in: an edge extension | The real items laid out under the pane. An item 112 pt inside the pane shows; with BK it cannot, and an item that straddles the edge smears. |
-| Spread | Fades from the divider: about 1 % left at 112 pt | Uniform, about 36 % across the whole pane |
-| Blur | σ 27.6 pt (the sidebar's backdrop) | σ ≈ 17–20 pt |
-| Saturation | 2.2 dark | about 1.4 |
-| Window state | Active window only | Active and inactive |
-| Left sidebar | Bleeds there too | Content is cut at the sidebar's edge in this window. BK's commit cites a macOS 27.2 sidebar curve, which was not re-measured here. |
-| Layout | The detail stays beside the inspector, so nothing is laid out under it | The content is laid out under the pane, with its range and scrollers inset |
-
-**Fushi `5caefab`:**
-
-- `views::preview_pane` is the `SplitView` inspector, `PREVIEW_PANE_WIDTH` 250 pt.
-- It is hidden in column view, as in Finder (`src/window.rs`, `.inspector(..)`).
-- Whether Fushi's icon grid reflows when the pane opens was not checked.
-
-## 5. Proposal
-
-**BK** (generic; it is in BK's own layout, so it goes straight to BK):
-
-1. **Side insets.** `SafeAreaInsets` (`crates/bk/src/modifiers.rs`) gains `leading` and `trailing`, as SwiftUI's edge insets have. Today it holds only `top` and `bottom`, from `safe_area_bar`.
-2. **`SplitView` lays the detail out under the inspector** and provides the inspector's width as the detail's `trailing` inset. This is AppKit's `automaticallyAdjustsSafeAreaInsets`. It applies to the inspector only, which is what Finder shows; the sidebar stays beside.
-3. **`ScrollView` honours `trailing`** (`crates/bk/src/scroll.rs`, where it already pads by `insets.top` and `insets.bottom`):
-   - it pads its content's scroll range by it;
-   - it ends the horizontal bar there and puts the vertical bar left of it.
-
-   Content keeps drawing to the frame's edge.
-4. **The inspector's material reads what lies under its own rect.** Reuse `glass_panel::bleed` with the crop set to the pane instead of the strip beside it, and no fade mask: a uniform mix. Draw it in the active and the inactive window.
-5. **New tokens in `ctdesign`.** `MATERIAL_INSPECTOR_*` holds the numbers in §2 (dark: σ ≈ 17–20 pt, about 36 % through, grey 42, saturation about 1.4). Light is not measured.
-6. **Clicks.** The pane stays above the detail and takes the pointer over its rect.
-
-**Fushi:**
-
-- Lay the path bar and the status bar inside the safe area, so they stop at the pane as Finder's do.
-- Keep the icon grid laid out for the clear width. Finder's covered items come from positions it keeps; Fushi arranges its icons itself, so in icon view nothing hides under the pane unless the grid is wider. List view shows it through wide columns.
-- The views session builds these on top of the BK change.
-
-**Linux and Wayland:**
-
-- The blur of content under the pane is drawn by the app, with Skia's backdrop filter. It needs no compositor support, so it works on GNOME, KDE and Malaysia alike.
-- What lies behind the window, which shows through the pane in the key window, needs the compositor: Malaysia's `limitless_effects_v1` through BK's glass holes, and a flat fill elsewhere (BK chapter 18).
+BK's `SplitView::automatically_adjusts_safe_area_insets` lays the detail under the inspector and gives it the pane's width as the trailing safe-area inset. Fushi sets it in `src/window.rs`; the blur is drawn by the app, so it needs no compositor support. What lies behind the window shows through the pane only where the compositor draws glass (Malaysia's `limitless_effects_v1`), and a flat fill elsewhere.
 
 ## What could not be measured
 
@@ -147,4 +93,3 @@ This is not `NSBackgroundExtensionView`. That view fills the covered area with a
 - What the 3 pt strip left of the divider is.
 - Whether hidden content under the pane is reachable by keyboard selection or arrow keys: no keys were posted.
 - Scrolling with a wheel or trackpad, and the pane while scrolling: no scroll events were posted.
-- Fushi and BK were not run; §4 comes from reading their code.

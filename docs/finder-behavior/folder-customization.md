@@ -356,69 +356,7 @@ Where it fails or falls short:
 2. `NSWorkspace` draws the folder with macOS's own art. This is the test platform only.
 3. A symbol is written by its SF name; a theme figure name has no SF pair and shows only the tint.
 
-### What belongs in the theme, not in Fushi or BK
-
-1. **Figures for the Finder symbols the owner wants.** A `FOLDERS` row and a stroke source in `src/figures` give `folder-<figure>.svg` in both themes, with its interop name. 28 of the 50 figures already match.
-2. **A `folder-violet` alias of `folder-purple`**, for Dolphin's own menu and Breeze's name.
-3. **Optional:** a lighter `tinted` glyph, so a figure on a coloured folder reads as pressed in, as in Finder.
-4. **Optional:** the emboss geometry in `folder-palette.json` (18, 21.5, 1.75, stroke 1.09, the lit copy), if Fushi should press a BK `Symbol` into a folder. The numbers would then live once.
-5. **Optional:** Finder's paper sheet for a non-empty folder, and `FOLDER_COLORS` aligned with macOS 27's tints.
-
-## 6. Proposal for Fushi and BK
-
-**The folder glyph** comes from the Malaysia theme: no new art and no Apple art. It has two layers:
-
-1. `folder.svg` or `folder-<figure>.svg` from the installed `Malaysia` theme, with the palette replacement for the tag's colour;
-2. an emoji drawn over the raster, when one is chosen.
-
-**Generic, into BK's tree:**
-
-- `Palette` and `replacements` move from the portal into `ctdesign`, with the hit-count test. The portal and Fushi share them.
-- Nothing new in `Image`. `Image::data` with SVG bytes and `rasterize_svg` already draw the result. An earlier draft of this document proposed a shading-preserving tint on `Image`; the palette does that job instead.
-- An emoji over an image is an `overlay` of text (`layout/layers.rs`). It is not yet checked on Wayland.
-- No emoji picker control in BK: Fushi calls the system's picker through the `platform` pair, as Finder does, and a picker of its own (the Unicode emoji list and CLDR names) is the owner's decision.
-
-**Fushi:**
-
-- The popover from §1. Its grid offers the platform's symbols, in Finder's groups.
-- The tag-row button that reads «Personalizar carpeta…» for one folder, in the context, File and Action menus.
-- The `AL15` alert.
-- The Settings switch `AppleDisableTagBasedIconTinting`, drawn disabled today.
-- Resolution:
-  - tags give the tint;
-  - `user.fushi.folder` gives the figure name or the emoji;
-  - the scheme and `folder-theme` give the base of an uncoloured folder.
-- The cache, and its invalidation. `icons::icon` keys on `platform::icon_revision()`, which does not change when an xattr changes. Fushi's own writes must bump it, and watched folders must react to attribute changes.
-- Copies that keep user xattrs. On Linux `std::fs::copy` drops them, and tags have the same problem today.
-
-**`platform` pair** (one name, two bodies). The JSON and the name maps are pure logic in a `cfg`-free module, with tests.
-
-```rust
-pub enum Adornment { Figure(String), Symbol(String), Emoji(String) }
-/// The folder's figure (a theme folder name), symbol or emoji, if any.
-pub fn folder_adornment(path: &Path) -> Option<Adornment>;
-/// `None` removes it.
-pub fn set_folder_adornment(path: &Path, adornment: Option<&Adornment>) -> std::io::Result<()>;
-/// A PNG; `None` removes the custom icon.
-pub fn set_custom_icon(path: &Path, png: Option<&[u8]>) -> std::io::Result<()>;
-```
-
-| Function | macOS body | Linux body |
-|---|---|---|
-| `folder_adornment`, `set_folder_adornment` | Finder's `#S` JSON (`sym` or `emoji`) and FinderInfo `0x0400` | `user.fushi.folder` through `platform::set_attribute`, plus the interop name in `.directory` and GVfs |
-| `set_custom_icon` | `NSWorkspace setIcon:forFile:options:` | the hidden PNG, `.directory` and GVfs |
-
-**Omitted or disabled:**
-
-| Part | On Linux | Why |
-|---|---|---|
-| Finder symbols the theme lacks | left out of the grid; `symbolic/` offers 118 in Finder's groups (Food and Drink 5, People 9) | No Apple art; the theme draws the symbols. |
-| «Emojis» picker | the button leaves a focused field to type or paste an emoji into | Malaysia ships no picker Fushi can call without a new dependency; IBus types emoji in that field with its own shortcut. |
-| «Color de carpetas» | not Fushi's | The desktop's `appearance.icon_color` is the counterpart, owned by Malaysia's System Settings and portal. |
-| Image icon on a file | «Pegar» disabled when GVfs is missing | GVfs is its only Linux store; KDE has none. |
-| Syncing `#S` through iCloud | omitted | An Apple service. |
-
-### What Fushi builds
+## 6. What Fushi builds
 
 Code: `src/customize.rs` (the popover), `src/folder_style.rs` (records, symbol list, composition), `data/folder-symbols.tsv` (the grid's names), `src/icons.rs` (resolution and cache), the `platform` pair above (`symbol_image`), and in BK `choices::IconPicker`, `symbol::overlay_text`, `symbol::overlay_image` and `ctdesign::FolderPalette`.
 

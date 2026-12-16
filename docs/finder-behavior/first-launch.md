@@ -133,7 +133,7 @@ Fushi's values are read from its code: `src/main.rs` (window), `src/window.rs` (
 | Remove from the Trash after 30 days | off | off | low |
 | Keep folders on top | off | off | low |
 | Search scope | This Mac | This Mac on macOS, This Computer on Linux (`THIS_COMPUTER`) | low |
-| Desktop items | hard disks off, external on, CDs on, servers off | drawn disabled until Fushi has a desktop | low |
+| Desktop items | hard disks off, external on, CDs on, servers off | live on Linux; disabled on macOS | low |
 
 The path bar was the one difference with a source behind Finder's side, a community page tested up to Sonoma; Fushi's first run hides it too now.
 

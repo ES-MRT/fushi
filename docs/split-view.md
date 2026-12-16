@@ -49,7 +49,7 @@ command that must act on the right pane.
    folder and history, and the other pane takes the live one's. Each keeps its
    selection, by path. `split::Focus` decides when a trade happens.
 4. Hiding the split while the right pane is active trades first, so the left
-   pane drives the title again (`Split::toggled`). The right pane keeps its
+   pane drives the title again (`split::Focus::toggled`). The right pane keeps its
    folder for the next time.
 5. The active pane has an accent line under the toolbar, and the title's
    subtitle names it ("left pane", "right pane"). The other pane dims

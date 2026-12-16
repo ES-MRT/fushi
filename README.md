@@ -13,8 +13,8 @@ the [feature catalogue](docs/finder-behavior/feature-catalogue.md).
 
 You need a Wayland session (GNOME, KDE Plasma or Malaysia; X11 does not work)
 and a GPU with a Vulkan driver: BK draws with Vulkan through Skia. The first
-build compiles Skia from source, because Freya's prebuilt Skia does not match
-BK's features.
+build outside Nix compiles Skia from source, because Freya's prebuilt Skia
+does not match BK's features. The flake uses BK's prebuilt `skia-binaries`.
 
 ### With BK's nix shell
 
@@ -45,16 +45,18 @@ the D-Bus services, the user unit, the icons and the metainfo, with
 Use this way to install Fushi as a desktop app.
 
 1. Install the build tools, the libraries BK links, and the services Fushi
-   uses at run time (the MIME database, an icon theme, UDisks2, `fusermount3`):
+   uses at run time (the MIME database, an icon theme, UDisks2, `fusermount3`, bubblewrap for
+   thumbnails, GVfs for Connect to Server and Network, `tar` for expanding
+   archives, libcurl for the iOS update check, usbmuxd for iOS devices):
 
    | Distro | Command |
    |---|---|
-   | Fedora | `sudo dnf install gcc gcc-c++ clang clang-devel git curl python3 ninja-build pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel vulkan-loader mesa-vulkan-drivers shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3` |
-   | Debian, Ubuntu | `sudo apt install build-essential clang libclang-dev git curl python3 ninja-build pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3` |
-   | Arch | `sudo pacman -S --needed base-devel clang git curl python ninja pkgconf fontconfig freetype2 wayland libxkbcommon vulkan-icd-loader shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3`, plus `vulkan-radeon`, `vulkan-intel` or `nvidia-utils` |
+   | Fedora | `sudo dnf install gcc gcc-c++ clang clang-devel git curl python3 ninja-build pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel vulkan-loader mesa-vulkan-drivers shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3 bubblewrap gvfs tar libcurl usbmuxd` |
+   | Debian, Ubuntu | `sudo apt install build-essential clang libclang-dev git curl python3 ninja-build pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3 bubblewrap gvfs tar libcurl4 usbmuxd` |
+   | Arch | `sudo pacman -S --needed base-devel clang git curl python ninja pkgconf fontconfig freetype2 wayland libxkbcommon vulkan-icd-loader shared-mime-info hicolor-icon-theme adwaita-icon-theme udisks2 fuse3 bubblewrap gvfs tar curl usbmuxd`, plus `vulkan-radeon`, `vulkan-intel` or `nvidia-utils` |
 
 2. Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` picks
-   stable; distro `rustc` packages may be too old for edition 2024.
+   stable; distro `rustc` packages may be too old: Fushi needs Rust 1.98 or newer.
 3. Build and run:
 
    ```sh

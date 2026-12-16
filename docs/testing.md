@@ -198,8 +198,6 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
 - Connect to Server needs `gio` and GVfs's FUSE folder.
 - A Cut in Nautilus pastes in Fushi as a copy.
 - FileManager1 goes to the file manager that runs first.
-- Only the Linux box below has run Fushi so far. There a tag is written but no
-  dot shows beside the name.
 - Outside Malaysia, BK draws menus, popovers and tooltips solid, with an
   outline and a shadow, and draws sheets and alerts inside their window.
 
@@ -242,19 +240,3 @@ tiled window server-side decorations, and BK then hides the title bar and the
 toolbar. `fushi-dev` runs without SELinux labels and podman's `/proc` masks, so
 that `bwrap` can sandbox thumbnailers in it, and with `/dev/fuse` and
 `SYS_ADMIN` in its user namespace, so that GVfs can show its mounts.
-
-The last walk in the box (Fushi `23ed167`, BK `9c0e6dcb`, light and dark,
-beside the same build on macOS) gave these results; the L numbers are rows of
-the lab log (`fushi-lab/README.md`, «Linux»):
-
-| Row | Result in the box |
-|---|---|
-| Window | Passes. The search button has no capsule (L10); BK-framed windows have no shadow (L16). |
-| Sidebar places | Passes; no Applications row (L11). |
-| The four views | Pass. A symlink has no alias arrow (L8, fixed: Linux draws Finder's badge) and read its target's kind (L9, fixed). List view with the preview pane loses its Kind column at 920 px (L18). |
-| Get Info and Quick Look | Get Info keeps its first title (L12) and cuts Sharing & Permissions (L13). Quick Look shows text and pictures; the box has no PDF thumbnailer. |
-| Popovers and View Options | Edit Tags opens; Customize Folder from a menu closes at once (L15); View Options keeps its first title (L12). |
-| Copy, move, trash | A 2 GB copy shows the progress window, which cuts its last line (L17). A copy within the box's own disk (overlay on XFS) ends at once, too fast to show it, so the check copies into a tmpfs. |
-| Tabs | Pass; a second window opens centred, as sway places it. |
-| Settings | Opens; a click on a pane's tab does nothing (L14). |
-| Volumes, Malaysia only | Not testable: no UDisks2, no `limitless_*`. |

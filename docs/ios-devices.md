@@ -45,7 +45,7 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
 - **Input:** the pair record usbmuxd keeps for each device that trusts this
   computer. A device that never trusted it has none, and Fushi does not make
   one.
-- **Input:** Settings ▸ Sidebar ▸ «CDs, DVDs, and iOS Devices»
+- **Input:** Settings ▸ Sidebar ▸ «CDs, DVDs, and Devices»
   (`sidebar_ios_devices`, on by default as in Finder).
 - **Output:** a sidebar row per device, `afc://<udid>/<path>` locations (GVfs's
   scheme for the same files), and copies of device items in local folders.
@@ -305,7 +305,7 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    `src/installation_proxy.c`.
 7. Apple, the Eject button of a device in Finder's sidebar:
    <https://support.apple.com/guide/mac-help/mchl4bd77d3a/mac>
-8. Apple, Finder Settings ▸ Sidebar («CDs, DVDs, and iOS Devices»):
+8. Apple, Finder Settings ▸ Sidebar («CDs, DVDs, and Devices»):
    <https://support.apple.com/guide/mac-help/mchld88ac7da>
 9. Apple, the «Trust This Computer» alert: <https://support.apple.com/en-us/109054>
 10. RFC 5246 (TLS 1.2), RFC 2246 (TLS 1.0), RFC 8017 (PKCS #1), FIPS 197

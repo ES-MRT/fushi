@@ -515,7 +515,7 @@ dbusmenu has none.
 |---|---|---|
 | File | Always Open With (hold ⌥) | BK has no submenu alternates; Get Info ▸ Open with ▸ «Cambiar todo…» sets the default app. |
 | File | Manage Shared File… | iCloud. |
-| Go | Select Startup Disk (hold ⇧) | It selects the startup disk on the Desktop, which Fushi does not draw. |
+| Go | Select Startup Disk (hold ⇧) | Linux has no startup-disk choice for a file manager to set. |
 | Go | Library (hold ⌥) | Linux splits it into `~/.config`, `~/.local/share` and `~/.cache`. |
 | Go | AirDrop, iCloud Drive, Shared | Apple services. |
 | Go | Network (macOS only) | Drawn disabled on macOS, where Finder browses the network; on Linux it opens Fushi's Network place, GVfs's `network:///` (`platform::BROWSES_NETWORK`). |

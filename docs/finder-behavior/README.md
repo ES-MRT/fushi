@@ -27,6 +27,9 @@ The reader is an engineer who builds Fushi's views, file operations or window ch
 | [status-bar.md](status-bar.md) | Status bar text formats and the icon-size slider |
 | [settings.md](settings.md) | Settings window: chrome, size per tab, layout of each tab, tab-switch animation |
 | [view-options.md](view-options.md) | View Options panel (⌘J): window, controls of each view and their frames |
+| [content-under-pane.md](content-under-pane.md) | Content that shows through the preview pane, blurred and tinted |
+| [first-launch.md](first-launch.md) | Finder's first window for a new user and Fushi's defaults |
+| [search.md](search.md) | Search criteria rows and suggestions |
 
 ## Inputs and outputs
 

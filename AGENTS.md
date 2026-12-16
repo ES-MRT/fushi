@@ -127,8 +127,8 @@ Run from the repository root.
 5. Open the window:
    - **macOS:** `./src/platform/macos/run.sh`. It builds, bundles
      `target/Fushi.app` (so the menu bar shows the app name) and opens it.
-   - **Linux:** for now inside BK's nix shell, `nix develop ../barrierkit`,
-     then `cargo run`. A window needs a Wayland session.
+   - **Linux:** follow [README.md](README.md)'s «Build and run on Linux».
+     A window needs a Wayland session.
 
 `Cargo.toml` follows BK's `main`; `Cargo.lock` pins its rev, so
 `cargo build --locked` works on a clean clone. For local work, a git-ignored
