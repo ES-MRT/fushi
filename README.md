@@ -30,6 +30,16 @@ cd fushi && nix develop ../barrierkit
 cargo run --release
 ```
 
+### On NixOS
+
+`flake.nix` builds `packages.<system>.default`: the binary, the desktop entry,
+the D-Bus services, the user unit, the icons and the metainfo, with
+`/usr/bin/fushi` replaced by the store path.
+
+1. Build it: `nix build github:HBlanqueto/fushi`.
+2. To install it, add the flake as an input of your system and pass the
+   package to Malaysia's NixOS module as `programs.malaysia.fushi.package`.
+
 ### With distro packages
 
 Use this way to install Fushi as a desktop app.
