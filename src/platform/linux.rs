@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
@@ -515,8 +516,8 @@ const PICTURES: [&str; 7] = [
 // The spec's per-app failure dir: `fail/<program>-<version>/`.
 const FAIL_DIR: &str = concat!("fushi-", env!("CARGO_PKG_VERSION"));
 
-/// Writes `path`'s thumbnail for `size` into the cache: a picture decoded here, any other type through its
-/// `.thumbnailer`. A file that fails gets a failure record and is not tried again until it changes. True when the
+/// Writes `path`'s thumbnail for `size` into the cache: a picture decoded here, a PDF page, a movie frame or a HEIF
+/// picture decoded in the sandbox, any other type, or one those fail, through its `.thumbnailer`. A file that fails gets a failure record and is not tried again until it changes. True when the
 /// cache holds the thumbnail.
 fn make_thumbnail(path: &Path, size: u32) -> bool {
     let Some(mtime) = modified_seconds(path) else {
@@ -531,8 +532,9 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             && entry.mime_types.contains(&mime)
             && entry.try_exec.as_deref().is_none_or(installed)
     });
+    let media = media_kind(&mime).filter(|_| sandbox::available());
     let text = thumbnailer.is_none() && MIME.is_a(&mime, "text/plain");
-    if !picture && !text && !pdf && thumbnailer.is_none() {
+    if !picture && !text && !pdf && media.is_none() && thumbnailer.is_none() {
         return false;
     }
     let uri = bk::portal::file_uri(path);
@@ -566,6 +568,7 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             counts.insert(path.to_path_buf(), pages);
             Some(png)
         })
+        .or_else(|| decode_media(media?, path, pixels))
         .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
         .and_then(|png| cache::with_keys(&png, &uri, &mtime));
     match made {
@@ -648,6 +651,97 @@ fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) ->
     let output = Path::new(sandbox::OUTPUT).join("thumbnail.png");
     let arguments = entry.arguments(pixels, &bk::portal::file_uri(&input), &input, &output);
     sandbox::run(&program, arguments.get(1..)?, path, &input)?.read("thumbnail.png")
+}
+
+// A movie's frame and a HEIF picture decode in Fushi itself (platform::media), re-run in the sandbox on the file
+// bound read-only, as a PDF's page: ferricast's demuxers and decoders and libheif, the ones Malaysia's wallpaper
+// ships, so no thumbnailer program is needed. A type they cannot read fails and keeps its type icon.
+fn media_kind(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/heif" | "image/heic" | "image/heif-sequence" | "image/heic-sequence" => Some("heif"),
+        _ if mime.starts_with("video/") => Some("frame"),
+        _ => None,
+    }
+}
+
+fn decode_media(kind: &str, path: &Path, pixels: u32) -> Option<Vec<u8>> {
+    let input = Path::new(sandbox::INPUT);
+    let out = Path::new(sandbox::OUTPUT).join("media.png");
+    let pixels = pixels.to_string();
+    let arguments = [
+        OsStr::new(crate::platform::MEDIA),
+        OsStr::new(kind),
+        input.as_os_str(),
+        OsStr::new(&pixels),
+        out.as_os_str(),
+    ];
+    sandbox::run(&env::current_exe().ok()?, &arguments, path, input)?.read("media.png")
+}
+
+/// A HEIF picture at its own size, for Quick Look, which Skia cannot decode; None for another type or without bwrap.
+/// Blocks: call it off the UI thread.
+pub fn full_picture(path: &Path) -> Option<Vec<u8>> {
+    (media_kind(&mime_type(path))? == "heif")
+        .then(|| decode_media("heif", path, 0))
+        .flatten()
+}
+
+/// Quick Look plays a movie in its panel.
+pub const PLAYS_MOVIES: bool = true;
+
+// A frame's RGBA past this is no frame Quick Look asked for: the run is broken or hostile.
+const FRAME_BYTES: u64 = 64 << 20;
+
+/// The movie at `path` from `start_us`, its frames at most `pixels` wide or high: its length, then its frames as
+/// they decode in the sandbox, which stops when the iterator drops. None for a movie ferricast cannot open.
+pub fn play_video(
+    path: &Path,
+    pixels: u32,
+    start_us: u64,
+) -> Option<(
+    u64,
+    Box<dyn Iterator<Item = crate::platform::VideoFrame> + Send>,
+)> {
+    media_kind(&mime_type(path)).filter(|kind| *kind == "frame")?;
+    let input = Path::new(sandbox::INPUT);
+    let (pixels, start_us) = (pixels.to_string(), start_us.to_string());
+    let arguments = [
+        OsStr::new(crate::platform::MEDIA),
+        OsStr::new("play"),
+        input.as_os_str(),
+        OsStr::new(&pixels),
+        OsStr::new(&start_us),
+    ];
+    let mut stream = sandbox::spawn(&env::current_exe().ok()?, &arguments, path, input)?;
+    let mut length = [0; 8];
+    stream.stdout()?.read_exact(&mut length).ok()?;
+    let frames = std::iter::from_fn(move || {
+        let out = stream.stdout()?;
+        let mut header = [0; 16];
+        out.read_exact(&mut header).ok()?;
+        let word =
+            |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap_or_default());
+        let (width, height) = (word(0), word(4));
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        if bytes == 0 || bytes > FRAME_BYTES {
+            return None;
+        }
+        let mut rgba = vec![0; bytes as usize];
+        out.read_exact(&mut rgba).ok()?;
+        let time_us = u64::from_le_bytes(header[8..].try_into().unwrap_or_default());
+        Some(crate::platform::VideoFrame {
+            width,
+            height,
+            time_us,
+            rgba,
+        })
+    });
+    Some((u64::from_le_bytes(length), Box::new(frames)))
+}
+
+/// The sandboxed side of `platform::MEDIA`: its exit code.
+pub fn run_media(arguments: &[String]) -> i32 {
+    super::media::run(arguments)
 }
 
 // Each PDF's page count from its thumbnail's render, so hovering its icon needs no render of its own.

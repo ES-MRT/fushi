@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::SystemTime;
 
 use bk::WindowGlass;
@@ -57,6 +58,8 @@ const PICTURE_MAX: f32 = 1024.0;
 const THUMBNAIL: f32 = 800.0;
 // The thumbnail spec's xx-large flavor.
 const THUMBNAIL_PIXELS: u32 = 1024;
+// shortcut: a movie without a thumbnail opens at 16:9; read its size from the first frame if one misfits.
+const MOVIE: (u32, u32) = (800, 450);
 // shortcut: the slideshow's pace was not measured in Finder (quick-look.md leaves full screen unentered).
 const SLIDE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 // Finder's full-screen controls: 72 pt over the screen's foot, gone 1–2 s after the pointer stops (quick-look.md "Full screen").
@@ -266,7 +269,42 @@ impl Component for QuickLookPanel {
                 .and_then(|path| folder::item(path))
                 .map(|item| Rc::new(preview_of(&item)))
         });
-        let shown = shown.read().clone();
+        // A HEIF picture shows its thumbnail first, then itself at full size, decoded in the sandbox off the UI thread.
+        let full_size = use_hook(|| Rc::new(RefCell::new(None::<mpsc::Sender<PathBuf>>)));
+        let decoded = use_published(None::<(PathBuf, Vec<u8>, (u32, u32))>, {
+            let full_size = full_size.clone();
+            move |publisher| {
+                let (asked, paths) = mpsc::channel::<PathBuf>();
+                *full_size.borrow_mut() = Some(asked);
+                std::thread::spawn(move || {
+                    for path in paths {
+                        if let Some(png) = platform::full_picture(&path) {
+                            let pixels = bk::symbol::pixel_size(&png);
+                            publisher.send(pixels.map(|pixels| (path, png, pixels)));
+                        }
+                    }
+                });
+            }
+        });
+        use_side_effect({
+            let full_size = full_size.clone();
+            move || {
+                let items = items.read();
+                let path = items.get((*at.read()).min(items.len().saturating_sub(1)));
+                if let (Some(path), Some(asked)) = (path, full_size.borrow().as_ref()) {
+                    let _ = asked.send(path.clone());
+                }
+            }
+        });
+        let shown = match (shown.read().clone(), &*decoded.read(), &item) {
+            (Some(thumbnail), Some((path, png, pixels)), Some(item))
+                if item.path == *path
+                    && matches!(*thumbnail, Preview::Picture(..) | Preview::Generic) =>
+            {
+                Some(Rc::new(Preview::Picture(png.clone(), *pixels)))
+            }
+            (shown, ..) => shown,
+        };
         let open_label = use_memo(move || {
             let items = items.read();
             items
@@ -535,6 +573,7 @@ fn full_screen_preview(item: &Item, shown: Option<&Preview>, screen: (f32, f32))
                 .frame(width, height)
                 .into_element()
         }
+        Preview::Movie(path, poster) => movie(path, poster, screen),
         Preview::Text(text) => text_view(text.clone()).into_element(),
         Preview::Table(rows) => table(rows).into_element(),
         Preview::Generic => HStack::new()
@@ -553,7 +592,23 @@ fn full_screen_preview(item: &Item, shown: Option<&Preview>, screen: (f32, f32))
     }
 }
 
-fn fitted_size((pixels_wide, pixels_high): (u32, u32), (width, height): (f32, f32)) -> (f32, f32) {
+// Each movie mounts its own player, so a new item starts a new one.
+fn movie(path: &Path, poster: &Option<(Vec<u8>, (u32, u32))>, area: (f32, f32)) -> Element {
+    rect()
+        .expanded()
+        .key(path.to_string_lossy().into_owned())
+        .child(crate::movie::Movie {
+            path: path.to_path_buf(),
+            poster: poster.clone(),
+            area,
+        })
+        .into_element()
+}
+
+pub fn fitted_size(
+    (pixels_wide, pixels_high): (u32, u32),
+    (width, height): (f32, f32),
+) -> (f32, f32) {
     let scale = (width / pixels_wide as f32)
         .min(height / pixels_high as f32)
         .max(0.0);
@@ -621,6 +676,7 @@ fn open_label(path: &Path) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Picture,
+    Movie,
     Table,
     RichText,
     Text,
@@ -640,6 +696,8 @@ fn kind_of(types: &[String]) -> Kind {
     let is = |mime: &str| types.iter().any(|known| known == mime);
     if types.iter().any(|known| known.starts_with("image/")) {
         Kind::Picture
+    } else if types.iter().any(|known| known.starts_with("video/")) {
+        Kind::Movie
     } else if is("text/csv") {
         Kind::Table
     } else if GENERIC_TEXT.iter().any(|mime| is(mime)) {
@@ -656,6 +714,8 @@ fn kind_of(types: &[String]) -> Kind {
 #[derive(PartialEq)]
 enum Preview {
     Picture(Vec<u8>, (u32, u32)),
+    // A movie, with its thumbnail and that thumbnail's pixel size.
+    Movie(PathBuf, Option<(Vec<u8>, (u32, u32))>),
     Text(String),
     Table(Vec<Vec<String>>),
     Generic,
@@ -694,6 +754,13 @@ fn preview_of(item: &Item) -> Preview {
     };
     let shown = match kind_of(&platform::content_types(&item.path)) {
         Kind::Picture => picture_bytes(&item.path).and_then(picture),
+        Kind::Movie if platform::PLAYS_MOVIES => {
+            let poster = platform::thumbnail(&item.path, THUMBNAIL_PIXELS)
+                .and_then(|png| Some((bk::symbol::pixel_size(&png)?, png)))
+                .map(|(pixels, png)| (png, pixels));
+            Some(Preview::Movie(item.path.clone(), poster))
+        }
+        Kind::Movie => None,
         Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
         Kind::RichText => read().map(|rtf| Preview::Text(rtf_text(&rtf))),
         Kind::Text => read().map(Preview::Text),
@@ -728,6 +795,13 @@ fn preview(
                     .child(Image::data(bytes.clone()).frame(zoomed_width, zoomed_height)),
             );
             titled(framed(zoomed, width.max(PICTURE_MIN_WIDTH), height))
+        }
+        Preview::Movie(path, poster) => {
+            // A movie opens as a picture does, at one pixel a point, scaled down to fit.
+            let pixels = poster.as_ref().map_or(MOVIE, |(_, pixels)| *pixels);
+            let scale = (PICTURE_MAX / pixels.0.max(pixels.1) as f32).min(1.0);
+            let wanted = (pixels.0 as f32 * scale, pixels.1 as f32 * scale);
+            titled(framed(movie(path, poster, area), wanted.0, wanted.1))
         }
         Preview::Text(text) => titled(framed(text_view(text.clone()), TEXT.0, TEXT.1)),
         Preview::Table(rows) => {
@@ -1158,6 +1232,7 @@ mod tests {
             Kind::Generic
         );
         assert_eq!(kind_of(&types(&["text/html", text[0]])), Kind::Generic);
+        assert_eq!(kind_of(&types(&["video/quicktime"])), Kind::Movie);
         assert_eq!(
             kind_of(&types(&["application/octet-stream"])),
             Kind::Generic

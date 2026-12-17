@@ -360,8 +360,8 @@ thumbnail.
    output dir (made in `$XDG_CACHE_HOME`, never the shared `/tmp`), and is
    killed after 30 s. A probe runs `true` in the same
    sandbox first, so a `bwrap` that cannot build it marks no file as failed. A thumbnailer parses untrusted files, so it never runs unsandboxed:
-   without a working `bwrap` the file keeps its type icon. Video
-   (ffmpegthumbnailer, Totem) and office files (GNOME's
+   without a working `bwrap` the file keeps its type icon. Video the step
+   below cannot read (ffmpegthumbnailer, Totem) and office files (GNOME's
    `gsf-office-thumbnailer`) get their thumbnails this way.
    PDFs skip the thumbnailers: BK's renderer (`simple::thumbnailing`, written
    from scratch on Skia, [BK-thumbnails]) draws them. Fushi runs itself as
@@ -370,6 +370,16 @@ thumbnail.
    hang only the child. The child prints the page count. BK also ships
    `bk-thumbnailer`, which reads PDFs only through the same sandbox, and its
    `.thumbnailer` entry for other file managers.
+   Movies (`video/*`) and HEIF pictures (`image/heif`, `image/heic` and their
+   `-sequence` types) try Fushi's own decoders first, the ones Malaysia's
+   wallpaper ships ([ferricast], [libheif-rs]): Fushi runs itself as
+   `fushi --media frame|heif FILE PIXELS OUT` (`platform::media`) in the same
+   sandbox, with 2 GiB of address space and the same 30 s limit. A movie's
+   thumbnail is its frame at 1 s, or a tenth into a shorter one. ferricast reads
+   MP4, MOV, Matroska and WebM, and decodes H.264 (OpenH264), HEVC (8 and 10
+   bit), VP8, VP9 and AV1 in software. A movie or picture they cannot read
+   (MPEG-4 Part 2, MPEG-2, AVI, WMV) goes to its `.thumbnailer`, or keeps its
+   type icon.
 7. Writes follow the spec through `ctappearance::replace_file`: a new temp
    file synced and renamed in place, dirs 0700, files 0600.
    A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
@@ -400,6 +410,15 @@ thumbnail.
 - **Window handle.** It is an exported Wayland handle. BK does not bind
   xdg-foreign ([BK-platform]).
 - **Fushi.** It draws its own panel; see [quick-look.md](finder-behavior/quick-look.md).
+  A movie plays in the panel (`movie.rs`): `platform::play_video` runs
+  `fushi --media play FILE PIXELS START` in the sandbox of step 6 without its
+  timeout, and reads its frames, as RGBA at most 960 pixels wide or high, from
+  its standard output (`sandbox::spawn`). A worker thread shows each frame at
+  its time; play/pause stops it, and the playhead reopens the movie where it
+  is let go. The sandbox dies with the panel. There is no sound: ferricast's
+  player decodes no audio. A HEIF picture, which Skia cannot read, shows its
+  thumbnail, then itself at full size from `fushi --media heif FILE 0 OUT`.
+  On macOS QuickLook draws both, as before.
 
 ## 5. Open, Open With, default apps
 
@@ -975,6 +994,8 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
 [P-email]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Email.html
 [P-filetransfer]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileTransfer.html
 [tumbler]: https://gitlab.xfce.org/xfce/tumbler/-/blob/master/tumblerd/tumbler-service-dbus.xml.in
+[ferricast]: https://github.com/SergioRibera/ferricast
+[libheif-rs]: https://github.com/Cykooz/libheif-rs
 [tumbler-desktop]: https://gitlab.xfce.org/xfce/tumbler/-/blob/master/plugins/desktop-thumbnailer/desktop-thumbnailer-provider.c
 [sushi]: https://gitlab.gnome.org/GNOME/sushi/-/blob/main/data/org.gnome.NautilusPreviewer2.xml
 [tinysparql-endpoint]: https://gnome.pages.gitlab.gnome.org/tinysparql/class.EndpointDBus.html

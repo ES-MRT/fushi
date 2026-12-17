@@ -9,11 +9,15 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
+mod media;
+#[cfg(target_os = "linux")]
 mod udisks;
 
 // Pure freedesktop parsers: they build on Linux and in the tests of every OS.
 #[cfg(any(target_os = "linux", test))]
 mod desktop_entry;
+#[cfg(any(target_os = "linux", test))]
+mod frames;
 #[cfg(any(target_os = "linux", test))]
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
@@ -59,6 +63,19 @@ pub fn wake_all(wakers: &Mutex<Vec<Weak<WakeHandle>>>) {
     lock(wakers).retain(|waker| waker.upgrade().inspect(|waker| waker.wake()).is_some());
 }
 
+/// The hidden subcommand that decodes a movie or a HEIF picture in the thumbnail sandbox, so a hostile file cannot
+/// reach the app: `fushi --media frame|heif INPUT PIXELS OUT` writes a PNG fitted in PIXELS (0: the picture's own
+/// size), `fushi --media play INPUT PIXELS START_US` streams a movie's frames to standard output.
+pub const MEDIA: &str = "--media";
+
+/// One frame of a movie as Quick Look plays it: its size, its time from the start and its RGBA.
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub time_us: u64,
+    pub rgba: Vec<u8>,
+}
+
 pub use search::{Search, gather, name_has_words, read_saved_search, save_search, search};
 pub use sys::content_types;
 pub use sys::forget_thumbnails;
@@ -74,6 +91,7 @@ pub use sys::{
     sync_file_system, tags, thumbnail, utilities, wait_for, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
+pub use sys::{PLAYS_MOVIES, full_picture, play_video, run_media};
 pub use sys::{SAVED_SEARCH_EXTENSION, backups_dir, opened_dir, saved_searches_dir};
 pub use sys::{date_added, metadata_date, metadata_text, version};
 pub use sys::{has_terminal, open_in_terminal};

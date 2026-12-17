@@ -309,6 +309,31 @@ pub fn picture(path: &Path, size: u32, filled: bool) -> Option<Vec<u8>> {
     None
 }
 
+/// QuickLook decodes HEIF on macOS: Quick Look shows its thumbnail.
+pub fn full_picture(_path: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+/// Quick Look plays no movie on macOS: it shows QuickLook's thumbnail.
+pub const PLAYS_MOVIES: bool = false;
+
+/// Quick Look plays no movie on macOS: it shows QuickLook's thumbnail.
+pub fn play_video(
+    _path: &Path,
+    _pixels: u32,
+    _start_us: u64,
+) -> Option<(
+    u64,
+    Box<dyn Iterator<Item = crate::platform::VideoFrame> + Send>,
+)> {
+    None
+}
+
+/// Nothing decodes in a sandbox on macOS.
+pub fn run_media(_arguments: &[String]) -> i32 {
+    2
+}
+
 /// QuickLook's thumbnails carry no page count: the page arrows ask `page` for it.
 pub fn page_count(_path: &Path) -> Option<u32> {
     None

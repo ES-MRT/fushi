@@ -126,7 +126,8 @@ Measured 2026-12-11 on macOS 27.2 (Dark) with the system Quick Look, one file of
 | .yaml | Generic layout, 583 × 328, with a text-document icon | — | Generic layout |
 | .html | The page rendered on white, 1058 × 811 | The page fills the screen, white, with the capsule | Generic layout, or the platform's thumbnail if one exists: Fushi has no HTML renderer |
 | .svg | Rendered, 1058 × 811 | — | A picture: BK's `symbol::pixel_size` reads the SVG's own size, and it scales to fit as a picture |
-| .gif, .tiff, .heic | Pictures, 370 × 299 for a 104 px image | — | A picture when Skia decodes it (GIF, its first frame only; no animation). TIFF and HEIC show the platform's thumbnail as a picture, else the generic layout |
+| .gif, .tiff, .heic | Pictures, 370 × 299 for a 104 px image | — | A picture when Skia decodes it (GIF, its first frame only; no animation). TIFF shows the platform's thumbnail as a picture, else the generic layout. HEIC does too, and on Linux then shows itself at full size (`platform::full_picture`) |
+| .mp4, .mov, .mkv, .webm | Not measured. The movie plays in the panel, which can trim it ([Mac User Guide](https://support.apple.com/guide/mac-help/), «View and edit files with Quick Look») | Not measured | On Linux the movie plays from its thumbnail, with play/pause, the elapsed time, a playhead and the remaining time over its foot (`src/movie.rs`); no sound, no trim. On macOS the platform's thumbnail as a picture |
 | .pdf | Generic layout for the lab's tiny PDF; a real PDF shows its pages (see «Size per item type») | Generic | The platform's thumbnail of the first page as a picture, else the generic layout. No page column, no scrolling through pages |
 | .desktop, unknown types | Generic layout. An unknown type gets a blank document icon with «?» | Black screen, the generic layout larger: a 512 pt icon (its art 328 × 436) whose left edge is about 325 pt from the screen's left on a 2560 pt screen, centered vertically, the lines at the panel's size 44 pt right of it, white at 85 % and 55 % | The same. A launcher shows its app's icon, as Finder shows an app; an unknown type shows the icon theme's |
 | folder, .zip, binary | Generic layout | Generic, as above | The same |
@@ -135,11 +136,12 @@ Fushi picks the kind from the file's type, not from its bytes (`kind_of` in `src
 
 1. Linux gives the file's MIME type and its ancestors from shared-mime-info ([Shared MIME-info Database](https://specifications.freedesktop.org/shared-mime-info-spec/latest/), `sub-class-of`; `platform::content_types`). macOS maps the uniform types it conforms to onto the few MIME types this list needs.
 2. Any `image/*` is a picture (SVG included).
-3. `text/csv` is a table.
-4. `application/x-desktop`, `application/yaml` (alias `application/x-yaml`) and `text/html` are generic, though they are text: Finder treats a launcher as an app and shows YAML generic; Fushi cannot render HTML.
-5. `application/rtf` is rich text.
-6. Anything else that is a `text/plain` is text; the panel reads its first 256 KiB as UTF-8, replacing bad bytes.
-7. The rest is generic. A picture Skia cannot decode, and a generic file, try the platform's thumbnail first.
+3. Any `video/*` is a movie.
+4. `text/csv` is a table.
+5. `application/x-desktop`, `application/yaml` (alias `application/x-yaml`) and `text/html` are generic, though they are text: Finder treats a launcher as an app and shows YAML generic; Fushi cannot render HTML.
+6. `application/rtf` is rich text.
+7. Anything else that is a `text/plain` is text; the panel reads its first 256 KiB as UTF-8, replacing bad bytes.
+8. The rest is generic. A picture Skia cannot decode, and a generic file, try the platform's thumbnail first.
 
 ## Placement
 

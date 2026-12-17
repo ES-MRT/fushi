@@ -17,6 +17,7 @@ mod live;
 mod localize;
 mod location;
 mod menus;
+mod movie;
 mod ops;
 mod panels;
 mod places;
@@ -75,6 +76,9 @@ fn main() -> Result<(), RunError> {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER_PDF) {
         std::process::exit(simple::thumbnailing::sandbox::render_pdf(&arguments[2..]));
+    }
+    if arguments.get(1).map(String::as_str) == Some(platform::MEDIA) {
+        std::process::exit(platform::run_media(&arguments[2..]));
     }
     bk::i18n::use_app_language(ID);
     match launch(ID) {

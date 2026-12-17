@@ -73,11 +73,13 @@ This rule replaces any other commit rule.
 3. **The fewest dependencies possible.** Today: `bk`, `ctappearance`, `i18n-embed`,
    `i18n-embed-fl`, `rust-embed`, `libc`, `serde`, `serde_json` (the icon
    theme's folder palette), `simple` (thumbnails), `torin`, and `flate2` and
-   `crc32fast` (ZIP); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
-   recents), `zbus` (FileManager1, UDisks2) and `blocking`, zbus's own pool,
-   held at 1.6.2; on macOS only `objc2`,
+   `crc32fast` (ZIP, PNG); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
+   recents), `zbus` (FileManager1, UDisks2), `blocking`, zbus's own pool,
+   held at 1.6.2, and `ferricast-core`, `ferricast-demuxer`,
+   `ferricast-decoder` and `libheif-rs` (movies and HEIF pictures); on macOS only `objc2`,
    `objc2-app-kit`, `objc2-foundation` and `block2` (QuickLook's thumbnail
-   callback). All of them are already in BK's tree. Prefer a crate that
+   callback). All of them are already in BK's tree, but ferricast and
+   `libheif-rs`, which are in Malaysia's at the same rev and version. Prefer a crate that
    `cargo tree` already shows. Nothing unrelated to a file manager.
 4. **Document everything.** Use subagents or parallel sessions for notes and
    docs.

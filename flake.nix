@@ -46,6 +46,7 @@
               fontconfig
               freetype
               libglvnd
+              libheif
               libxkbcommon
               wayland
             ];
