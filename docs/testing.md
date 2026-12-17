@@ -178,7 +178,7 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
      bar, a click switches tabs, Ctrl+double-click a folder opens it in a tab.
    - [ ] **Settings.** Ctrl+, opens it; a sidebar checkbox changes the window at
      once, and the choice survives a restart
-     (`~/.config/org.malaysia.Fushi/`).
+     (`~/.config/malaysia/org.malaysia.Fushi.domain`).
    - [ ] **FileManager1.** With Fushi running, and Nautilus or Dolphin closed,
      `busctl --user status org.freedesktop.FileManager1` names `fushi`. Then
      `touch ~/fushi-test.txt` and

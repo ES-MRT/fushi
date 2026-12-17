@@ -60,6 +60,7 @@ specs.
 | 12 | AirDrop, iCloud, Share | none; Email portal | none | Omit AirDrop and iCloud; Share ▸ Mail through the Email portal |
 | 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; no burning; Services: Set Desktop Picture |
 | 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
+| 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -896,6 +897,33 @@ single instance) covers both start-up needs.
 `/org/freedesktop/portal/desktop` on its own name ([N-portal]). Malaysia's own
 portal can route FileChooser to Fushi the same way. Every BK `FileDialog` would
 then show Fushi.
+
+## 15. Preferences
+
+Finder keeps its settings in one domain, `com.apple.finder`, written through
+`cfprefsd` (`defaults read com.apple.finder`). Fushi's is
+`org.malaysia.Fushi`, a TOML file at
+`$XDG_CONFIG_HOME/malaysia/org.malaysia.Fushi.domain`.
+
+1. **Read and write.** Every setting goes through BK's
+   `use_defaults`, `load_defaults`, `set_default` and `use_app_storage`,
+   which call `ctappearance::preferences`. On Malaysia the client talks to the
+   daemon at `org.malaysia.Preferences1`, the one writer; elsewhere (macOS,
+   other desktops, tests) it writes the file itself under a lock and watches
+   it. Fushi has no settings file or watcher of its own.
+2. **Appearance.** Fushi reads it only from `bk::theme::resolved()`, which
+   BK builds from the daemon's resolved appearance; Fushi never parses
+   `appearance.domain`.
+3. **Migration.** An older `org.malaysia.Fushi.domain` in the app's own
+   folder (`~/.config/org.malaysia.Fushi/` on Linux,
+   `~/Library/Application Support/org.malaysia.Fushi/` on macOS) moves into
+   the shared folder on first read, unchanged.
+4. **Not preferences.** Sidebar favorites stay in GTK `bookmarks`
+   (section 1), saved searches in `.savedSearch` files, recents in
+   `recently-used.xbel`, tags in `user.xdg.tags` (section 8): other apps
+   read them. Folder views and icon positions are keys of the domain, not
+   files in the folders, so Fushi never writes a `.DS_Store` into a user's
+   folder.
 
 ## Sources
 
