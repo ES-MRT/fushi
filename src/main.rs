@@ -20,6 +20,7 @@ mod menus;
 mod movie;
 mod ops;
 mod panels;
+mod pdf_view;
 mod places;
 mod platform;
 mod plist;
@@ -76,6 +77,9 @@ fn main() -> Result<(), RunError> {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER_PDF) {
         std::process::exit(simple::thumbnailing::sandbox::render_pdf(&arguments[2..]));
+    }
+    if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::reader::SERVE_PDF) {
+        std::process::exit(simple::thumbnailing::reader::serve_pdf(&arguments[2..]));
     }
     if arguments.get(1).map(String::as_str) == Some(platform::MEDIA) {
         std::process::exit(platform::run_media(&arguments[2..]));

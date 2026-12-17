@@ -329,7 +329,7 @@ impl Component for QuickLookPanel {
             false => item.as_ref().zip(shown.as_ref()).map_or(
                 ((0.0, 0.0), None, false),
                 |(item, shown)| {
-                    let (wanted, preview, titled) = preview(item, shown, *zoom.read(), area);
+                    let (wanted, preview, titled) = preview(item, shown, zoom, area);
                     (wanted, Some(preview), titled)
                 },
             ),
@@ -445,7 +445,8 @@ impl Component for QuickLookPanel {
         let full = full_screen_shown && !in_sheet;
         let full_screen = item.as_ref().filter(|_| full).map(|item| {
             let screen = *Platform::get().current_window().root_size.read();
-            let shown = full_screen_preview(item, shown.as_deref(), (screen.width, screen.height));
+            let shown =
+                full_screen_preview(item, shown.as_deref(), (screen.width, screen.height), zoom);
             let hud = rect()
                 .position(Position::new_absolute().left(0.0).bottom(HUD_BOTTOM))
                 .width(Size::fill())
@@ -565,7 +566,12 @@ impl Component for QuickLookPanel {
 
 // Full screen: a picture fits the black screen, text and a table fill it as their panel views, the generic layout grows
 // (quick-look.md "Full screen").
-fn full_screen_preview(item: &Item, shown: Option<&Preview>, screen: (f32, f32)) -> Element {
+fn full_screen_preview(
+    item: &Item,
+    shown: Option<&Preview>,
+    screen: (f32, f32),
+    zoom: State<f32>,
+) -> Element {
     match shown.unwrap_or(&Preview::Generic) {
         Preview::Picture(bytes, pixels) => {
             let (width, height) = fitted_size(*pixels, screen);
@@ -574,6 +580,7 @@ fn full_screen_preview(item: &Item, shown: Option<&Preview>, screen: (f32, f32))
                 .into_element()
         }
         Preview::Movie(path, poster) => movie(path, poster, screen),
+        Preview::Pdf(path, poster, _) => pdf(path, poster, screen, zoom),
         Preview::Text(text) => text_view(text.clone()).into_element(),
         Preview::Table(rows) => table(rows).into_element(),
         Preview::Generic => HStack::new()
@@ -601,6 +608,25 @@ fn movie(path: &Path, poster: &Option<(Vec<u8>, (u32, u32))>, area: (f32, f32)) 
             path: path.to_path_buf(),
             poster: poster.clone(),
             area,
+        })
+        .into_element()
+}
+
+// Each PDF mounts its own reader.
+fn pdf(
+    path: &Path,
+    poster: &Option<(Vec<u8>, (u32, u32))>,
+    area: (f32, f32),
+    zoom: State<f32>,
+) -> Element {
+    rect()
+        .expanded()
+        .key(path.to_string_lossy().into_owned())
+        .child(crate::pdf_view::PdfView {
+            path: path.to_path_buf(),
+            poster: poster.clone(),
+            area,
+            zoom,
         })
         .into_element()
 }
@@ -677,6 +703,7 @@ fn open_label(path: &Path) -> Option<String> {
 enum Kind {
     Picture,
     Movie,
+    Pdf,
     Table,
     RichText,
     Text,
@@ -698,6 +725,8 @@ fn kind_of(types: &[String]) -> Kind {
         Kind::Picture
     } else if types.iter().any(|known| known.starts_with("video/")) {
         Kind::Movie
+    } else if is("application/pdf") {
+        Kind::Pdf
     } else if is("text/csv") {
         Kind::Table
     } else if GENERIC_TEXT.iter().any(|mime| is(mime)) {
@@ -716,6 +745,8 @@ enum Preview {
     Picture(Vec<u8>, (u32, u32)),
     // A movie, with its thumbnail and that thumbnail's pixel size.
     Movie(PathBuf, Option<(Vec<u8>, (u32, u32))>),
+    // A PDF, with its first page's thumbnail and the page count the thumbnail found.
+    Pdf(PathBuf, Option<(Vec<u8>, (u32, u32))>, Option<u32>),
     Text(String),
     Table(Vec<Vec<String>>),
     Generic,
@@ -754,13 +785,15 @@ fn preview_of(item: &Item) -> Preview {
     };
     let shown = match kind_of(&platform::content_types(&item.path)) {
         Kind::Picture => picture_bytes(&item.path).and_then(picture),
-        Kind::Movie if platform::PLAYS_MOVIES => {
-            let poster = platform::thumbnail(&item.path, THUMBNAIL_PIXELS)
-                .and_then(|png| Some((bk::symbol::pixel_size(&png)?, png)))
-                .map(|(pixels, png)| (png, pixels));
-            Some(Preview::Movie(item.path.clone(), poster))
+        Kind::Movie if platform::SANDBOXED_PREVIEWS => {
+            Some(Preview::Movie(item.path.clone(), poster(&item.path)))
         }
-        Kind::Movie => None,
+        Kind::Pdf if platform::SANDBOXED_PREVIEWS => Some(Preview::Pdf(
+            item.path.clone(),
+            poster(&item.path),
+            platform::page_count(&item.path),
+        )),
+        Kind::Movie | Kind::Pdf => None,
         Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
         Kind::RichText => read().map(|rtf| Preview::Text(rtf_text(&rtf))),
         Kind::Text => read().map(Preview::Text),
@@ -771,14 +804,22 @@ fn preview_of(item: &Item) -> Preview {
         .unwrap_or(Preview::Generic)
 }
 
+// A file's thumbnail and its pixel size, shown while its own view opens.
+fn poster(path: &Path) -> Option<(Vec<u8>, (u32, u32))> {
+    let png = platform::thumbnail(path, THUMBNAIL_PIXELS)?;
+    let pixels = bk::symbol::pixel_size(&png)?;
+    Some((png, pixels))
+}
+
 // The size the preview wants under the bar, the preview filling `area`, and whether the bar titles it: Finder's generic
 // icon layout has no title.
 fn preview(
     item: &Item,
     shown: &Preview,
-    zoom: f32,
+    zoom_state: State<f32>,
     area: (f32, f32),
 ) -> ((f32, f32), Element, bool) {
+    let zoom = *zoom_state.read();
     match shown {
         Preview::Picture(bytes, pixels) => {
             // The panel opens at one pixel a point, as Finder shows a picture, scaled down to fit; the picture fits the panel.
@@ -802,6 +843,30 @@ fn preview(
             let scale = (PICTURE_MAX / pixels.0.max(pixels.1) as f32).min(1.0);
             let wanted = (pixels.0 as f32 * scale, pixels.1 as f32 * scale);
             titled(framed(movie(path, poster, area), wanted.0, wanted.1))
+        }
+        Preview::Pdf(path, poster, pages) => {
+            // Quick Look's pages are 1000 pt wide, with the thumbnails' column for several; without a thumbnail yet,
+            // a Letter page's.
+            // shortcut: a locked file, which has no thumbnail, opens at a page's size, not the lock's 510 × 505.
+            let wanted = match poster {
+                Some((_, (wide, high))) => {
+                    let column = match pages.is_some_and(|pages| pages > 1) {
+                        true => crate::pdf_view::COLUMN,
+                        false => 0.0,
+                    };
+                    let height = crate::pdf_view::PAGE_WIDTH * *high as f32 / (*wide).max(1) as f32;
+                    (
+                        crate::pdf_view::PAGE_WIDTH + column,
+                        height.min(PICTURE_MAX),
+                    )
+                }
+                None => (crate::pdf_view::PAGE_WIDTH, PICTURE_MAX),
+            };
+            titled(framed(
+                pdf(path, poster, area, zoom_state),
+                wanted.0,
+                wanted.1,
+            ))
         }
         Preview::Text(text) => titled(framed(text_view(text.clone()), TEXT.0, TEXT.1)),
         Preview::Table(rows) => {
@@ -1028,7 +1093,7 @@ fn framed(content: impl IntoElement, width: f32, height: f32) -> ((f32, f32), El
 }
 
 const ZOOM_STEP: f32 = 1.25;
-const ZOOM_MAX: f32 = 8.0;
+pub const ZOOM_MAX: f32 = 8.0;
 // docs/finder-behavior/quick-look.md "Several items": the index sheet's two columns of square previews.
 const SHEET_COLUMNS: usize = 2;
 const SHEET_CELL: f32 = 390.0;
@@ -1233,6 +1298,7 @@ mod tests {
         );
         assert_eq!(kind_of(&types(&["text/html", text[0]])), Kind::Generic);
         assert_eq!(kind_of(&types(&["video/quicktime"])), Kind::Movie);
+        assert_eq!(kind_of(&types(&["application/pdf"])), Kind::Pdf);
         assert_eq!(
             kind_of(&types(&["application/octet-stream"])),
             Kind::Generic

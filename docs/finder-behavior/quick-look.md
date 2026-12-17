@@ -128,7 +128,7 @@ Measured 2026-12-11 on macOS 27.2 (Dark) with the system Quick Look, one file of
 | .svg | Rendered, 1058 × 811 | — | A picture: BK's `symbol::pixel_size` reads the SVG's own size, and it scales to fit as a picture |
 | .gif, .tiff, .heic | Pictures, 370 × 299 for a 104 px image | — | A picture when Skia decodes it (GIF, its first frame only; no animation). TIFF shows the platform's thumbnail as a picture, else the generic layout. HEIC does too, and on Linux then shows itself at full size (`platform::full_picture`) |
 | .mp4, .mov, .mkv, .webm | Not measured. The movie plays in the panel, which can trim it ([Mac User Guide](https://support.apple.com/guide/mac-help/), «View and edit files with Quick Look») | Not measured | On Linux the movie plays from its thumbnail, with play/pause, the elapsed time, a playhead and the remaining time over its foot (`src/movie.rs`); no sound, no trim. On macOS the platform's thumbnail as a picture |
-| .pdf | Generic layout for the lab's tiny PDF; a real PDF shows its pages (see «Size per item type») | Generic | The platform's thumbnail of the first page as a picture, else the generic layout. No page column, no scrolling through pages |
+| .pdf | Generic layout for the lab's tiny PDF; a real PDF shows its pages (see «Size per item type» and «PDF») | Generic | On Linux the reader of «PDF»; on macOS, and without bwrap, the platform's thumbnail of the first page as a picture, else the generic layout |
 | .desktop, unknown types | Generic layout. An unknown type gets a blank document icon with «?» | Black screen, the generic layout larger: a 512 pt icon (its art 328 × 436) whose left edge is about 325 pt from the screen's left on a 2560 pt screen, centered vertically, the lines at the panel's size 44 pt right of it, white at 85 % and 55 % | The same. A launcher shows its app's icon, as Finder shows an app; an unknown type shows the icon theme's |
 | folder, .zip, binary | Generic layout | Generic, as above | The same |
 
@@ -142,6 +142,26 @@ Fushi picks the kind from the file's type, not from its bytes (`kind_of` in `src
 6. `application/rtf` is rich text.
 7. Anything else that is a `text/plain` is text; the panel reads its first 256 KiB as UTF-8, replacing bad bytes.
 8. The rest is generic. A picture Skia cannot decode, and a generic file, try the platform's thumbnail first.
+
+## PDF
+
+Measured 2026-12-17 on macOS 27.2 with `qlmanage -p` on the lab PDFs (informe, libro, articulo, factura-protegida),
+the window captured by id: [libro.pdf](../reference/finder-behavior/quick-look-pdf-pages.png),
+[factura-protegida.pdf](../reference/finder-behavior/quick-look-pdf-locked.png).
+
+1. Finder's panel shows the pages in a scrolling column and a column of page thumbnails on the right, as for
+   paginas.pdf above. It shows no outline.
+2. A password-locked PDF shows a 510 × 543 panel: a document icon with a padlock, «Este documento está protegido con
+   contraseña.», «Ingresa la contraseña a continuación.» and a password field.
+3. Fushi (`src/pdf_view.rs`) draws the pages as 256-pixel tiles from BK's sandboxed reader
+   (`simple::thumbnailing::reader`) at the zoom level the panel's zoom and the screen's scale need; a lower level's
+   tile shows scaled until the sharp one arrives. ⌘+, ⌘− and a pinch zoom; dragging selects text on one page and ⌘C
+   copies it; ⌘F opens a find field whose Return and ⌘G (⇧⌘G back) step through the hits, all highlighted, the
+   current one stronger. The thumbnails' column shows for two pages or more; a click shows its page.
+4. A locked PDF shows the lock with the same lines; a wrong password adds «The password is incorrect.». Fushi
+   opens it at a page's size, not the lock's, since it cannot know it is locked before the reader opens it.
+5. Not done: a selection across pages, the current page marked in the thumbnails, a find bar in the title bar as
+   Preview's, and Escape in the find field, which closes the panel as everywhere in it.
 
 ## Placement
 

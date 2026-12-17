@@ -314,8 +314,8 @@ pub fn full_picture(_path: &Path) -> Option<Vec<u8>> {
     None
 }
 
-/// Quick Look plays no movie on macOS: it shows QuickLook's thumbnail.
-pub const PLAYS_MOVIES: bool = false;
+/// Nothing runs sandboxed on macOS: Quick Look shows QuickLook's thumbnail of a movie or a PDF.
+pub const SANDBOXED_PREVIEWS: bool = false;
 
 /// Quick Look plays no movie on macOS: it shows QuickLook's thumbnail.
 pub fn play_video(

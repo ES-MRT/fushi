@@ -686,8 +686,8 @@ pub fn full_picture(path: &Path) -> Option<Vec<u8>> {
         .flatten()
 }
 
-/// Quick Look plays a movie in its panel.
-pub const PLAYS_MOVIES: bool = true;
+/// Quick Look plays a movie and reads a PDF from the thumbnail sandbox.
+pub const SANDBOXED_PREVIEWS: bool = true;
 
 // A frame's RGBA past this is no frame Quick Look asked for: the run is broken or hostile.
 const FRAME_BYTES: u64 = 64 << 20;

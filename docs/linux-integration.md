@@ -418,7 +418,13 @@ thumbnail.
   is let go. The sandbox dies with the panel. There is no sound: ferricast's
   player decodes no audio. A HEIF picture, which Skia cannot read, shows its
   thumbnail, then itself at full size from `fushi --media heif FILE 0 OUT`.
-  On macOS QuickLook draws both, as before.
+  On macOS QuickLook draws both, as before. A PDF opens in Fushi's reader
+  ([quick-look.md](finder-behavior/quick-look.md#pdf)): BK's
+  `simple::thumbnailing::reader` runs `fushi --serve-pdf FILE` in the same
+  sandbox and serves page sizes, tiles and text layouts over its pipes,
+  cancellable per page; a locked file takes its password over the same pipe.
+  `bwrap --die-with-parent` follows the thread that starts it, so the thread
+  that opens the reader waits until the panel closes.
 
 ## 5. Open, Open With, default apps
 
