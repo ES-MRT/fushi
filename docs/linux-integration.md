@@ -1118,7 +1118,7 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
 [k3b]: https://apps.kde.org/k3b/
 
 <!-- Malaysia and BarrierKit -->
-[M-readme]: https://github.com/HBlanqueto/malaysia/blob/main/README.md#design
-[M-roadmap]: https://github.com/HBlanqueto/malaysia/blob/main/ROADMAP.md#known-gaps
-[BK-platform]: https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/18-platform.md#who-provides-what-on-each-platform
-[BK-thumbnails]: https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/15-backdrops-and-media.md#thumbnails
+[M-readme]: https://github.com/Experust/malaysia/blob/main/README.md#design
+[M-roadmap]: https://github.com/Experust/malaysia/blob/main/ROADMAP.md#known-gaps
+[BK-platform]: https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/18-platform.md#who-provides-what-on-each-platform
+[BK-thumbnails]: https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/15-backdrops-and-media.md#thumbnails

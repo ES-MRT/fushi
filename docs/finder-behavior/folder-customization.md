@@ -23,7 +23,7 @@ Tags themselves are in [feature-catalogue.md](feature-catalogue.md) part D. The 
   - IconServices' own reader, `ISFolderIconConfiguration`, called from a probe.
   - Finder's strings and binary.
   - Source reading for the Linux file managers.
-  - The owner's [malaysia-icon-theme](https://github.com/HBlanqueto/malaysia-icon-theme) and the Malaysia desktop's folder tinting.
+  - The owner's [malaysia-icon-theme](https://github.com/Experust/malaysia-icon-theme) and the Malaysia desktop's folder tinting.
 - Outputs: this document. The captures `00`–`16` are in the `folder-custom/` folder of the sessions' shared notes, not in the repository.
 
 ## System
@@ -263,7 +263,7 @@ Themes and specs:
 
 ### The Malaysia icon theme
 
-The owner's [malaysia-icon-theme](https://github.com/HBlanqueto/malaysia-icon-theme) is the artwork for this feature (read at `af948bbfa`). Its folders already follow Finder: no outline, one drop shadow, a lit top edge and a figure pressed into the front.
+The owner's [malaysia-icon-theme](https://github.com/Experust/malaysia-icon-theme) is the artwork for this feature (read at `af948bbfa`). Its folders already follow Finder: no outline, one drop shadow, a lit top edge and a figure pressed into the front.
 
 | Fact | Value | Source |
 |---|---|---|

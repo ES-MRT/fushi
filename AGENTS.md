@@ -1,7 +1,7 @@
 # AGENTS.md — fushi
 
 Fushi is a 1:1 recreation of macOS Finder (look first, then features), written
-in Rust on [BarrierKit](https://github.com/HBlanqueto/barrierkit) (`bk`). It
+in Rust on [BarrierKit](https://github.com/Experust/barrierkit) (`bk`). It
 ships as a Linux app and is a dependency of the Malaysia desktop. App id:
 `org.malaysia.Fushi`.
 
@@ -13,7 +13,7 @@ Computer Science and Software Development. Your field is human environments
 libraries, and Unix and Unix-like systems.
 
 The starting sources by area are those of
-[BarrierKit's role](https://github.com/HBlanqueto/barrierkit/blob/main/AGENTS.md#role).
+[BarrierKit's role](https://github.com/Experust/barrierkit/blob/main/AGENTS.md#role).
 For file managers, add Finder, the target, and four Linux references:
 
 - **Finder:** the [Mac User Guide](https://support.apple.com/guide/mac-help/)
@@ -62,7 +62,7 @@ This rule replaces any other commit rule.
    1. implement it in Fushi;
    2. clean and optimize it there;
    3. move it into BK, following
-      [BK's AGENTS.md](https://github.com/HBlanqueto/barrierkit/blob/main/AGENTS.md):
+      [BK's AGENTS.md](https://github.com/Experust/barrierkit/blob/main/AGENTS.md):
       glossary row, chapter, recipe, `./dev.sh check`;
    4. push BK, run `cargo update -p bk` here, and rewrite Fushi's part to call
       BK.
@@ -102,7 +102,7 @@ This rule replaces any other commit rule.
 ## Code (permanent)
 
 The rules for code are
-[BK's crates/AGENTS.md](https://github.com/HBlanqueto/barrierkit/blob/main/crates/AGENTS.md).
+[BK's crates/AGENTS.md](https://github.com/Experust/barrierkit/blob/main/crates/AGENTS.md).
 Read it before you change `src/`. Where it says `crates/bk/src/platform/`,
 read `src/platform/`. These are the Fushi deltas:
 
@@ -165,7 +165,7 @@ Applies to `README.md`, `docs/` and `.claude/`.
 
 ## Minimal code (hard rules)
 
-[BK's «Minimal code»](https://github.com/HBlanqueto/barrierkit/blob/main/AGENTS.md#minimal-code-hard-rules-ponytail-style)
+[BK's «Minimal code»](https://github.com/Experust/barrierkit/blob/main/AGENTS.md#minimal-code-hard-rules-ponytail-style)
 applies to Fushi to the letter, all ten rules. In rule 10, the pinned
 dependencies are `bk` at the rev in `Cargo.lock`, the Freya `=0.5.3` it pins,
 `i18n-embed` 0.16, `rust-embed` 8 and `objc2` 0.6; the specs are those of

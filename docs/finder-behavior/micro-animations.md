@@ -433,7 +433,7 @@ Lab folder `fxanim` (four files, the folders «Carpeta» with six files and «Ot
 
 ## 11. Window tabs
 
-Lab folders `tabs/alpha`, `beta` and `gamma` (three empty folders each), a 920 × 464 window, measured 2026-11-27 with [cap2](probe/cap2.swift) (`f:<wid>`, the band y 44–88) and the AX tree. New Tab was a menu click with Finder in front; the close was `AXPress` on the tab's close button. The tab bar is AppKit's (`AXTabGroup` «Barra de pestañas»), so Fushi on macOS draws the same one ([BarrierKit chapter 8, Tabs](https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/08-windows.md#tabs)).
+Lab folders `tabs/alpha`, `beta` and `gamma` (three empty folders each), a 920 × 464 window, measured 2026-11-27 with [cap2](probe/cap2.swift) (`f:<wid>`, the band y 44–88) and the AX tree. New Tab was a menu click with Finder in front; the close was `AXPress` on the tab's close button. The tab bar is AppKit's (`AXTabGroup` «Barra de pestañas»), so Fushi on macOS draws the same one ([BarrierKit chapter 8, Tabs](https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/08-windows.md#tabs)).
 
 | What | Drawn | Fit |
 |---|---|---|

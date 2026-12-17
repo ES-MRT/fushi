@@ -1,7 +1,7 @@
 # Fushi
 
 Fushi is a 1:1 recreation of the macOS Finder, written in Rust on
-[BarrierKit](https://github.com/HBlanqueto/barrierkit) (BK). It is the file
+[BarrierKit](https://github.com/Experust/barrierkit) (BK). It is the file
 manager of the Malaysia desktop and ships as a Linux app with the app id
 `org.malaysia.Fushi`.
 
@@ -24,8 +24,8 @@ side by side, and run Fushi inside the shell, where it finds its libraries and
 Mesa's Vulkan driver:
 
 ```sh
-git clone https://github.com/HBlanqueto/barrierkit.git
-git clone https://github.com/HBlanqueto/fushi.git
+git clone https://github.com/Experust/barrierkit.git
+git clone https://github.com/Experust/fushi.git
 cd fushi && nix develop ../barrierkit
 cargo run --release
 ```
@@ -36,7 +36,7 @@ cargo run --release
 the D-Bus services, the user unit, the icons and the metainfo, with
 `/usr/bin/fushi` replaced by the store path.
 
-1. Build it: `nix build github:HBlanqueto/fushi`.
+1. Build it: `nix build github:Experust/fushi`.
 2. To install it, add the flake as an input of your system and pass the
    package to Malaysia's NixOS module as `programs.malaysia.fushi.package`.
 
@@ -60,7 +60,7 @@ Use this way to install Fushi as a desktop app.
 3. Build and run:
 
    ```sh
-   git clone https://github.com/HBlanqueto/fushi.git
+   git clone https://github.com/Experust/fushi.git
    cd fushi && cargo build --release && ./target/release/fushi
    ```
 
@@ -93,7 +93,7 @@ To check what works on your machine, follow
 ### Without Malaysia
 
 What the compositor draws comes through Malaysia's private `limitless_*`
-protocols ([BK chapter 18](https://github.com/HBlanqueto/barrierkit/blob/main/docs/barrierkit/18-platform.md#wayland-protocols)),
+protocols ([BK chapter 18](https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/18-platform.md#wayland-protocols)),
 so GNOME and KDE Plasma show less:
 
 | Part | GNOME, KDE Plasma | Malaysia |
