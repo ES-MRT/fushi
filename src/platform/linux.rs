@@ -2235,6 +2235,64 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_never_replaces_the_name_it_takes() {
+        let dir = env::temp_dir().join(format!("fushi-rename-new-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("one"), b"one").unwrap();
+        fs::write(dir.join("two"), b"two").unwrap();
+        // A free name takes the file; a taken one is a clash, and the file there is untouched.
+        rename_new(&dir.join("one"), &dir.join("three")).unwrap();
+        assert_eq!(fs::read(dir.join("three")).unwrap(), b"one");
+        assert!(fs::symlink_metadata(dir.join("one")).is_err());
+        let clash = rename_new(&dir.join("two"), &dir.join("three")).unwrap_err();
+        assert_eq!(clash.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(dir.join("three")).unwrap(), b"one");
+        assert_eq!(fs::read(dir.join("two")).unwrap(), b"two");
+        // A missing source is no clash, and nothing is renamed for it.
+        assert_eq!(
+            rename_new(&dir.join("gone"), &dir.join("three"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read(dir.join("three")).unwrap(), b"one");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_copies_tags_back_on_and_stays_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!("fushi-attributes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        fs::write(&from, b"one").unwrap();
+        fs::write(&to, b"two").unwrap();
+        set_attribute(&from, "user.xdg.tags", b"Rojo").unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o444)).unwrap();
+        // The kernel asks write access for user.* attributes, so the copy opens up while they land.
+        copy_user_attributes(&from, &to).unwrap();
+        assert_eq!(
+            attribute(&to, "user.xdg.tags").as_deref(),
+            Some(&b"Rojo"[..])
+        );
+        // And the mode goes back, so the copy stays as read-only as its original.
+        assert_eq!(
+            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        // A file with no user attributes copies without touching anything.
+        let plain = dir.join("plain");
+        fs::write(&plain, b"").unwrap();
+        copy_user_attributes(&plain, &to).unwrap();
+        assert_eq!(
+            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_menu_entry_linked_into_its_package_launches_by_its_name_and_a_loose_entry_does_not() {
         let root = env::temp_dir().join(format!("fushi-app-target-{}", std::process::id()));
         let (menu, store) = (root.join("data/applications"), root.join("store"));
