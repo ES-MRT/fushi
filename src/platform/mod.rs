@@ -88,7 +88,7 @@ pub use sys::{
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
     rename_new, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
     set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
-    sync_file_system, tags, thumbnail, utilities, wait_for, watch, watch_volumes,
+    sync_file_system, tags, thumbnail, utilities, wait_for, warm, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SANDBOXED_PREVIEWS, full_picture, play_video, run_media};

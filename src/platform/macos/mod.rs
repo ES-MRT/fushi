@@ -626,6 +626,9 @@ pub fn sync_file_system(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Nothing to warm on macOS: Launch Services answers at once.
+pub fn warm() {}
+
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to` (`renamex_np`, `RENAME_EXCL`).
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;

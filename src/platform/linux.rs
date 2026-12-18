@@ -1042,8 +1042,27 @@ pub fn set_custom_icon(path: &Path, png: Option<&[u8]>) -> io::Result<()> {
     Ok(())
 }
 
-/// The mimeapps levels with their desktop entries, read on each call so a new app shows at once.
-fn levels() -> Vec<mimeapps::Level> {
+static LEVELS: LazyLock<Mutex<Option<Arc<Vec<mimeapps::Level>>>>> = LazyLock::new(Mutex::default);
+
+// shortcut: the mimeapps levels and their desktop entries are read once and kept: the first open would pay
+// every .desktop file of every data dir on the UI thread, and startup warms it instead (`warm`). What Fushi
+// itself changes rereads them at once (`installed_apps`, `set_default_app`); a list another app edits shows
+// with the next listing of Applications.
+fn levels() -> Arc<Vec<mimeapps::Level>> {
+    lock(&LEVELS)
+        .get_or_insert_with(|| Arc::new(read_levels()))
+        .clone()
+}
+
+/// Rereads the mimeapps levels and keeps them, so what the caller just changed shows at once.
+fn relevels() -> Arc<Vec<mimeapps::Level>> {
+    let levels = Arc::new(read_levels());
+    *lock(&LEVELS) = Some(levels.clone());
+    levels
+}
+
+/// The mimeapps levels with their desktop entries, read fresh from disk.
+fn read_levels() -> Vec<mimeapps::Level> {
     // `inside` holds the folders being read: a link back to one of them (`ln -s .. loop`) would recurse until the stack
     // overflows. A linked folder elsewhere is read, as NixOS profiles link whole folders of entries.
     fn entries(
@@ -1249,7 +1268,8 @@ fn app_entry(path: &Path) -> Option<DesktopEntry> {
 pub const LISTS_APPLICATIONS: bool = true;
 
 pub fn installed_apps() -> Vec<PathBuf> {
-    let levels = levels();
+    // The Applications place lists again on each ask: reread, so an app installed meanwhile shows.
+    let levels = relevels();
     let desktops = xdg::list(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(), ':');
     let apps = ctappearance::desktop_entry::listed(
         levels.iter().flat_map(|level| &level.entries),
@@ -1397,7 +1417,17 @@ pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {
     }
     let file = config.join("mimeapps.list");
     let changed = mimeapps::with_default(&read_to_rewrite(&file)?, &mime, &app.id);
-    ctappearance::replace_file(&file, changed.as_bytes(), 0o644)
+    let written = ctappearance::replace_file(&file, changed.as_bytes(), 0o644);
+    // The lists are kept: Change All… takes effect on the next open.
+    let _ = relevels();
+    written
+}
+
+/// Reads what the first open would otherwise pay the UI thread for: the MIME database, the mimeapps levels
+/// and their desktop entries. Startup calls it off-thread (main).
+pub fn warm() {
+    LazyLock::force(&MIME);
+    let _ = installed_apps();
 }
 
 /// The desktop's app chooser for `path`, through the OpenURI portal, as Finder's Open With ▸ Other….

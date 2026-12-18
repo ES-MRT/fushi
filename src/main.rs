@@ -100,6 +100,8 @@ fn main() -> Result<(), RunError> {
         Err(_) => {}
     }
     std::thread::spawn(idevice::clean_opened);
+    // The MIME database and the apps' entries are read off the UI thread, so the first open does not stall.
+    std::thread::spawn(platform::warm);
     let app = Application::new(ID)
         .theme(
             Theme::tengen()
