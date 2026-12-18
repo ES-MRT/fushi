@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use zbus::blocking::Connection;
 use zbus::blocking::fdo::ObjectManagerProxy;
@@ -52,6 +53,19 @@ fn mount_points(interfaces: &Interfaces) -> Option<Vec<PathBuf>> {
     )
 }
 
+/// One connection for every call: opening one per call made each mountinfo event and each listener pay the
+/// D-Bus handshake again.
+fn system() -> zbus::Result<Connection> {
+    static OPEN: LazyLock<Mutex<Option<Connection>>> = LazyLock::new(Mutex::default);
+    let mut open = crate::platform::lock(&OPEN);
+    if let Some(opened) = open.as_ref() {
+        return Ok(opened.clone());
+    }
+    let opened = Connection::system()?;
+    *open = Some(opened.clone());
+    Ok(opened)
+}
+
 /// Every block with a file system, unless `HintIgnore`; a `HintSystem` one (an internal disk) only when it is
 /// mounted where `shown` accepts. `name` names a volume from its mount point, `unnamed` from its size.
 pub fn volumes(
@@ -59,7 +73,7 @@ pub fn volumes(
     name: impl Fn(&Path) -> String,
     unnamed: impl Fn(u64) -> String,
 ) -> zbus::Result<Vec<Volume>> {
-    let objects = objects(&Connection::system()?)?;
+    let objects = objects(&system()?)?;
     Ok(objects
         .iter()
         .filter_map(|(object, interfaces)| {
@@ -103,7 +117,7 @@ fn mounted(interfaces: &Interfaces) -> bool {
 
 /// How many mounted file systems share the drive of the file system `id`, for Finder's Eject / Eject All question.
 pub fn disk_volumes(id: &str) -> zbus::Result<usize> {
-    let objects = objects(&Connection::system()?)?;
+    let objects = objects(&system()?)?;
     let drive = objects
         .iter()
         .find(|(object, _)| object.as_str() == id)
@@ -120,7 +134,7 @@ pub fn disk_volumes(id: &str) -> zbus::Result<usize> {
 /// `only` unmounts just the file system `id` (Finder's Eject Only). `force` unmounts a busy file system too (UDisks2's
 /// `force` option).
 pub fn eject(id: &str, force: bool, only: bool) -> zbus::Result<()> {
-    let connection = Connection::system()?;
+    let connection = system()?;
     let objects = objects(&connection)?;
     let drive = objects
         .iter()
@@ -164,7 +178,7 @@ pub fn eject(id: &str, force: bool, only: bool) -> zbus::Result<()> {
 /// Mounts each file system UDisks2 adds that asks to be (`HintAuto`, not `HintIgnore`), as a desktop without GVfs
 /// must, and calls `changed` after each object UDisks2 adds or removes. It runs for the app's life, once per app.
 pub fn follow(changed: impl Fn()) -> zbus::Result<()> {
-    let connection = Connection::system()?;
+    let connection = system()?;
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(BUS)?
