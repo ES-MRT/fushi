@@ -10,9 +10,9 @@ pub fn rotatable(path: &Path) -> bool {
     matches!(extension(path).as_deref(), Some("jpg" | "jpeg" | "png"))
 }
 
-/// Turns the picture at `path` a quarter turn. The turned bytes go to a staged file first, then into the file itself,
-/// which keeps its inode, so its creation date, tags and extended attributes stay, as Finder's Rotate keeps them; a
-/// failed write leaves the staged copy beside it.
+/// Turns the picture at `path` a quarter turn. The turned bytes go to a staged file first, which then takes
+/// the file's name in one rename, so a full disk leaves the original whole as Finder's Rotate does; the tags
+/// (the `user.*` attributes a rename's inode change would drop) ride along onto the staged copy.
 pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
     let bytes = fs::read(path)?;
     let turned = match extension(path).as_deref() {
@@ -24,8 +24,12 @@ pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let staged = path.with_file_name(format!(".{}.rotating", name.to_string_lossy()));
     fs::write(&staged, &turned)?;
-    fs::write(path, &turned)?;
-    fs::remove_file(&staged)
+    let tags = crate::platform::copy_attributes(path, &staged);
+    let replaced = fs::rename(&staged, path).inspect_err(|_| {
+        let _ = fs::remove_file(&staged);
+    });
+    tags?;
+    replaced
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -126,18 +130,13 @@ mod tests {
     }
 
     #[test]
-    fn rotate_writes_into_the_same_file() {
-        use std::os::unix::fs::MetadataExt;
+    fn a_turned_picture_takes_its_file_name_and_leaves_no_staged_copy() {
         let dir = std::env::temp_dir().join(format!("fushi-rotate-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let photo = dir.join("foto.jpg");
         fs::write(&photo, [0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
-        let before = fs::metadata(&photo).unwrap();
         rotate(&photo, false).unwrap();
-        let after = fs::metadata(&photo).unwrap();
-        assert_eq!((before.ino(), before.dev()), (after.ino(), after.dev()));
-        assert_eq!(before.created().ok(), after.created().ok());
         assert_eq!(orientation(&fs::read(&photo).unwrap()), 8);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();

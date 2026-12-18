@@ -3795,13 +3795,26 @@ fn place(
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
+            // The copy lands on a staged file first, as `ops::relink` stages its link: only a complete copy
+            // trashes the target and takes its name, so a full disk leaves the original where it was. A staged
+            // copy a stopped paste kept, or a crash left, goes first.
+            let staged = target.with_file_name(format!(".{}.placing", name));
+            let _ = ops::remove_item(&staged);
+            put(&staged)?;
             // Finder deletes the replaced item; Fushi trashes it, so Undo can bring it back.
-            let trashed = trash::trash_item(&target)?;
+            let trashed = trash::trash_item(&target).inspect_err(|_| {
+                // With nothing moved in, a copy's staged file has no place here; a move's holds the data now.
+                if !moving {
+                    let _ = ops::remove_item(&staged);
+                }
+            })?;
             transfer.changes.push(Change::Trashed {
                 original: target.clone(),
                 trashed,
             });
-            put(&target)?;
+            // The staged copy takes the name in one rename on the disk that holds both; it replaces nothing,
+            // so a name another one took meanwhile is a clash, not an overwrite.
+            platform::rename_new(&staged, &target)?;
             transfer.changes.push(placed(target));
             Ok(())
         }
