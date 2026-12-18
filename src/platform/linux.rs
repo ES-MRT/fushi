@@ -2079,29 +2079,41 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated and outlive the call; AT_FDCWD resolves relative ones.
-    let renamed = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from_c.as_ptr(),
-            libc::AT_FDCWD,
-            to_c.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    match renamed {
-        0 => Ok(()),
-        _ => match std::io::Error::last_os_error() {
-            // NFS and some FUSE file systems lack RENAME_NOREPLACE (rename(2), EINVAL).
-            error
-                if error.raw_os_error() == Some(libc::EINVAL) && to.symlink_metadata().is_err() =>
-            {
-                std::fs::rename(from, to)
-            }
-            error => Err(error),
-        },
+    // RENAME_NOREPLACE never replaces `to`; NFS and some FUSE lack it (rename(2), EINVAL). A plain rename after
+    // an absent-target check races a concurrent rename of the same name and silently overwrites it, so a few
+    // tries ride out one that answers EINVAL for a moment, and a file system that never takes the flag fails
+    // instead: its taken name is reported as a clash (AlreadyExists, what the conflict dialog sees), and with
+    // none there the rename fails loudly. Nothing is overwritten either way.
+    let mut without_flag = None;
+    for _ in 0..RENAME_TRIES {
+        // SAFETY: both paths are NUL-terminated and outlive the call; AT_FDCWD resolves relative ones.
+        let renamed = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from_c.as_ptr(),
+                libc::AT_FDCWD,
+                to_c.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        match (renamed, std::io::Error::last_os_error()) {
+            (0, _) => return Ok(()),
+            (_, error) => match error.raw_os_error() {
+                Some(libc::EEXIST | libc::ENOTEMPTY) => return Err(error),
+                // EINVAL answers a taken name too; only a present `to` is a clash.
+                Some(libc::EINVAL) if to.symlink_metadata().is_ok() => {
+                    return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+                }
+                // The flag is missing for now; keep its answer for when no try takes it.
+                Some(libc::EINVAL) => without_flag = Some(error),
+                _ => return Err(error),
+            },
+        }
     }
+    Err(without_flag.unwrap_or_else(|| std::io::Error::other("rename without RENAME_NOREPLACE")))
 }
+
+const RENAME_TRIES: u32 = 3;
 
 fn forget_types(folders: &[PathBuf]) {
     lock(&TYPES).retain(|path, _| {
