@@ -1514,16 +1514,44 @@ pub fn metadata_text(path: &Path, key: &str) -> Option<String> {
 }
 
 /// Finder's Last Opened: when an app last used `path`, as GTK records it in `recently-used.xbel`; none
-/// for an item no app recorded (a file's access time changes whenever anything reads it).
+/// for an item no app recorded (a file's access time changes whenever anything reads it). The file is
+/// parsed once and kept until its mtime changes: a sort by this date would otherwise read and parse it
+/// for every item.
 pub fn last_opened(path: &Path) -> Option<SystemTime> {
-    let href = bk::portal::file_uri(path);
-    let bookmarks = read_text(&recents_file()).and_then(|text| xbel::parse(&text))?;
-    let bookmark = bookmarks.iter().find(|bookmark| bookmark.href == href)?;
-    let seconds = [&bookmark.modified, &bookmark.visited]
-        .into_iter()
-        .filter_map(|time| xbel::seconds(time))
-        .max()?;
-    Some(UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(seconds).ok()?))
+    /// The file's mtime when the table was read, and each bookmark's path and time.
+    type Read = (Option<SystemTime>, HashMap<PathBuf, SystemTime>);
+    static OPENED: Mutex<Option<Read>> = Mutex::new(None);
+    let mtime = fs::metadata(recents_file())
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let mut opened = lock(&OPENED);
+    let table = match opened.as_ref() {
+        Some((read, table)) if *read == mtime => table,
+        _ => {
+            let table = read_text(&recents_file())
+                .and_then(|text| xbel::parse(&text))
+                .map_or_else(HashMap::new, |bookmarks| {
+                    bookmarks
+                        .iter()
+                        .filter_map(|bookmark| {
+                            let path = bk::portal::file_path(&bookmark.href)?;
+                            let seconds = [&bookmark.modified, &bookmark.visited]
+                                .into_iter()
+                                .filter_map(|time| xbel::seconds(time))
+                                .max()?;
+                            Some((
+                                path,
+                                UNIX_EPOCH
+                                    + std::time::Duration::from_secs(u64::try_from(seconds).ok()?),
+                            ))
+                        })
+                        .collect()
+                });
+            *opened = Some((mtime, table));
+            &opened.as_ref().unwrap().1
+        }
+    };
+    table.get(path).copied()
 }
 
 fn accessible(path: &Path) -> bool {

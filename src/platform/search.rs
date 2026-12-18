@@ -149,7 +149,7 @@ pub fn gather(query: &bk::search::Query) -> Option<Vec<MetadataItem>> {
 // and a link's own type.
 fn found_item(item: MetadataItem) -> Option<Item> {
     match item.kind {
-        bk::search::Kind::File => folder::found(&item.path, false, item.size, item.modified),
+        bk::search::Kind::File => folder::found(&item.path, false, item.size, item.modified, None),
         _ => folder::found_at(&item.path),
     }
 }

@@ -848,13 +848,16 @@ fn sort_by_keys<K: Ord>(items: &mut [Item], keys: &[K], ordered: impl Fn(Orderin
     items.clone_from_slice(&sorted);
 }
 
-/// A date column's value for `item`: when it was made, last opened or added to its folder.
+/// A date column's value for `item`: when it was made, last opened or added to its folder. Date Created reads
+/// what the listing already fetched; an item found without metadata (a search hit) is stat'ed.
 fn column_date(item: &Item, column: usize) -> Option<SystemTime> {
     match column {
         DATE_MODIFIED => item.modified,
-        DATE_CREATED => std::fs::metadata(&item.path)
-            .and_then(|metadata| metadata.created())
-            .ok(),
+        DATE_CREATED => item.created.or_else(|| {
+            fs::metadata(&item.path)
+                .and_then(|metadata| metadata.created())
+                .ok()
+        }),
         DATE_LAST_OPENED => platform::last_opened(&item.path),
         DATE_ADDED => platform::date_added(&item.path),
         _ => None,
@@ -3269,6 +3272,7 @@ mod tests {
             is_dir,
             size,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age)),
+            created: None,
             tags: Vec::new(),
             kind: String::new(),
         })

@@ -1401,6 +1401,7 @@ mod tests {
             name: "picture.png".into(),
             display: "picture.png".into(),
             modified: std::fs::metadata(&path).unwrap().modified().ok(),
+            created: None,
             path: path.clone(),
             is_dir: false,
             size: 73,

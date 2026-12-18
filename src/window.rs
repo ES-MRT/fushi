@@ -3443,6 +3443,7 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
             is_dir: true,
             size: 0,
             modified: None,
+            created: None,
             tags: vec![name.clone()],
             kind: tr!("folder").to_owned(),
             name,
@@ -3490,6 +3491,7 @@ fn place_item(name: &str, target: &str) -> Item {
         is_dir: true,
         size: 0,
         modified: None,
+        created: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
     })
@@ -3504,6 +3506,7 @@ fn volume_item(volume: &Volume) -> Option<Item> {
         is_dir: true,
         size: 0,
         modified: None,
+        created: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
     }))

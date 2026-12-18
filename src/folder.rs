@@ -34,6 +34,8 @@ pub struct ItemData {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// When the item was made, from the metadata a listing already fetched (`fill`): None until then.
+    pub created: Option<SystemTime>,
     /// Its tags, read after its metadata (`tag`).
     pub tags: Vec<String>,
     /// The Kind column's text (`platform::kind`), empty until its metadata is read.
@@ -61,13 +63,20 @@ pub fn item(path: &Path) -> Option<Item> {
 
 /// The item at `path` from what its finder already knows (a folder or not, its size and date), with no Kind or tags
 /// until `complete` reads them.
-pub fn found(path: &Path, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Option<Item> {
+pub fn found(
+    path: &Path,
+    is_dir: bool,
+    size: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+) -> Option<Item> {
     Some(Item::from(ItemData {
         name: path.file_name()?.to_string_lossy().into_owned(),
         display: crate::platform::display_name(path),
         is_dir,
         size,
         modified,
+        created,
         tags: Vec::new(),
         kind: String::new(),
         path: path.to_path_buf(),
@@ -82,6 +91,7 @@ pub fn found_at(path: &Path) -> Option<Item> {
         metadata.is_dir(),
         metadata.len(),
         metadata.modified().ok(),
+        metadata.created().ok(),
     )
 }
 
@@ -105,6 +115,7 @@ pub fn device_item(
             .info
             .modified
             .map(|nanos| SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(nanos)),
+        created: None,
         tags: Vec::new(),
         kind,
     }))
@@ -181,6 +192,7 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
                 is_dir: entry.file_type().is_ok_and(|kind| kind.is_dir()),
                 size: 0,
                 modified: None,
+                created: None,
                 tags: Vec::new(),
                 kind: String::new(),
                 path,
@@ -215,6 +227,7 @@ pub fn fill(mut item: Item, entry: &fs::DirEntry, show_hidden: bool) -> Option<I
     filled.is_dir = shown.is_dir();
     filled.size = own.len();
     filled.modified = shown.modified().ok();
+    filled.created = shown.created().ok();
     filled.kind = crate::platform::kind(&filled.path, filled.is_dir);
     Some(item)
 }
