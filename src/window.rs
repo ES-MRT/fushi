@@ -5090,15 +5090,19 @@ impl Files {
         let (paths, name) = (paths.to_vec(), platform::display_name(&first));
         let title = tr!("deleting-items", count = paths.len(), name = name.clone());
         self.background(title, first, move |job| {
-            let error = paths
-                .iter()
-                .take_while(|_| !job.stopped())
-                .find_map(|path| {
-                    ops::remove_item_until(path, &|| !job.stopped())
-                        .err()
-                        .filter(|error| error.kind() != io::ErrorKind::Interrupted)
-                })
-                .map(|error| (tr!("operation-failed").to_owned(), error));
+            // Every item goes, failed ones included: Finder keeps removing, and only the first failure is
+            // reported.
+            let mut error = None;
+            for path in &paths {
+                if job.stopped() {
+                    break;
+                }
+                if let Err(failed) = ops::remove_item_until(path, &|| !job.stopped())
+                    && failed.kind() != io::ErrorKind::Interrupted
+                {
+                    error.get_or_insert((tr!("operation-failed").to_owned(), failed));
+                }
+            }
             Finished::Step(
                 Step {
                     action: "delete",
@@ -5173,18 +5177,21 @@ impl Files {
         let name = platform::display_name(&first);
         let title = tr!("trashing-items", count = paths.len(), name = name.clone());
         self.background(title, first, move |job| {
+            // Every item goes, failed ones included: Finder keeps trashing, and only the first failure is
+            // reported.
             let mut error = None;
             let changes: Vec<Change> = paths
                 .iter()
                 .take_while(|_| !job.stopped())
-                .map_while(|path| {
-                    trash::trash_item(path)
-                        .map(|trashed| Change::Trashed {
-                            original: path.clone(),
-                            trashed,
-                        })
-                        .map_err(|failed| error = Some((tr!("trash-failed").to_owned(), failed)))
-                        .ok()
+                .filter_map(|path| match trash::trash_item(path) {
+                    Ok(trashed) => Some(Change::Trashed {
+                        original: path.clone(),
+                        trashed,
+                    }),
+                    Err(failed) => {
+                        error.get_or_insert((tr!("trash-failed").to_owned(), failed));
+                        None
+                    }
                 })
                 .collect();
             Finished::Step(
