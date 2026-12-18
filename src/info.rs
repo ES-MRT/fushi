@@ -374,7 +374,7 @@ fn framed(ink: Role, width: f32, content: impl IntoElement) -> Rect {
         .child(
             rect()
                 .expanded()
-                .background_style(ShapeStyle::Role(Role::WindowBackground))
+                .background_style(ShapeStyle::Role(Role::ContentBackground))
                 .child(content),
         )
 }
@@ -827,6 +827,7 @@ impl Component for InfoWindow {
         // shortcut: a window taller than the screen runs past its bottom; upgrade once BK clamps a fitted window there.
         rect()
             .width(Size::px(WINDOW_WIDTH))
+            .background_style(window::window_surface())
             .on_global_pointer_down(move |_| icon_selected.set_if_modified(false))
             .on_global_key_down(move |event: Event<KeyboardEventData>| {
                 let deleting = matches!(
@@ -1219,21 +1220,24 @@ impl Component for SummaryWindow {
             .maybe_child(shared.map(|shared| row(tr!("info-where"), shared)))
             .child(row(tr!("info-created"), created))
             .child(row(tr!("info-modified"), modified));
-        rect().width(Size::px(WINDOW_WIDTH)).child(
-            VStack::new()
-                .width(Size::fill())
-                .spacing(0.0)
-                .cross_align(Alignment::Start)
-                .child(header)
-                .child(Divider::new())
-                .child(section(tr!("info-general"), panes.general, general))
-                .child(Divider::new())
-                .child(section(
-                    tr!("info-name-extension"),
-                    panes.name,
-                    Text::new(tr!("items-count", count = count)),
-                )),
-        )
+        rect()
+            .width(Size::px(WINDOW_WIDTH))
+            .background_style(window::window_surface())
+            .child(
+                VStack::new()
+                    .width(Size::fill())
+                    .spacing(0.0)
+                    .cross_align(Alignment::Start)
+                    .child(header)
+                    .child(Divider::new())
+                    .child(section(tr!("info-general"), panes.general, general))
+                    .child(Divider::new())
+                    .child(section(
+                        tr!("info-name-extension"),
+                        panes.name,
+                        Text::new(tr!("items-count", count = count)),
+                    )),
+            )
     }
 }
 

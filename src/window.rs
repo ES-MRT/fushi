@@ -3106,6 +3106,7 @@ impl Component for FinderWindow {
                 false => SplitView::new(sidebar, detail)
                     .style(|style| SplitViewStyle {
                         inspector_width: views::PREVIEW_PANE_WIDTH,
+                        background: finder_window(style.background),
                         ..style
                     })
                     .automatically_adjusts_safe_area_insets(true)
@@ -5731,5 +5732,25 @@ mod tests {
             )]
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// Finder's window is AppKit's white `windowBackgroundColor`, not SwiftUI's gray: where the two differ (light) it
+// takes the content color, which the sidebar's glass reads too; over a backdrop and in dark it keeps the kit's.
+pub(crate) fn window_surface() -> ShapeStyle {
+    let palette = Palette::current();
+    match palette.content_background != palette.window_background {
+        true => ShapeStyle::Role(Role::ContentBackground),
+        false => ShapeStyle::Role(Role::WindowBackground),
+    }
+}
+
+fn finder_window(kit: StateValue<ShapeStyle>) -> StateValue<ShapeStyle> {
+    let palette = Palette::current();
+    match kit == StateValue::new(ShapeStyle::WindowBackground)
+        && palette.content_background != palette.window_background
+    {
+        true => StateValue::new(ShapeStyle::Role(Role::ContentBackground)),
+        false => kit,
     }
 }

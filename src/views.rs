@@ -601,7 +601,7 @@ fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right:
         .width(Size::fill())
         .height(Size::px(QUICK_ACTIONS_HEIGHT))
         .spacing(0.0)
-        .background_style(ShapeStyle::Role(Role::WindowBackground))
+        .background_style(ShapeStyle::Role(Role::ContentBackground))
         .child(
             HStack::new()
                 .expanded()
@@ -1784,6 +1784,10 @@ fn icon_view(
                     None => style.label,
                 },
                 label_shadow: desktop.then_some(DESKTOP_LABEL_SHADOW),
+                background: match desktop || options.background.is_some() {
+                    true => StateValue::new(ShapeStyle::Clear),
+                    false => style.background,
+                },
                 ..style
             }),
             |view, item| {
@@ -2671,12 +2675,12 @@ impl Component for Preview {
                     .child(Text::new(tr!("tags")).font(self.fonts.1).bold(true))
             }))
             .maybe_child(tags_shown.then(|| {
-                // Finder's tag field is a borderless strip in the content's colour (the window background
-                // is the role nearest it), its placeholder faint, at the strip's top and TAG_FIELD_INSET in.
+                // Finder's tag field is a borderless strip in the content's colour,
+                // its placeholder faint, at the strip's top and TAG_FIELD_INSET in.
                 rect()
                     .width(Size::fill())
                     .height(Size::px(TAG_FIELD_HEIGHT))
-                    .background_style(ShapeStyle::Role(Role::WindowBackground))
+                    .background_style(ShapeStyle::Role(Role::ContentBackground))
                     .child(
                         TokenField::new(tokens, tr!("info-add-tags"))
                             .width(Size::fill())
@@ -2778,7 +2782,7 @@ fn text_preview(item: &Item, (width, height): (f32, f32)) -> Option<Element> {
                     ))
                     .corner_radius(TEXT_CORNER - TEXT_FRAME)
                     .overflow(Overflow::Clip)
-                    .background_style(ShapeStyle::Role(Role::WindowBackground))
+                    .background_style(ShapeStyle::Role(Role::ContentBackground))
                     .child(Text::new(text.to_owned()).font(font)),
             )
             .into_element(),

@@ -490,15 +490,17 @@ impl Component for SettingsView {
         use_hook(|| WindowControls::get().set_title(tr!("settings-title")));
         // Finder opens its settings on the tab shown last.
         let tab = use_app_storage("settings_tab", 0usize);
-        TabView::new(tr!("settings-title"))
-            .style(|_| TabViewStyle::toolbar())
-            .selection(tab)
-            .tab(Symbol::GearShape, tr!("general"), General.into_element())
-            .tab(Symbol::Tag, tr!("tags"), TagsPane.into_element())
-            .tab(Symbol::SidebarLeft, tr!("sidebar"), sidebar_pane())
-            .tab(Symbol::GearShape2, tr!("advanced"), advanced_pane())
-            // Fushi's own tab, after Finder's four: the view every folder without one of its own opens with.
-            .tab(Symbol::SquareGrid, tr!("view"), ViewPane.into_element())
+        rect().background_style(window::window_surface()).child(
+            TabView::new(tr!("settings-title"))
+                .style(|_| TabViewStyle::toolbar())
+                .selection(tab)
+                .tab(Symbol::GearShape, tr!("general"), General.into_element())
+                .tab(Symbol::Tag, tr!("tags"), TagsPane.into_element())
+                .tab(Symbol::SidebarLeft, tr!("sidebar"), sidebar_pane())
+                .tab(Symbol::GearShape2, tr!("advanced"), advanced_pane())
+                // Fushi's own tab, after Finder's four: the view every folder without one of its own opens with.
+                .tab(Symbol::SquareGrid, tr!("view"), ViewPane.into_element()),
+        )
     }
 }
 
@@ -1201,7 +1203,7 @@ impl Component for TagsPane {
                     .main_align(Alignment::Start)
                     .cross_align(Alignment::Start)
                     .corner_radius(5.0)
-                    .background_style(ShapeStyle::Role(Role::WindowBackground))
+                    .background_style(ShapeStyle::Role(Role::ContentBackground))
                     .child(row(21.0, 20.0, secondary(tr!("edit-tags"), BODY)))
                     .child(rect().height(Size::px(21.0)).child(dots))
                     .child(

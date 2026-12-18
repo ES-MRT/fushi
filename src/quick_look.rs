@@ -885,7 +885,7 @@ fn preview(
 fn text_view(text: String) -> impl IntoElement {
     rect()
         .expanded()
-        .background_style(ShapeStyle::Role(Role::WindowBackground))
+        .background_style(ShapeStyle::Role(Role::ContentBackground))
         .child(
             ScrollView::new().expanded().child(
                 Text::new(text)

@@ -387,7 +387,7 @@ checksum = "e445576659fd04a57b44cbd00aa37aaa815ebefa0aa3cb677a6b5e63d883074f"
 [[package]]
 name = "bk"
 version = "0.1.0"
-source = "git+https://github.com/Experust/barrierkit?branch=main#19fe59a2fd77bc49e8cae1f9276d84b9c61b9587"
+source = "git+https://github.com/Experust/barrierkit?branch=main#2a0e3e62fab64f60eb4dfb7226463a0075865016"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -714,7 +714,7 @@ dependencies = [
 [[package]]
 name = "ctappearance"
 version = "0.1.0"
-source = "git+https://github.com/Experust/barrierkit?branch=main#19fe59a2fd77bc49e8cae1f9276d84b9c61b9587"
+source = "git+https://github.com/Experust/barrierkit?branch=main#2a0e3e62fab64f60eb4dfb7226463a0075865016"
 dependencies = [
  "ctdesign",
  "i18n-embed",
@@ -729,7 +729,7 @@ dependencies = [
 [[package]]
 name = "ctdesign"
 version = "0.1.0"
-source = "git+https://github.com/Experust/barrierkit?branch=main#19fe59a2fd77bc49e8cae1f9276d84b9c61b9587"
+source = "git+https://github.com/Experust/barrierkit?branch=main#2a0e3e62fab64f60eb4dfb7226463a0075865016"
 dependencies = [
  "serde",
  "serde_json",
@@ -1058,9 +1058,9 @@ checksum = "795cbfc56d419a7ce47ccbb7504dd9a5b7c484c083c356e797de08bd988d9629"
 
 [[package]]
 name = "freya-animation"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48766fa693eddf594d01de1dd80e8a523cb8259bfd81ecd59a83cdc63b5ef9f9"
+checksum = "b43a5c91ac40d26cd11c76b3c1ff6f7dfdbef8d5ad8fdebc70c34432d5d93f75"
 dependencies = [
  "easer",
  "freya-core",
@@ -1068,9 +1068,9 @@ dependencies = [
 
 [[package]]
 name = "freya-clipboard"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45021bb90b147b0593586cd92bd13158f75a2ac45ff0b9f96652c641b261074e"
+checksum = "260e7180ee24548f1c6ee16e89b3b0e44190095aea3af7eead4f20604f6f5946"
 dependencies = [
  "copypasta",
  "freya-core",
@@ -1080,9 +1080,9 @@ dependencies = [
 
 [[package]]
 name = "freya-components"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43cb2b10185f0e72aa3ceb43b4c6a99830aefbbbcc4e1bfc6b777139431f2b68"
+checksum = "a3eb426641bd9f65eddd0eb5aaab2cc446f57e8778461d401be6e188b5bbff60"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1103,9 +1103,9 @@ dependencies = [
 
 [[package]]
 name = "freya-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7cae10a52ca76e01c1442ce125688fcb49551302a1172b4048d5cb35c78673a"
+checksum = "a0c03b5b8fed573099890f4a172db67e2164d6b601f279c739f36a28dec05e6c"
 dependencies = [
  "accesskit",
  "async-io",
@@ -1136,9 +1136,9 @@ dependencies = [
 
 [[package]]
 name = "freya-edit"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d97a6a7d836dbe01c4489f396132ddaaf279a6da134c7c08d9294a43b4eee38"
+checksum = "c7c0fdb0ba4169ce3063ca86d1ab1499367104bbdea8acb24e538450761b5060"
 dependencies = [
  "bitflags",
  "freya-clipboard",
@@ -1151,18 +1151,18 @@ dependencies = [
 
 [[package]]
 name = "freya-engine"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad809ce53cae2c0374eb998468d1d2265fd992762a6ae5e629b69013259e7fd6"
+checksum = "f26322747de63199e99dd380506127cb502fb2af221a8323195db29690cef98d"
 dependencies = [
  "freya-skia-safe",
 ]
 
 [[package]]
 name = "freya-sdk"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7aa7831fec6f16117c2c6c39e92f0825900ff06fa8269d7ed20753ba0821fdf1"
+checksum = "adb95bb0825b9a28d68cb5120c7a4505e4999073585942948b771785a57bb934"
 dependencies = [
  "freya-core",
 ]
@@ -1210,9 +1210,9 @@ dependencies = [
 
 [[package]]
 name = "freya-testing"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cca1f28c0e62e9b62115a99d5e57ba9237abb23267c76f8ba65e5b5b3d4252da"
+checksum = "5796c4a3b2e2eaf966b4b7e32da04cbaae91133580f53bcf9006914861719605"
 dependencies = [
  "accesskit",
  "freya-clipboard",
@@ -1708,7 +1708,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "limitless"
 version = "0.1.0"
-source = "git+https://github.com/Experust/barrierkit?branch=main#19fe59a2fd77bc49e8cae1f9276d84b9c61b9587"
+source = "git+https://github.com/Experust/barrierkit?branch=main#2a0e3e62fab64f60eb4dfb7226463a0075865016"
 dependencies = [
  "bitflags",
  "wayland-backend",
@@ -2439,9 +2439,9 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "ragnarok"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a5c4a21e657a813c2a731b1f943a029e3d7efaed541159224b2f4736ff1237e"
+checksum = "10d56484b3e3d6dcc4de70f57c62fe155aaf729ab4a2765f2bdf9dea965655bb"
 dependencies = [
  "euclid",
  "hashbrown 0.16.1",
@@ -2800,7 +2800,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simple"
 version = "0.1.0"
-source = "git+https://github.com/Experust/barrierkit?branch=main#19fe59a2fd77bc49e8cae1f9276d84b9c61b9587"
+source = "git+https://github.com/Experust/barrierkit?branch=main#2a0e3e62fab64f60eb4dfb7226463a0075865016"
 dependencies = [
  "aes",
  "crc32fast",
@@ -3152,9 +3152,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "torin"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75a44638fc6fc6024be8a5adb6a81e855483371a1d80ee0b91dc0bdcf0bc01bd"
+checksum = "7df0924fe98fb3afc38e072209a83222ec8f9e2b1aa5f145eb429b8ec7cd9448"
 dependencies = [
  "euclid",
  "hashbrown 0.16.1",
