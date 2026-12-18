@@ -3686,19 +3686,19 @@ fn place_left(
     mut first: Option<Choice>,
     job: &Job,
 ) -> io::Result<Option<(PathBuf, bool)>> {
-    let sizes: Vec<u64> = transfer
-        .left
-        .iter()
-        .map(|path| info::measure(path).0)
-        .collect();
-    job.set_total(sizes.iter().sum());
-    for size in sizes {
-        let Some(from) = transfer.left.first().cloned() else {
-            break;
+    // Each item is measured as its turn comes: a full du of everything up front counted the whole paste
+    // twice, and the total here grows as each measure lands, which the progress window reads per render.
+    job.prepare(tr!("calculating-size").to_owned());
+    let mut placed = 0usize;
+    let outcome = loop {
+        let Some(from) = transfer.left.get(placed).cloned() else {
+            break Ok(None);
         };
         if job.stopped() {
-            break;
+            break Ok(None);
         }
+        let size = info::measure(&from).0;
+        job.grow_total(size);
         let choice = match first.take() {
             Some(choice) => Some(choice),
             None => {
@@ -3708,23 +3708,28 @@ fn place_left(
                 let merge = taken && !transfer.moving && can_merge(&from, &transfer.folder);
                 match (taken, transfer.all) {
                     (false, _) => None,
-                    (true, Some(Choice::Merge)) if !merge => return Ok(Some((from, merge))),
+                    (true, Some(Choice::Merge)) if !merge => break Ok(Some((from, merge))),
                     (true, Some(choice)) => Some(choice),
-                    (true, None) => return Ok(Some((from, merge))),
+                    (true, None) => break Ok(Some((from, merge))),
                 }
             }
         };
         // shortcut: the pie follows the source's name; an item kept beside one of the same name draws none.
         job.set_target(from.file_name().map(|name| transfer.folder.join(name)));
-        place(transfer, &from, choice, &|bytes| job.advance(bytes))?;
+        if let Err(error) = place(transfer, &from, choice, &|bytes| job.advance(bytes)) {
+            break Err(error);
+        }
         // A move renames, so its bytes count once the item is in place.
         if transfer.moving {
             job.advance(size);
         }
-        transfer.left.remove(0);
-    }
+        placed += 1;
+    };
+    // What was placed leaves `left` in one drain, not one shift per item; the rest waits, first of all the
+    // item a question asks about.
+    transfer.left.drain(..placed);
     job.set_target(None);
-    Ok(None)
+    outcome
 }
 
 /// Copies `from` beside itself under Finder's copy name ("name copy", then "name copy 2").

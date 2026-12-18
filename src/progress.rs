@@ -140,6 +140,12 @@ impl Job {
         !self.stopped.load(Ordering::Relaxed)
     }
 
+    /// Grows the total once more work is known: a paste measures each item as its turn comes.
+    pub fn grow_total(&self, bytes: u64) {
+        self.total.fetch_add(bytes, Ordering::Relaxed);
+        *lock(&self.preparing) = None;
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
