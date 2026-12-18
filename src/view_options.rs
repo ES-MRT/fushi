@@ -1461,7 +1461,10 @@ mod tests {
     #[test]
     fn use_as_defaults_takes_the_views_own_options_and_keeps_the_default_mode() {
         let defaults = Preferences::default().view_defaults;
-        let by_size = Some(views::SORT_MENU[3].1);
+        let by_size = Some(SortOrder {
+            column: views::SIZE,
+            ascending: false,
+        });
         let list = FolderView::new(ViewMode::List, (by_size, None), 200.0, true, true);
         let from_list = adopted(defaults, list);
         assert_eq!(from_list.mode, defaults.mode);

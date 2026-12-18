@@ -38,9 +38,9 @@ use crate::menus::{
     DUPLICATE_EXACTLY, EDIT_TAGS, EMPTY_TRASH, GET_INFO, MAKE_ALIAS, MOVE_TO_TRASH, NEW_FOLDER,
     NEW_FOLDER_WITH_SELECTION, OPEN, OPEN_IN_NEW_TAB, OPEN_IN_NEW_WINDOW, OPEN_WITH, PASTE_EXACTLY,
     QUICK_LOOK, RENAME, RESUME_COPY, SHARE, SHOW_INSPECTOR, SHOW_ORIGINAL, SHOW_PACKAGE_CONTENTS,
-    SHOW_PREVIEW_OPTIONS, SLIDESHOW, SNAP_TO_GRID, SORT_BY_CREATED, SORT_BY_KIND, SORT_BY_MODIFIED,
-    SORT_BY_NAME, SORT_BY_NONE, SORT_BY_SIZE, SORT_BY_TAGS, USE_GROUPS, alternate, bare, labeled,
-    sort_items, tag_dots, view_options_item,
+    SHOW_PREVIEW_OPTIONS, SLIDESHOW, SNAP_TO_GRID, SORT_BY_ADDED, SORT_BY_CREATED, SORT_BY_KIND,
+    SORT_BY_LAST_OPENED, SORT_BY_MODIFIED, SORT_BY_NAME, SORT_BY_NONE, SORT_BY_SIZE, SORT_BY_TAGS,
+    USE_GROUPS, alternate, bare, labeled, sort_items, tag_dots, view_options_item,
 };
 use crate::ops::Rename;
 use crate::platform::lock;
@@ -726,12 +726,15 @@ fn kind_group_title(group: usize) -> String {
 
 /// Whether a header's first click sorts its column newest or largest first, as Finder's dates and sizes.
 pub fn descending_first(column: usize) -> bool {
-    matches!(column, DATE_MODIFIED | SIZE)
+    matches!(
+        column,
+        DATE_MODIFIED | DATE_CREATED | DATE_LAST_OPENED | DATE_ADDED | SIZE
+    )
 }
 
-/// View ▸ Sort By's items with a list view column, and the order each asks for: names and kinds
-/// A to Z, the newest and the largest first.
-pub const SORT_MENU: [(Action, SortOrder); 5] = [
+/// View ▸ Sort By's items with a list view column, in Finder's order, and the order each asks
+/// for: names and kinds A to Z, the newest and the largest first.
+pub const SORT_MENU: [(Action, SortOrder); 8] = [
     (
         SORT_BY_NAME,
         SortOrder {
@@ -747,9 +750,30 @@ pub const SORT_MENU: [(Action, SortOrder); 5] = [
         },
     ),
     (
+        SORT_BY_LAST_OPENED,
+        SortOrder {
+            column: DATE_LAST_OPENED,
+            ascending: false,
+        },
+    ),
+    (
+        SORT_BY_ADDED,
+        SortOrder {
+            column: DATE_ADDED,
+            ascending: false,
+        },
+    ),
+    (
         SORT_BY_MODIFIED,
         SortOrder {
             column: DATE_MODIFIED,
+            ascending: false,
+        },
+    ),
+    (
+        SORT_BY_CREATED,
+        SortOrder {
+            column: DATE_CREATED,
             ascending: false,
         },
     ),
@@ -795,7 +819,13 @@ pub fn sort(items: &mut [Item], order: Option<SortOrder>) {
         DATE_CREATED | DATE_LAST_OPENED | DATE_ADDED => {
             let dates: Vec<Option<SystemTime>> =
                 items.iter().map(|item| column_date(item, column)).collect();
-            sort_by_keys(items, &dates, ordered);
+            // Finder puts an unknown date («--») last whichever way the column sorts.
+            sort_by_keys(items, &dates, |a, b| match (a, b) {
+                (Some(a), Some(b)) => ordered(a.cmp(b)),
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+            });
         }
         // Finder sorts by the first tag's name, then the rest, and puts untagged items last.
         TAGS => {
@@ -803,14 +833,14 @@ pub fn sort(items: &mut [Item], order: Option<SortOrder>) {
                 .iter()
                 .map(|item| (item.tags.is_empty(), column_text(item, TAGS).to_lowercase()))
                 .collect();
-            sort_by_keys(items, &keys, ordered);
+            sort_by_keys(items, &keys, |a, b| ordered(a.cmp(b)));
         }
         VERSION | COMMENTS => {
             let texts: Vec<String> = items
                 .iter()
                 .map(|item| column_text(item, column).to_lowercase())
                 .collect();
-            sort_by_keys(items, &texts, ordered);
+            sort_by_keys(items, &texts, |a, b| ordered(a.cmp(b)));
         }
         _ if !ascending => items.reverse(),
         _ => {}
@@ -841,9 +871,9 @@ pub fn sort_by_folder_sizes(
     }
 }
 
-fn sort_by_keys<K: Ord>(items: &mut [Item], keys: &[K], ordered: impl Fn(Ordering) -> Ordering) {
+fn sort_by_keys<K>(items: &mut [Item], keys: &[K], cmp: impl Fn(&K, &K) -> Ordering) {
     let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| ordered(keys[a].cmp(&keys[b])));
+    order.sort_by(|&a, &b| cmp(&keys[a], &keys[b]));
     let sorted: Vec<Item> = order.iter().map(|&index| items[index].clone()).collect();
     items.clone_from_slice(&sorted);
 }
@@ -3754,6 +3784,61 @@ mod tests {
             }),
         );
         assert_eq!(names(&folders), ["z", "x", "y"]);
+    }
+
+    #[test]
+    fn every_sort_menu_action_sorts_and_the_dates_descend() {
+        for action in crate::menus::SORT_ATTRIBUTES {
+            assert!(sort_for(action.id).is_some());
+        }
+        for (action, order) in SORT_MENU {
+            assert_eq!(sort_for(action.id), Some(order));
+            if matches!(
+                order.column,
+                DATE_MODIFIED | DATE_CREATED | DATE_LAST_OPENED | DATE_ADDED
+            ) {
+                assert!(!order.ascending && descending_first(order.column));
+            }
+        }
+    }
+
+    #[test]
+    fn date_sorts_put_the_newest_first_and_unknown_dates_last() {
+        let made = |name: &str, created: Option<SystemTime>| {
+            Item::from(ItemData {
+                name: name.to_owned(),
+                display: name.to_owned(),
+                path: PathBuf::from(format!("/fushi-does-not-exist/{name}")),
+                is_dir: false,
+                size: 0,
+                modified: Some(SystemTime::UNIX_EPOCH),
+                created,
+                tags: Vec::new(),
+                kind: String::new(),
+            })
+        };
+        let day = |days: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(days * 86_400);
+        let mut items = vec![
+            made("old", Some(day(1))),
+            made("unknown", None),
+            made("new", Some(day(3))),
+        ];
+        for ascending in [true, false] {
+            sort(
+                &mut items,
+                Some(SortOrder {
+                    column: DATE_CREATED,
+                    ascending,
+                }),
+            );
+            assert_eq!(names(&items)[2], "unknown");
+            let expected: &[&str] = if ascending {
+                &["old", "new", "unknown"]
+            } else {
+                &["new", "old", "unknown"]
+            };
+            assert_eq!(names(&items), expected);
+        }
     }
 
     #[test]
