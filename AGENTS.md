@@ -167,6 +167,6 @@ Applies to `README.md`, `docs/` and `.claude/`.
 
 [BK's «Minimal code»](https://github.com/Experust/barrierkit/blob/main/AGENTS.md#minimal-code-hard-rules-ponytail-style)
 applies to Fushi to the letter, all ten rules. In rule 10, the pinned
-dependencies are `bk` at the rev in `Cargo.lock`, the Freya `=0.5.3` it pins,
+dependencies are `bk` at the rev in `Cargo.lock`, the Freya `=0.5.4` it pins,
 `i18n-embed` 0.16, `rust-embed` 8 and `objc2` 0.6; the specs are those of
 freedesktop.org and the D-Bus interfaces in `docs/linux-integration.md`.
