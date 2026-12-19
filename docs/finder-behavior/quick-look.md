@@ -121,7 +121,7 @@ Measured 2026-12-11 on macOS 27.2 (Dark) with the system Quick Look, one file of
 | File | Finder's panel | Finder's full screen | Fushi |
 |---|---|---|---|
 | .txt, .md (raw, not rendered), .json, .xml, .log, .py, .sh, empty .txt | Text view, 816 × 849: dark (#1e1e1e) background, monospaced 11 pt on 13 pt lines from the top left, small inset, no page or border. «Abrir con Editor de Texto» or «Abrir con Xcode» by type | The same text view fills the screen, dark, the text at the same size from the top left, a scroller at the right | The same |
-| .rtf | Text view, 816 × 849, rich text rendered | Dark text view filling the screen | The text view with the plain text: control words and the font, color and style tables stripped (`rtf_text`). Bold, fonts and colors are lost |
+| .rtf | Text view, 816 × 849, rich text rendered | Dark text view filling the screen | The text view with the plain text: control words and the font, color and style tables stripped (BK's `simple::text::extract` with `Format::Rtf`). Bold, fonts and colors are lost |
 | .csv | An HTML table on a white sheet with rounded corners: cells with 1 px #dddddd borders, about 5 px padding, Verdana or Arial 10 px, no wrapping. The panel fits the table: 370 × 223 for 3 × 3 | Not captured | The same sheet (`table`); the panel's size comes from an average glyph width; the table scrolls down only. Full screen fills the screen with the sheet |
 | .yaml | Generic layout, 583 × 328, with a text-document icon | — | Generic layout |
 | .html | The page rendered on white, 1058 × 811 | The page fills the screen, white, with the capsule | Generic layout, or the platform's thumbnail if one exists: Fushi has no HTML renderer |

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-pub use ctappearance::desktop_entry::{DesktopEntry, split};
+pub use ctappearance::desktop_entry::DesktopEntry;
 
 use crate::platform::xdg;
 

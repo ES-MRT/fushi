@@ -16,6 +16,8 @@ use bk::traffic::WindowButton;
 use bk::views::table::Visibility;
 use torin::prelude::{Content, Gaps, Position};
 
+use simple::text::Format;
+
 use crate::folder::{self, Item};
 use crate::localize::tr;
 use crate::{format, icons, platform, toolbar};
@@ -795,7 +797,8 @@ fn preview_of(item: &Item) -> Preview {
         )),
         Kind::Movie | Kind::Pdf => None,
         Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
-        Kind::RichText => read().map(|rtf| Preview::Text(rtf_text(&rtf))),
+        Kind::RichText => folder::head(&item.path, TEXT_BYTES)
+            .map(|rtf| Preview::Text(simple::text::extract(Format::Rtf, &rtf))),
         Kind::Text => read().map(Preview::Text),
         Kind::Generic => None,
     };
@@ -986,90 +989,6 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 }
 
 // RTF 1.9.1's destinations that hold no document text: font, color and style tables, metadata, pictures.
-const RTF_SKIPPED: [&str; 5] = ["fonttbl", "colortbl", "stylesheet", "info", "pict"];
-
-/// The plain text of an RTF document: control words dropped, `\par` and `\line` as line breaks, `\'hh` and `\uN`
-/// as their characters, and the destinations of `RTF_SKIPPED` or marked `\*` skipped.
-fn rtf_text(rtf: &str) -> String {
-    let (mut text, mut depth, mut skipped_from, mut fallback) =
-        (String::new(), 0usize, None, 0usize);
-    let mut group_start = false;
-    let mut chars = rtf.chars().peekable();
-    while let Some(char) = chars.next() {
-        let starts = std::mem::take(&mut group_start);
-        match char {
-            '{' => {
-                depth += 1;
-                group_start = true;
-            }
-            '}' => {
-                if skipped_from == Some(depth) {
-                    skipped_from = None;
-                }
-                depth = depth.saturating_sub(1);
-            }
-            '\\' => {
-                let mut word = String::new();
-                while let Some(letter) = chars.next_if(char::is_ascii_alphabetic) {
-                    word.push(letter);
-                }
-                if word.is_empty() {
-                    let symbol = match chars.next() {
-                        Some('*') if starts => {
-                            skipped_from.get_or_insert(depth);
-                            None
-                        }
-                        Some('\'') => {
-                            let hex: String = chars.by_ref().take(2).collect();
-                            u8::from_str_radix(&hex, 16).ok().map(char::from)
-                        }
-                        Some('\n' | '\r') => Some('\n'),
-                        Some('~') => Some('\u{a0}'),
-                        other => other.filter(|symbol| "\\{}".contains(*symbol)),
-                    };
-                    if let Some(symbol) = symbol {
-                        push(&mut text, &mut fallback, skipped_from.is_some(), symbol);
-                    }
-                    continue;
-                }
-                let mut parameter = String::new();
-                while let Some(digit) = chars.next_if(|next| next.is_ascii_digit() || *next == '-')
-                {
-                    parameter.push(digit);
-                }
-                chars.next_if_eq(&' ');
-                if starts && RTF_SKIPPED.contains(&word.as_str()) {
-                    skipped_from.get_or_insert(depth);
-                }
-                let skipped = skipped_from.is_some();
-                match word.as_str() {
-                    "par" | "line" => push(&mut text, &mut fallback, skipped, '\n'),
-                    "tab" => push(&mut text, &mut fallback, skipped, '\t'),
-                    "u" => {
-                        let code = parameter.parse::<i32>().unwrap_or(0) as u16;
-                        let shown = char::from_u32(code.into()).unwrap_or('\u{fffd}');
-                        push(&mut text, &mut fallback, skipped, shown);
-                        fallback = 1;
-                    }
-                    _ => {}
-                }
-            }
-            '\n' | '\r' => {}
-            other => push(&mut text, &mut fallback, skipped_from.is_some(), other),
-        }
-    }
-    text
-}
-
-// `\uN` stands for one character and is followed by a fallback for readers without Unicode, which `fallback` drops.
-fn push(text: &mut String, fallback: &mut usize, skipped: bool, char: char) {
-    match () {
-        _ if skipped => {}
-        _ if *fallback > 0 => *fallback -= 1,
-        _ => text.push(char),
-    }
-}
-
 fn titled((wanted, element): ((f32, f32), Element)) -> ((f32, f32), Element, bool) {
     (wanted, element, true)
 }
@@ -1317,11 +1236,5 @@ mod tests {
             ]
         );
         assert_eq!(csv_rows("last,row"), vec![types(&["last", "row"])]);
-    }
-
-    #[test]
-    fn rtf_text_keeps_the_text_and_drops_the_markup() {
-        let rtf = "{\\rtf1\\ansi{\\fonttbl\\f0\\fswiss Helvetica;}{\\colortbl;\\red255;}{\\*\\expandedcolortbl;;}\n\\f0\\fs24 \\cf0 hola\\\n\\'e1rbol \\{x\\}\\par caf\\u233?\\tab fin}";
-        assert_eq!(rtf_text(rtf), "hola\n\u{e1}rbol {x}\ncaf\u{e9}\tfin");
     }
 }

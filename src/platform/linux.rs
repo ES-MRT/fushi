@@ -17,7 +17,6 @@ use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
 pub use crate::platform::inotify::{Watcher, wait_for};
-use crate::platform::mime::{self, Database};
 use crate::platform::{
     App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, udisks,
     xdg,
@@ -26,11 +25,13 @@ use ctappearance::icon_theme::{self, Icons};
 use i18n_embed::LanguageLoader;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use simple::mime::{self, Database};
 use simple::thumbnailing::cache;
+use simple::thumbnailing::declared::declared_pixels;
 use simple::thumbnailing::sandbox::{self, program_path};
-// As modules they would clash with `recents()`, `volumes()` and `thumbnail()` below.
+use simple::thumbnailing::thumbnailer::{self, Thumbnailer, page_text};
+// As modules they would clash with `recents()` and `volumes()` below.
 use crate::platform::recents as xbel;
-use crate::platform::thumbnail as thumbnails;
 use crate::platform::volumes as mounts;
 use crate::platform::{lock, wake_all};
 use crate::window::home;
@@ -72,14 +73,7 @@ fn now() -> i64 {
         .map_or(0, |time| time.as_secs() as i64)
 }
 
-fn mime_dirs() -> Vec<PathBuf> {
-    std::iter::once(data_home())
-        .chain(ctappearance::xdg::data_dirs())
-        .map(|dir| dir.join("mime"))
-        .collect()
-}
-
-static MIME: LazyLock<Database> = LazyLock::new(|| Database::load(&mime_dirs()));
+static MIME: LazyLock<Database> = LazyLock::new(|| Database::load(&mime::dirs()));
 
 // `watch` forgets the types of a folder's files when the folder goes on screen and each time it changes.
 // shortcut: emptied whole at TYPES_KEPT, as a search's `kind:` reads every file under home; an LRU if it shows.
@@ -94,26 +88,7 @@ pub fn mime_type(path: &Path) -> String {
     if let Some(known) = lock(&TYPES).get(path) {
         return known.clone();
     }
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
-    let found = match fs::metadata(path).map(|metadata| metadata.file_type()) {
-        Ok(kind) if kind.is_dir() => "inode/directory".to_owned(),
-        Ok(kind) if kind.is_char_device() => "inode/chardevice".to_owned(),
-        Ok(kind) if kind.is_block_device() => "inode/blockdevice".to_owned(),
-        Ok(kind) if kind.is_fifo() => "inode/fifo".to_owned(),
-        Ok(kind) if kind.is_socket() => "inode/socket".to_owned(),
-        Ok(_) => MIME.guess(&name, |length| {
-            let mut head = Vec::new();
-            if let Ok(file) = fs::File::open(path) {
-                let _ = file.take(length as u64).read_to_end(&mut head);
-            }
-            head
-        }),
-        Err(_) if path.is_symlink() => "inode/symlink".to_owned(),
-        Err(_) => MIME.guess(&name, |_| Vec::new()),
-    };
+    let found = MIME.of_path(path);
     let mut types = lock(&TYPES);
     if types.len() >= TYPES_KEPT {
         types.clear();
@@ -396,17 +371,6 @@ fn cache_home() -> PathBuf {
     ctappearance::xdg::cache_home().unwrap_or_else(home)
 }
 
-fn modified_seconds(path: &Path) -> Option<String> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    Some(
-        modified
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs()
-            .to_string(),
-    )
-}
-
 // The thumbnails the worker read or made, until a view takes them, and the ones asked and not answered yet.
 // shortcut: READY is emptied whole at READY_KEPT, as a view gone before taking its thumbnails never takes them; a
 // view still on screen asks again and reads them from the cache.
@@ -429,14 +393,14 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
 }
 
 fn cached_thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
-    let mtime = modified_seconds(path)?;
-    let uri = bk::portal::file_uri(path);
-    cache::candidates(&cache_home(), &uri, size)
-        .into_iter()
-        .find_map(|file| {
-            let png = fs::read(file).ok()?;
-            cache::is_current(&png, &uri, &mtime).then_some(png)
-        })
+    let mtime = cache::mtime(path)?;
+    fs::read(cache::current(
+        &cache_home(),
+        &bk::portal::file_uri(path),
+        &mtime,
+        size,
+    )?)
+    .ok()
 }
 
 /// Get Info's «Plantilla» (Stationery pad) has no Linux equivalent (docs/linux-integration.md §10): None, and
@@ -490,18 +454,7 @@ static THUMBNAILER: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
     sender
 });
 
-// The `.thumbnailer` entries of the data dirs, the user's first; a file name hides the same name in later dirs.
-static THUMBNAILERS: LazyLock<Vec<thumbnails::Thumbnailer>> = LazyLock::new(|| {
-    let mut names = HashSet::new();
-    std::iter::once(data_home())
-        .chain(ctappearance::xdg::data_dirs())
-        .filter_map(|dir| fs::read_dir(dir.join("thumbnailers")).ok())
-        .flatten()
-        .flatten()
-        .filter(|file| names.insert(file.file_name()))
-        .filter_map(|file| thumbnails::Thumbnailer::parse(&read_text(&file.path())?))
-        .collect()
-});
+static THUMBNAILERS: LazyLock<Vec<Thumbnailer>> = LazyLock::new(thumbnailer::installed);
 
 // The types BK's Skia decodes (`symbol::fit_png`); other pictures go to their thumbnailer.
 const PICTURES: [&str; 7] = [
@@ -520,39 +473,28 @@ const FAIL_DIR: &str = concat!("fushi-", env!("CARGO_PKG_VERSION"));
 /// picture decoded in the sandbox, any other type, or one those fail, through its `.thumbnailer`. A file that fails gets a failure record and is not tried again until it changes. True when the
 /// cache holds the thumbnail.
 fn make_thumbnail(path: &Path, size: u32) -> bool {
-    let Some(mtime) = modified_seconds(path) else {
+    let Some(mtime) = cache::mtime(path) else {
         return false;
     };
     let mime = mime_type(path);
     let picture = PICTURES.contains(&mime.as_str());
     let pdf = mime == "application/pdf" && sandbox::available();
-    let thumbnailer = THUMBNAILERS.iter().find(|entry| {
-        sandbox::available()
-            && !pdf
-            && entry.mime_types.contains(&mime)
-            && entry.try_exec.as_deref().is_none_or(installed)
-    });
+    let thumbnailer = THUMBNAILERS
+        .iter()
+        .find(|entry| sandbox::available() && !pdf && entry.mime_types.contains(&mime));
     let media = media_kind(&mime).filter(|_| sandbox::available());
     let text = thumbnailer.is_none() && MIME.is_a(&mime, "text/plain");
     if !picture && !text && !pdf && media.is_none() && thumbnailer.is_none() {
         return false;
     }
     let uri = bk::portal::file_uri(path);
-    let cache = cache_home().join("thumbnails");
-    let name = cache::name(&uri);
-    let (flavor, pixels) = cache::flavor(size);
-    let current =
-        |file: PathBuf| fs::read(file).is_ok_and(|png| cache::is_current(&png, &uri, &mtime));
+    let cache = cache_home();
+    let pixels = cache::flavor(size).1;
     // Another size of the same flavor may have made it already.
-    if current(cache.join(flavor).join(&name)) {
+    if cache::current(&cache, &uri, &mtime, size).is_some() {
         return true;
     }
-    let failed = fs::read_dir(cache.join("fail"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|app| current(app.path().join(&name)));
-    if failed {
+    if cache::failed(&cache, &uri, &mtime) {
         return false;
     }
     let made = picture
@@ -569,16 +511,16 @@ fn make_thumbnail(path: &Path, size: u32) -> bool {
             Some(png)
         })
         .or_else(|| decode_media(media?, path, pixels))
-        .or_else(|| run_thumbnailer(thumbnailer?, path, pixels))
-        .and_then(|png| cache::with_keys(&png, &uri, &mtime));
-    match made {
-        // The spec's 0700 dirs and 0600 files, replaced whole so a reader never sees half a PNG.
-        Some(png) => {
-            ctappearance::replace_file(&cache.join(flavor).join(&name), &png, 0o600).is_ok()
-        }
-        None => {
+        .or_else(|| thumbnailer?.run(path, pixels));
+    match made.map(|png| cache::write(&cache, &uri, &mtime, size, &png)) {
+        Some(Ok(_)) => true,
+        Some(Err(error)) if error.kind() != io::ErrorKind::InvalidData => false,
+        _ => {
             let _ = ctappearance::replace_file(
-                &cache.join("fail").join(FAIL_DIR).join(&name),
+                &cache
+                    .join("thumbnails/fail")
+                    .join(FAIL_DIR)
+                    .join(cache::name(&uri)),
                 &cache::failure(&uri, &mtime),
                 0o600,
             );
@@ -598,7 +540,7 @@ fn fit_picture(path: &Path, mime: &str, pixels: u32) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
     // An icon file holds at most 256×256 pixels, and an SVG renders at the thumbnail's own size.
     let small = matches!(mime, "image/svg+xml" | "image/vnd.microsoft.icon");
-    if !small && thumbnails::declared_pixels(&bytes)? > PICTURE_PIXELS {
+    if !small && declared_pixels(&bytes)? > PICTURE_PIXELS {
         return None;
     }
     bk::symbol::fit_png(&bytes, pixels)
@@ -625,7 +567,7 @@ fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
         .take(4096)
         .read_to_end(&mut head)
         .ok()?;
-    let text = thumbnails::page_text(
+    let text = page_text(
         &String::from_utf8_lossy(&head),
         PAGE_LINES,
         PAGE_COLUMNS,
@@ -637,20 +579,6 @@ fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
         bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), PAGE_TEXT_SIZE)?;
     let ink = bk::prelude::Rgba::rgba8(34, 34, 34, 1.0);
     bk::symbol::overlay_image(&page, pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
-}
-
-// A thumbnailer parses untrusted files, so it runs only in BK's bubblewrap sandbox (docs/linux-integration.md §4).
-// Without a working bwrap, files that need one keep their type icons.
-fn run_thumbnailer(entry: &thumbnails::Thumbnailer, path: &Path, pixels: u32) -> Option<Vec<u8>> {
-    let program = program_path(entry.exec.first()?)?;
-    // Some thumbnailers read the type from the extension.
-    let input = match path.extension() {
-        Some(extension) => Path::new(sandbox::INPUT).with_extension(extension),
-        None => PathBuf::from(sandbox::INPUT),
-    };
-    let output = Path::new(sandbox::OUTPUT).join("thumbnail.png");
-    let arguments = entry.arguments(pixels, &bk::portal::file_uri(&input), &input, &output);
-    sandbox::run(&program, arguments.get(1..)?, path, &input)?.read("thumbnail.png")
 }
 
 // A movie's frame and a HEIF picture decode in Fushi itself (platform::media), re-run in the sandbox on the file
@@ -2104,7 +2032,7 @@ pub fn kind(path: &Path, is_dir: bool) -> String {
     let comment = lock(&COMMENTS)
         .entry(mime.clone())
         .or_insert_with(|| {
-            let xml = mime_dirs()
+            let xml = mime::dirs()
                 .iter()
                 .find_map(|dir| read_text(&dir.join(format!("{mime}.xml"))))?;
             mime::comment(&xml, &languages())

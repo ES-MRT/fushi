@@ -252,10 +252,11 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
 
 **Fushi.**
 
-- `src/platform/mime.rs` reads `globs2`, `magic`, `aliases`, `subclasses`,
-  `icons` and `generic-icons`, with one test per rule. `platform::kind` uses it.
-- The Get Info "Kind" is the `comment` of `MEDIA/SUBTYPE.xml`, read with
-  `quick-xml` in the user's language.
+- BK's `simple::mime::Database` reads `globs2`, `magic`, `aliases`,
+  `subclasses`, `icons` and `generic-icons`, with one test per rule;
+  `platform::mime_type` keeps the types it found, and `platform::kind` uses them.
+- The Get Info "Kind" is the `comment` of `MEDIA/SUBTYPE.xml`, read by
+  `simple::mime::comment` in the user's language.
 - Magic runs only when the globs fail or conflict, in the spec's checking
   order. The `magic` file parser is short, so Fushi needs no `xdg-mime`.
 
@@ -321,7 +322,8 @@ Dolphin uses Qt's `QMimeDatabase`, which reads the same database
   ([C-thumbnailer], [C-thumbnail-cacher], [C-thumbnailer-file]).
 
 **Fushi.** `platform::thumbnail` on Linux (`src/platform/linux.rs`), with the
-pure rules in `src/platform/thumbnail.rs`, tested on every OS.
+pure rules in BK's `simple::thumbnailing` (`cache`, `thumbnailer`, `declared`),
+tested there on every OS.
 
 Finder shows a document's own content as its icon while View Options'
 «Mostrar ícono de vista previa» is on (`icons::icon`); off, every file shows
@@ -335,7 +337,7 @@ thumbnail.
 
 1. Look in the cache first, in the flavor at or above the pixels the grid needs
    at the window's scale. A thumbnail counts only when its `Thumb::URI` and
-   `Thumb::MTime` both match the file (BK's `simple::thumbnailing::cache::is_current`).
+   `Thumb::MTime` both match the file (BK's `simple::thumbnailing::cache::current`).
 2. On a miss, queue the file for one worker thread, so the UI thread never
    decodes. The views draw the type icon meanwhile; `changed_icons` and the icon
    wakers redraw them when the thumbnail lands.
@@ -343,17 +345,18 @@ thumbnail.
    `fail/<app>/` dir, so neither Fushi nor another app's failure is retried
    until the file changes.
 4. Pictures Skia reads (PNG, JPEG, WebP, GIF, BMP, ICO, SVG): BK's
-   `symbol::fit_png` decodes them and scales them down. `cache::with_keys` writes `Thumb::URI` and
+   `symbol::fit_png` decodes them and scales them down. `cache::write` writes `Thumb::URI` and
    `Thumb::MTime` as tEXt chunks right after the header.
 5. Text with no thumbnailer: Finder's page, drawn here (`text_page`). The
-   first 4 KiB, cut to 21 lines of 36 characters (`thumbnail::page_text`),
+   first 4 KiB, cut to 21 lines of 36 characters (`simple::thumbnailing::thumbnailer::page_text`),
    in dark ink on a blank 3:4 page that BK's `symbol::icon_mode` draws; the
    lines under the folded corner stop short of it. BK's `symbol::overlay_text`
    draws the lines in white, and `symbol::overlay_image` lays them on the
    page as a mask in the ink colour.
 6. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
    `$XDG_DATA_HOME/thumbnailers`, then `$XDG_DATA_DIRS/thumbnailers` (a file
-   name hides the same name later), whose `TryExec` is installed. It runs in
+   name hides the same name later), whose `TryExec` is installed
+   (`simple::thumbnailing::thumbnailer::installed`). `Thumbnailer::run` runs it in
    BK's `simple::thumbnailing::sandbox`: `bwrap` with `--unshare-all` (no network), no environment but `PATH`, a
    private `/proc`, the system
    dirs and the program read-only, the file at `/tmp/input.<extension>` and an

@@ -1,4 +1,4 @@
-pub use ctappearance::xdg::{group, key_file, list, locales, unescape};
+pub use ctappearance::xdg::{group, key_file, list, unescape};
 
 /// The unescaped value of an XML attribute.
 pub fn attribute(element: &quick_xml::events::BytesStart, name: &[u8]) -> Option<String> {

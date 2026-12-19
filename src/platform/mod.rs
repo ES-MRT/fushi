@@ -21,16 +21,12 @@ mod frames;
 #[cfg(any(target_os = "linux", test))]
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
-mod mime;
-#[cfg(any(target_os = "linux", test))]
 mod mimeapps;
 #[cfg(any(target_os = "linux", test))]
 mod recents;
 // macOS has no LocalSearch: its walk keeps the SPARQL helpers it never calls.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod search;
-#[cfg(any(target_os = "linux", test))]
-mod thumbnail;
 #[cfg(any(target_os = "linux", test))]
 mod volumes;
 #[cfg(any(target_os = "linux", test))]
