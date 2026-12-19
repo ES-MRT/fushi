@@ -116,10 +116,19 @@ impl Component for DeviceView {
         let backing_up = use_task(
             (self.0.clone(), *states.backups.read()),
             None,
-            |(udid, backups)| {
-                (backups > 0).then(|| back_up(&udid).map_err(|error| error.to_string()))
-            },
+            |(udid, backups)| (backups > 0).then(|| back_up(&udid)),
         );
+        // A backup the device left shows Finder's alert over the page's disconnected state, once per backup.
+        let lost = match &*backing_up.read() {
+            Some(Err(message)) if !message.is_empty() => Some(message.clone()),
+            _ => None,
+        };
+        let mut lost_shown = use_state(|| false);
+        let mut lost_for = use_state(|| 0u32);
+        if lost.is_some() && *lost_for.peek() != *states.backups.peek() {
+            lost_for.set(*states.backups.peek());
+            lost_shown.set(true);
+        }
         let files = use_task((self.0.clone(), *tab.read() == 5), None, |(udid, shown)| {
             shown.then(|| {
                 let apps = idevice::shared_apps(&udid).map_err(|error| error.to_string());
@@ -186,11 +195,19 @@ impl Component for DeviceView {
             },
         );
         let Some(phone) = phone else {
-            return bk::views::feedback::ContentUnavailableView::new(
-                tr!("device-disconnected", name = tr!("ios-device")).to_owned(),
-                Symbol::ExclamationMarkTriangle,
-            )
-            .into_element();
+            return rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .child(bk::views::feedback::ContentUnavailableView::new(
+                    tr!("device-disconnected", name = tr!("ios-device")).to_owned(),
+                    Symbol::ExclamationMarkTriangle,
+                ))
+                .alert(lost_shown, move || {
+                    crate::window::warning(lost.clone().unwrap_or_default(), "")
+                        .confirm(tr!("ok"), |_| {})
+                        .single_button()
+                })
+                .into_element();
         };
         let device = device_word(&phone);
         let tabs = [
@@ -301,7 +318,7 @@ struct States {
 }
 
 // The word Finder puts in its labels for the device: "iPhone", "iPad", "iPod".
-fn device_word(phone: &Phone) -> String {
+pub(crate) fn device_word(phone: &Phone) -> String {
     match phone.class.as_str() {
         "" => tr!("ios-device").to_owned(),
         class => class.to_owned(),
@@ -476,10 +493,13 @@ fn general(
         .into_element()
 }
 
-// The backup, as one row of the progress window that Stop ends.
-fn back_up(udid: &str) -> std::io::Result<()> {
-    let name = idevice::phone(udid)
-        .map(|phone| phone.name)
+// The backup, as one row of the progress window that Stop ends. Its error is Finder's alert when the device left,
+// with the raw error only in the log, and empty otherwise.
+fn back_up(udid: &str) -> Result<(), String> {
+    let phone = idevice::phone(udid);
+    let name = phone
+        .as_ref()
+        .map(|phone| phone.name.clone())
         .unwrap_or_default();
     let job = crate::progress::start(
         tr!("device-backing-up-title", name = name.as_str()).to_owned(),
@@ -494,7 +514,16 @@ fn back_up(udid: &str) -> std::io::Result<()> {
         more
     });
     crate::progress::end(&job);
-    result
+    result.map_err(|error| {
+        if !idevice::connection_lost(&error) {
+            return String::new();
+        }
+        eprintln!("fushi: backing up {name}: {error}");
+        let device = phone
+            .as_ref()
+            .map_or_else(|| tr!("ios-device").to_owned(), device_word);
+        tr!("device-lost-backup", device = device, name = name.as_str()).to_owned()
+    })
 }
 
 // Manage Backups: the backups folder, opened as any folder.

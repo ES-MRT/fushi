@@ -122,8 +122,20 @@ pub fn model_name(product_type: &str) -> String {
         .map_or_else(|| product_type.to_owned(), |(_, name)| (*name).to_owned())
 }
 
+/// Whether `error` means the connection to the device broke: it was unplugged, or usbmuxd went away.
+pub fn connection_lost(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected
+    )
+}
+
 /// The access an error means.
 pub fn access_of(error: &io::Error) -> Access {
+    if connection_lost(error) {
+        return Access::Disconnected;
+    }
     let code = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Refused>())
@@ -389,8 +401,9 @@ pub fn eject(udid: &str) {
 
 // The device with `udid`, if it is attached and readable.
 fn ready(udid: &str) -> io::Result<Phone> {
-    let phone = phone(udid)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the device is not connected"))?;
+    let phone = phone(udid).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotConnected, "the device is not connected")
+    })?;
     if phone.access != Access::Ready {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -756,6 +769,8 @@ mod tests {
         assert_eq!(access_of(&refused("InvalidHostID")), Access::NotTrusted);
         assert_eq!(access_of(&refused(MISSING_PAIR_RECORD)), Access::NotTrusted);
         assert_eq!(access_of(&refused("PasswordProtected")), Access::Locked);
+        let unplugged = io::Error::from(io::ErrorKind::UnexpectedEof);
+        assert_eq!(access_of(&unplugged), Access::Disconnected);
         // AFC's "no such item" is not a trust problem.
         assert!(matches!(access_of(&afc::afc_error(8)), Access::Failed(_)));
         assert!(matches!(

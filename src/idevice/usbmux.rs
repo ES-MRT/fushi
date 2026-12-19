@@ -117,7 +117,7 @@ fn result(reply: &Value) -> io::Result<()> {
     match reply.int("Number") {
         None | Some(0) => Ok(()),
         Some(2) => Err(io::Error::new(
-            io::ErrorKind::NotFound,
+            io::ErrorKind::NotConnected,
             "the device is gone",
         )),
         Some(3) => Err(io::Error::new(

@@ -3483,6 +3483,29 @@ fn device_problem(access: &crate::idevice::Access, name: &str) -> Element {
         .into_element()
 }
 
+/// The alert for a copy off a device that failed: Finder's «Could not copy … because the iPhone … disconnected» when
+/// the connection broke, with the raw error only in the log; the error's own text otherwise.
+pub(crate) fn device_copy_failure(
+    phone: Option<&crate::idevice::Phone>,
+    item: &str,
+    error: io::Error,
+) -> (String, io::Error) {
+    if !crate::idevice::connection_lost(&error) {
+        return (tr!("operation-failed").to_owned(), error);
+    }
+    eprintln!("fushi: copying {item} off the device: {error}");
+    let title = tr!(
+        "device-lost-copy",
+        item = item,
+        device = phone.map_or_else(
+            || tr!("ios-device").to_owned(),
+            crate::device_page::device_word
+        ),
+        name = phone.map_or("", |phone| phone.name.as_str())
+    );
+    (title.to_owned(), io::Error::new(error.kind(), ""))
+}
+
 fn place_item(name: &str, target: &str) -> Item {
     Item::from(ItemData {
         name: name.to_owned(),
@@ -4961,6 +4984,7 @@ impl Files {
                     continue;
                 };
                 let name = item.file_name().unwrap_or_default();
+                let phone = crate::idevice::phone(&udid);
                 let is_dir = crate::idevice::info(&udid, &path).is_ok_and(|info| info.is_dir);
                 let copied = Cell::new(0u64);
                 // shortcut: a taken name keeps both, as Finder's Keep Both, without asking; ask through the progress
@@ -4982,7 +5006,7 @@ impl Files {
                     Err(failed) => {
                         error = (!ops::is_stopped(&failed)
                             && failed.kind() != io::ErrorKind::Interrupted)
-                            .then(|| (tr!("operation-failed").to_owned(), failed));
+                            .then(|| device_copy_failure(phone.as_ref(), &name, failed));
                         break;
                     }
                 }
@@ -5014,6 +5038,7 @@ impl Files {
             folder = name.clone()
         );
         self.background(title, PathBuf::from(item.to_uri()), move |job| {
+            let phone = crate::idevice::phone(&udid);
             let opened = crate::idevice::copy_to_open(&udid, &path, &name, &mut |_| !job.stopped());
             match opened {
                 Ok(target) => {
@@ -5022,7 +5047,7 @@ impl Files {
                 }
                 Err(error) => Finished::Step(
                     Step::default(),
-                    Some((tr!("operation-failed").to_owned(), error)),
+                    Some(device_copy_failure(phone.as_ref(), &name, error)),
                 ),
             }
         });

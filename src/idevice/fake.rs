@@ -469,6 +469,7 @@ pub fn until(limit: Duration, done: impl Fn() -> bool) -> bool {
 mod tests {
     use super::*;
     use crate::idevice::{self, Access, backup};
+    use crate::localize::tr;
     use std::sync::OnceLock;
 
     // Real usbmuxd ends a gone device's connections at once; a wait this long is a hang.
@@ -498,19 +499,39 @@ mod tests {
             plug(Moment::Listing, unplug);
             assert_eq!(idevice::list(UDID, "/DCIM").unwrap().len(), 1);
             let listed = within(SOON, || idevice::list(UDID, PHOTOS));
-            assert!(listed.expect("a listing hangs").is_err(), "{unplug:?}");
+            let failed = listed.expect("a listing hangs").unwrap_err();
+            assert_eq!(
+                idevice::access_of(&failed),
+                Access::Disconnected,
+                "{unplug:?}"
+            );
             assert!(
                 until(SOON, gone),
                 "{unplug:?}: the device stays after a listing"
             );
 
             plug(Moment::Copy, unplug);
+            let phone = idevice::phone(UDID);
             let target = scratch.join(format!("{unplug:?}.MOV"));
             let to = target.clone();
             let copied = within(SOON, move || {
                 idevice::copy_out(UDID, MOVIE, &to, &mut |_| true)
             });
-            assert!(copied.expect("a copy hangs").is_err(), "{unplug:?}");
+            let failed = copied.expect("a copy hangs").unwrap_err();
+            let (title, detail) =
+                crate::window::device_copy_failure(phone.as_ref(), "IMG_0002.MOV", failed);
+            let finder = tr!(
+                "device-lost-copy",
+                item = "IMG_0002.MOV",
+                device = "iPhone",
+                name = "Fake iPhone"
+            );
+            assert_eq!(title, finder.to_owned(), "{unplug:?}");
+            assert_eq!(
+                detail.to_string(),
+                "",
+                "{unplug:?}: the raw error reaches the alert"
+            );
             assert!(!target.exists(), "{unplug:?}: a half copy is left");
             assert!(
                 until(SOON, gone),
@@ -520,7 +541,8 @@ mod tests {
             plug(Moment::Backup, unplug);
             let root = scratch.clone();
             let backed_up = within(SOON, move || backup::run(UDID, &root, &mut |_| true));
-            assert!(backed_up.expect("a backup hangs").is_err(), "{unplug:?}");
+            let failed = backed_up.expect("a backup hangs").unwrap_err();
+            assert!(idevice::connection_lost(&failed), "{unplug:?}: {failed}");
             assert!(
                 until(SOON, gone),
                 "{unplug:?}: the device stays after a backup"

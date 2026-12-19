@@ -899,6 +899,8 @@ device-locked = “{ $name }” is locked.
 device-locked-hint = Unlock it with its passcode to see its files.
 device-disconnected = “{ $name }” is no longer connected.
 device-disconnected-hint = Connect it again with its cable.
+device-lost-copy = Could not copy “{ $item }” because the { $device } “{ $name }” disconnected.
+device-lost-backup = Could not back up the { $device } “{ $name }” because the { $device } disconnected.
 device-unreadable = Fushi can’t read “{ $name }”.
 device-unreadable-hint = Disconnect the device, connect it again and try once more.
 # The device page (Get Info on a device): Finder's General header and rows.
