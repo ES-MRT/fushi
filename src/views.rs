@@ -3674,7 +3674,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         for (name, bytes, group) in [
             ("grande.bin", &[0u8, 1, 2, 255][..], 8),
-            ("LEEME", b"hola\n", 2),
+            // An extensionless text file is text only where its content is read: Linux, in `platform::linux`'s tests.
         ] {
             let path = folder.join(name);
             fs::write(&path, bytes).unwrap();

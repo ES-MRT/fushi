@@ -2185,6 +2185,21 @@ pub fn set_attribute(path: &Path, name: &str, value: &[u8]) -> std::io::Result<(
 mod tests {
     use super::*;
 
+    // macOS types an extensionless file `public.data` by its name alone; shared-mime-info reads its first bytes.
+    #[test]
+    fn an_extensionless_text_file_is_text() {
+        let dir = env::temp_dir().join(format!("fushi-sniff-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("LEEME");
+        fs::write(&path, b"hola\n").unwrap();
+        assert!(
+            content_types(&path)
+                .iter()
+                .any(|known| known == "text/plain")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn small_reads_refuse_what_is_not_a_small_regular_file() {
         let dir = env::temp_dir().join(format!("fushi-read-small-{}", std::process::id()));
