@@ -546,8 +546,10 @@ fn gray_symbol(style: SidebarItemStyle) -> SidebarItemStyle {
 const TAG_DOT: f32 = 16.0;
 
 // Finder centers a row's symbol on x 29.5 and floors its origin, a point right of the kit's; the title stays put.
+// Its outline rows are 32 pt, AppKit's; the kit's 28 pt rows are SwiftUI's List (docs/finder-window.md, «Sidebar»).
 fn finder_glyph(style: SidebarItemStyle) -> SidebarItemStyle {
     SidebarItemStyle {
+        height: 32.0,
         padding_x: style.padding_x + 1.0,
         spacing: style.spacing - 1.0,
         ..style

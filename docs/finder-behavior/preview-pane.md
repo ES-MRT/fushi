@@ -31,6 +31,7 @@ Window 1000 × 700 pt, pane 250 pt wide. Frames are in window points.
 | Part | Frame | Notes |
 |---|---|---|
 | Pane | x 750–1000 | A 1 pt divider at its left. |
+| Toolbar band | y 0–52, over the content and the pane | While the pane shows, the toolbar keeps a band and a line at rest, with the content scrolled or not: band (51,51,52) over the content and (52,52,54) over the pane, line (62,62,63) and (69,69,72) at y=52. Without the pane (gallery view) there is neither. SwiftUI's `.inspector` does the same. Measured 2026-12-21 in a 1100 × 700 window (`fushi-lab/session-notes/2026-12-21-finder-parity`). |
 | Scroll area (`previewPaneScrollView`) | (750,52) 250 × 578 | Content 10 pt in and 230 pt wide; it scrolls. |
 | Picture box (`previewPaneQLPreview`) | (760,62) 230 × 302 | A folder's 230 × 230 icon centred; a text file's text; an image's picture. |
 | Name | bottom edge at y=410 | One line: (760,390) 230 × 20. Two lines: (760,366) 230 × 44, then cut at the end with «…». |

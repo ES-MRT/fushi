@@ -141,7 +141,7 @@ The menu frame is 282 × 200 pt. AX order, nothing selected:
 
 - `AXScrollArea` (0,52) 229 × 807 contains an `AXOutline`. Its AXDescription is "barra lateral" (sidebar).
 - One `AXColumn` (`AutomaticTableColumnIdentifier.0`) at x=10, 209 wide. Cells span x=10–219.
-- Item rows are **32 pt** tall, edge to edge (no gap between items).
+- Item rows are **32 pt** tall, edge to edge (no gap between items), at the default sidebar icon size; SwiftUI's `List` rows are 28 pt. Rechecked on macOS 27.3 (2026-12-21): rows 32 pt, glyphs the same size as Fushi's (Downloads 17 × 17).
 - Section header rows have a 19 pt AX frame. Each starts 13 pt below the previous row, so a header takes a 32 pt slot with the label at the bottom.
 - Item label text frame: x=45, width 167, height 18. It sits 7 pt below the row top.
 - Header label text frame: x=15, width 211, height 21. `AXIdentifier` is `xSidebarHeader`. The header is small, gray and semibold in the screenshot.

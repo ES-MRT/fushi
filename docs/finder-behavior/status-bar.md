@@ -55,6 +55,7 @@ Shared method, probe tool and lab folder: [README.md](README.md#method).
 | Slider | `AXSlider`, description «redimensionar ícono» (resize icon; `StatusBar.strings` `22.ibExternalAccessibilityDescription`), (1003,826) 82 × 16: right edge 15 pt from the bar's right edge | AX |
 | Slider track | 80 × 4 pt (x=1004–1083, y=832–835), rgb(53,53,54); filled part left of the knob rgb(96,124,245) | pixels |
 | Slider knob | white, 18 × 14 (`AXValueIndicator` at (1028,827) for value 44) | AX, pixels |
+| Slider centre | on the text's centre, bar top + 14; in an inactive window the filled part turns gray, rgb(101,101,102) (2026-12-21) | AX, pixels |
 
 ## Text formats
 

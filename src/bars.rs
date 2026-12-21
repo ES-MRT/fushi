@@ -516,13 +516,13 @@ pub fn status_bar(
         )
         .maybe_child(icon_size.map(|size| {
             rect()
-                .position(Position::new_absolute().right(SPACE_4))
-                .height(Size::fill())
+                .position(Position::new_absolute().top(0.0).right(SPACE_4))
+                .height(Size::px(STATUS_BAR_HEIGHT))
                 .center()
                 .child(
                     Slider::new(tr!("icon-size"), size)
                         .range(ICON_SIZES)
-                        .size(ControlSize::Mini)
+                        .size(ControlSize::Small)
                         .style(|style: SliderStyle| SliderStyle {
                             width: ICON_SLIDER_WIDTH,
                             ..style
