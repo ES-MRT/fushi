@@ -10,13 +10,13 @@
       "locked": {
         "lastModified": 1797376490,
         "narHash": "sha256-3YTDB/dT3fp6FejIbkNlX7DI6ZXBRCJXaeg6OqOmEKM=",
-        "owner": "Experust",
+        "owner": "ES-MRT",
         "repo": "barrierkit",
         "rev": "b68aaef3fe6dc156b8bb9513684c000dcb69d123",
         "type": "github"
       },
       "original": {
-        "owner": "Experust",
+        "owner": "ES-MRT",
         "repo": "barrierkit",
         "rev": "b68aaef3fe6dc156b8bb9513684c000dcb69d123",
         "type": "github"

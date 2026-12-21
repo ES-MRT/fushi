@@ -129,7 +129,7 @@ work. **Reader:** the owner. **Input:** a build and install from the
 session, and Malaysia for the last rows. **Output:** each box ticked or a note
 of what differed, and the terminal log of the rows that failed. BK's own
 rows (title bar, sheets, portals, input) are in
-[BK's Linux verification](https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/linux-verification.md).
+[BK's Linux verification](https://github.com/ES-MRT/barrierkit/blob/main/docs/barrierkit/linux-verification.md).
 
 Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
 

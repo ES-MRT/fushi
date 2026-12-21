@@ -16,7 +16,7 @@ The engineer who closes a gap in Fushi or in BK.
 ## Inputs and outputs
 
 - **Inputs:** `src/`, BK's tree at the rev in `Cargo.lock`, and BK's naming
-  rule ([How names are chosen](https://github.com/Experust/barrierkit/blob/main/docs/barrierkit/20-glossary.md#how-names-are-chosen)).
+  rule ([How names are chosen](https://github.com/ES-MRT/barrierkit/blob/main/docs/barrierkit/20-glossary.md#how-names-are-chosen)).
 - **Outputs:** the "Pending" table and the order of work.
 
 ## Pending

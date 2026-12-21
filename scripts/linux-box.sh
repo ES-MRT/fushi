@@ -64,7 +64,7 @@ check() {
 	podman exec "$NAME" mkdir -p "$dir/fushi/.cargo" "$dir/barrierkit"
 	tar -C "$fushi" --exclude ./target --exclude ./.git -cf - . | podman exec -i "$NAME" tar -xf - -C "$dir/fushi"
 	tar -C "$bk" --exclude ./target --exclude ./.git -cf - . | podman exec -i "$NAME" tar -xf - -C "$dir/barrierkit"
-	printf '[patch."https://github.com/Experust/barrierkit"]\nbk = { path = "%s/barrierkit/crates/bk" }\n' "$dir" |
+	printf '[patch."https://github.com/ES-MRT/barrierkit"]\nbk = { path = "%s/barrierkit/crates/bk" }\n' "$dir" |
 		podman exec -i "$NAME" sh -c "cat >$dir/fushi/.cargo/config.toml"
 	podman exec -w "$dir/fushi" -e CARGO_TARGET_DIR="$target" -e CARGO_INCREMENTAL=0 "$NAME" nix develop "$SHELL_REF" -c \
 		sh -c 'cargo fmt --check && cargo clippy -- -D warnings && cargo test'

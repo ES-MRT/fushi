@@ -13,7 +13,7 @@ description: Use before changing Fushi, the Finder recreation on BarrierKit for 
 | For | Read |
 |---|---|
 | Rules, build, run and check | [`AGENTS.md`](../../../AGENTS.md) |
-| Writing app code with `bk` | BarrierKit's `barrierkit-app` skill: `../barrierkit/.claude/skills/barrierkit-app/SKILL.md` ([GitHub](https://github.com/Experust/barrierkit/blob/main/.claude/skills/barrierkit-app/SKILL.md)) |
+| Writing app code with `bk` | BarrierKit's `barrierkit-app` skill: `../barrierkit/.claude/skills/barrierkit-app/SKILL.md` ([GitHub](https://github.com/ES-MRT/barrierkit/blob/main/.claude/skills/barrierkit-app/SKILL.md)) |
 | The menu bar | [`docs/finder-menus.md`](../../../docs/finder-menus.md) |
 | The window | [`docs/finder-window.md`](../../../docs/finder-window.md) |
 | A macOS service on Linux | [`docs/linux-integration.md`](../../../docs/linux-integration.md) |

@@ -4,13 +4,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 description = "The file manager of the Malaysia desktop"
-repository = "https://github.com/Experust/fushi"
+repository = "https://github.com/ES-MRT/fushi"
 license = "MIT"
 
 [dependencies]
-bk = { git = "https://github.com/Experust/barrierkit", branch = "main" }
-ctappearance = { git = "https://github.com/Experust/barrierkit", branch = "main" }
-simple = { git = "https://github.com/Experust/barrierkit", branch = "main", features = ["thumbnailing"] }
+bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main" }
+ctappearance = { git = "https://github.com/ES-MRT/barrierkit", branch = "main" }
+simple = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["thumbnailing"] }
 i18n-embed = { version = "0.16", features = ["fluent-system"] }
 i18n-embed-fl = "0.10"
 crc32fast = "1"
@@ -52,7 +52,7 @@ zbus = "5"
 
 # The pure freedesktop parsers also run their tests on macOS.
 [dev-dependencies]
-bk = { git = "https://github.com/Experust/barrierkit", branch = "main", features = ["testing"] }
+bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["testing"] }
 quick-xml = "0.41"
 
 [target.'cfg(target_os = "macos")'.dependencies]
