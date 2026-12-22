@@ -372,7 +372,6 @@ Verified on macOS 27.2 with the theme at `af948bbfa` under `$XDG_DATA_DIRS`, in 
 **Differences left:**
 
 - The popover points at the last press in the window, near the item, not at its icon: BK's collection views do not report an item's frame yet.
-- The toolbar's Action menu has no tag row in Fushi yet, so it has no «Personalizar carpeta…».
 - «Emojis» shows a focused field in its place, with Finder's `face.smiling`, then the chosen emoji, on the button; on macOS it also opens the Character Viewer (`platform::show_character_picker`), not in a popover of its own as Finder's. Undo («Deshacer pegado») is not built. The «+» menu checks an applied tag, which Finder's was not measured for, and its «Editar etiquetas…» opens Fushi's Edit Tags, which did not open in the lab at 74f1f32.
 - A screen reader says a symbol's name (`music.note`, `avatar-default-symbolic`), not a translated name.
 - macOS 27.2 has no symbol named `figure.pregnant`, which Finder's People group draws, so Fushi's group has 40 of Finder's 41.

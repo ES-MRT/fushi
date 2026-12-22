@@ -86,7 +86,7 @@ The sidebar's lists are SharedFileList lists in `com.apple.sidebarlists`, seeded
 
 | Tab | Setting | Finder's default | Source | Certainty |
 |---|---|---|---|---|
-| General | Desktop: hard disks, external disks, CDs/DVDs, connected servers | off, on, on, off | macos-defaults.com (Monterey, Big Sur) | low |
+| General | Desktop: hard disks, external disks, CDs/DVDs, connected servers | [desktop.md §1](../desktop.md#1-what-finder-shows) | — | — |
 | General | New Finder windows show | Recents | community (above) | low |
 | General | Open folders in tabs instead of new windows (`FinderSpawnTab`) | not recovered | — | unknown |
 | Sidebar | Favorites | Recents, AirDrop, Applications, Desktop, Documents, Downloads on; Movies, Music, Pictures, home off | the templates above | high for the lists |
@@ -134,8 +134,6 @@ Fushi's values are read from its code: `src/main.rs` (window), `src/window.rs` (
 | Keep folders on top | off | off | low |
 | Search scope | This Mac | This Mac on macOS, This Computer on Linux (`THIS_COMPUTER`) | low |
 | Desktop items | hard disks off, external on, CDs on, servers off | live on Linux; disabled on macOS | low |
-
-The path bar was the one difference with a source behind Finder's side, a community page tested up to Sonoma; Fushi's first run hides it too now.
 
 ## What could not be known, and the check that settles it
 

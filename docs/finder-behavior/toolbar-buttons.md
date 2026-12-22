@@ -37,7 +37,7 @@ What Accessibility cannot do: hold a modifier, type into a field, or click a row
 
 - **Click:** a pull-down below the button: Ninguno, separator, Nombre, Clase, Aplicación, Fecha de última apertura, Fecha en que se agregó, Fecha de modificación, Fecha de creación, Tamaño, Etiquetas; the current one checked.
 - **⌥ click:** the help text says it changes the sort instead (`TL_HELP_ARNG`). **(not measured)**
-- **Fushi:** the same rows; only Ninguno and Clase work, because Fushi groups by kind only. With ⌥ held (Alt on Linux) a press opens View ▸ Sort By's rows instead (BK `MenuButton::alternate_items`), without a check on the current order.
+- **Fushi:** the same rows; only Ninguno, Clase and Etiquetas work, as Fushi groups by kind and tags only. With ⌥ held (Alt on Linux) a press opens View ▸ Sort By's rows instead (BK `MenuButton::alternate_items`), without a check on the current order.
 
 ## 4. Share
 

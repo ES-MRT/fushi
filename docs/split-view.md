@@ -58,14 +58,11 @@ command that must act on the right pane.
 
 ## Commands
 
-| Command | Shortcut | What it does |
-|---|---|---|
-| View ▸ Show / Hide Split View | F3 | Shows or hides the right pane |
-| Pane ▸ Copy to Other Pane | ⌃⇧C | Copies the selection into the other pane's folder, as Paste does |
-| Pane ▸ Move to Other Pane | ⌃⇧M | Moves it there, as Move Item Here does |
-| Pane ▸ Open in Other Pane | | Opens the selected folder in the other pane |
-| Pane ▸ Focus Left Pane / Right Pane | ⌃1 / ⌃2 | Makes that pane active |
-| Pane ▸ Sync Other Pane | ⌃⇧S | Shows the active pane's folder in the other pane |
+The items and their shortcuts are in
+[finder-menus.md](finder-menus.md#split-view). Copy to Other Pane copies the
+selection into the other pane's folder, as Paste does; Move to Other Pane
+moves it there, as Move Item Here does; Open in Other Pane opens the selected
+folder there; Sync Other Pane shows the active pane's folder there.
 
 ⌃ is the kit's Super modifier on Linux, the key the Mac calls Control
 (`src/menus.rs`). Control-1 to Control-4 on Linux are Finder's ⌘1–⌘4 view
