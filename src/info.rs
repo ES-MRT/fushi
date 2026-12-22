@@ -233,7 +233,7 @@ fn access_summary(privilege: Privilege) -> &'static str {
     }
 }
 
-fn user_name(uid: u32) -> Option<String> {
+pub fn user_name(uid: u32) -> Option<String> {
     let mut entry = MaybeUninit::<libc::passwd>::uninit();
     let mut buffer = vec![0 as libc::c_char; 4096];
     let mut found = std::ptr::null_mut();
@@ -254,7 +254,7 @@ fn user_name(uid: u32) -> Option<String> {
     }
 }
 
-fn group_name(gid: u32) -> Option<String> {
+pub fn group_name(gid: u32) -> Option<String> {
     let mut entry = MaybeUninit::<libc::group>::uninit();
     let mut buffer = vec![0 as libc::c_char; 4096];
     let mut found = std::ptr::null_mut();

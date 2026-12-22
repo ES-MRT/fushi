@@ -1,0 +1,6 @@
+# Installed as /usr/share/dbus-1/services/org.malaysia.Fushi.Tools.service: a CallTool from Malaysia's tool aggregator
+# starts Fushi through its user unit, and its main owns the name before any window opens.
+[D-BUS Service]
+Name=org.malaysia.Fushi.Tools
+Exec=/usr/bin/fushi --gapplication-service
+SystemdService=fushi.service

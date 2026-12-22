@@ -110,6 +110,57 @@ pub fn search(
     Search(cancelled, wake)
 }
 
+/// What `search` finds under `scope` before it starts to follow changes, at most `limit` items: the service's
+/// answer where its index covers `scope`, else the walk, with LocalSearch's contents either way. The bool tells
+/// whether the limit cut it short.
+pub fn find(query: &search::Query, scope: &Path, limit: usize) -> (Vec<Item>, bool) {
+    let meets = |path: &Path| meets(path, &query.criteria, sys::mime_type, sys::tags);
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut found = Vec::new();
+    let mut cut = false;
+    let mut take = |item: Item| {
+        if meets(&item.path) && !seen.contains(&item.path) {
+            match found.len() < limit {
+                true => {
+                    seen.insert(item.path.clone());
+                    found.push(item);
+                }
+                false => cut = true,
+            }
+        }
+        !cut
+    };
+    let indexed = gather(&names_query(query, scope));
+    let walks = indexed.is_none();
+    indexed
+        .into_iter()
+        .flatten()
+        .filter_map(found_item)
+        .for_each(|item| {
+            take(item);
+        });
+    if !query.words.is_empty() {
+        sys::content_matches(&query.words.join(" "), scope)
+            .iter()
+            .filter_map(|path| folder::found_at(path))
+            .for_each(|item| {
+                take(item);
+            });
+    }
+    if walks {
+        let stop = AtomicBool::new(false);
+        let named = |path: &Path| name_has_words(path, &query.words);
+        search::walk(scope, &stop, named, |batch| {
+            for item in batch.iter().filter_map(|path| folder::found_at(path)) {
+                if !take(item) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    (found, cut)
+}
+
 // An update as new items and gone paths: a changed item is gone and new, so it is read again and checked again.
 fn apply(update: Update, hand_over: &mut impl FnMut(Vec<Item>, Vec<PathBuf>)) {
     match update {

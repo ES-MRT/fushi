@@ -1,0 +1,7 @@
+# Installed as /usr/share/malaysia/tool-providers/org.malaysia.Fushi.provider: Malaysia's tool aggregator lists
+# Fushi's org.malaysia.Tools1 tools from here (docs/linux-integration.md §16).
+[Tool Provider]
+DesktopId=org.malaysia.Fushi.desktop
+BusName=org.malaysia.Fushi.Tools
+ObjectPath=/org/malaysia/Fushi/Tools
+Version=1

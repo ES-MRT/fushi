@@ -489,6 +489,55 @@ fn remove_moved(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_dir(from)
 }
 
+/// Puts `from` in place of the taken `target` with `put` (a copy or a move), as Finder's Replace: the item lands on a
+/// free staged name first, and only a complete one sends `target` to the Trash with `trash` and takes its name, so a
+/// full disk or a failed copy leaves the original where it was. When the Trash or the last rename fails, a moved item
+/// goes back to `from` and a copy is dropped. It refuses a `target` that is `from`, or holds it, reached any way. The
+/// Ok holds where `trash` put `target`, and the final rename's outcome: once `target` is trashed, a name another item
+/// took meanwhile is a clash, not an overwrite.
+pub fn replace_item(
+    from: &Path,
+    target: &Path,
+    moving: bool,
+    put: impl Fn(&Path) -> io::Result<()>,
+    trash: impl Fn(&Path) -> io::Result<PathBuf>,
+) -> io::Result<(PathBuf, io::Result<()>)> {
+    if from.starts_with(target) || same_file(from, target) || inside(from, target) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let staged = staged_name(target, "placing")?;
+    put(&staged)?;
+    let undo = |error: io::Error| {
+        let back = match moving {
+            true => move_item(&staged, from, &|_| true),
+            false => remove_item(&staged),
+        };
+        match back {
+            Ok(()) => error,
+            Err(_) => io::Error::new(error.kind(), format!("{error}: {}", staged.display())),
+        }
+    };
+    let trashed = trash(target).map_err(undo)?;
+    Ok((trashed, platform::rename_new(&staged, target).map_err(undo)))
+}
+
+/// A free hidden name beside `target` for an item that takes its place once whole: `.name.suffix`, then
+/// `.name.suffix-2` and on, so a leftover of an earlier attempt, which may hold the user's only copy, is never reused.
+pub fn staged_name(target: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let name = target.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    (1..)
+        .map(|n| {
+            let tail = if n == 1 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            target.with_file_name(format!(".{}.{suffix}{tail}", name.to_string_lossy()))
+        })
+        .find(|staged| staged.symlink_metadata().is_err())
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
+}
+
 /// Renames `from` to `to` in place; only a change of case of the same item may reuse its taken name.
 pub fn rename_item(from: &Path, to: &Path) -> io::Result<()> {
     absolute(from)?;
@@ -1046,6 +1095,116 @@ mod tests {
         rename_item(&dir.join("a"), &dir.join("A")).unwrap();
         move_item(&dir.join("A"), &dir.join("a"), &|_| true).unwrap();
         assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_keeps_the_original_until_the_new_item_is_whole() {
+        let dir = scratch("replace");
+        fs::create_dir_all(dir.join("trash")).unwrap();
+        let bin = dir.join("trash");
+        let trash = |path: &Path| {
+            let to = bin.join(path.file_name().unwrap());
+            fs::rename(path, &to).map(|()| to)
+        };
+        let target = dir.join("item");
+        fs::write(&target, "old").unwrap();
+        fs::create_dir(dir.join("broken")).unwrap();
+        std::os::unix::net::UnixListener::bind(dir.join("broken/s")).unwrap();
+        let copy = |from: PathBuf| move |to: &Path| copy_item_counted(&from, to, &|_| true);
+        assert!(
+            replace_item(
+                &dir.join("broken"),
+                &target,
+                false,
+                copy(dir.join("broken")),
+                trash
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert!(!dir.join(".item.placing").exists());
+        let refused = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        fs::write(dir.join("new"), "new").unwrap();
+        assert!(
+            replace_item(
+                &dir.join("new"),
+                &target,
+                false,
+                copy(dir.join("new")),
+                refused
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert!(!dir.join(".item.placing").exists());
+        let (trashed, placed) = replace_item(
+            &dir.join("new"),
+            &target,
+            false,
+            copy(dir.join("new")),
+            trash,
+        )
+        .unwrap();
+        placed.unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(fs::read_to_string(trashed).unwrap(), "old");
+        assert!(dir.join("new").exists());
+        fs::write(dir.join("moved"), "moved").unwrap();
+        let moving = |to: &Path| move_item(&dir.join("moved"), to, &|_| true);
+        let (_, placed) = replace_item(&dir.join("moved"), &target, true, moving, trash).unwrap();
+        placed.unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "moved");
+        assert!(!dir.join("moved").exists());
+        fs::write(dir.join(".item.placing"), "left").unwrap();
+        fs::write(dir.join("kept"), "kept").unwrap();
+        let moving = |to: &Path| move_item(&dir.join("kept"), to, &|_| true);
+        assert!(replace_item(&dir.join("kept"), &target, true, moving, refused).is_err());
+        assert_eq!(fs::read_to_string(dir.join("kept")).unwrap(), "kept");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "moved");
+        assert_eq!(
+            fs::read_to_string(dir.join(".item.placing")).unwrap(),
+            "left"
+        );
+        assert!(!dir.join(".item.placing-2").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_move_across_disks_that_fails_keeps_the_source_whole() {
+        let dir = scratch("across");
+        let other = Path::new("/dev/shm").join(format!("fushi-across-{}", std::process::id()));
+        let devices =
+            |a: &Path, b: &Path| Some(fs::metadata(a).ok()?.dev() != fs::metadata(b).ok()?.dev());
+        if fs::create_dir_all(&other).is_err() || devices(&dir, &other) != Some(true) {
+            let _ = fs::remove_dir_all(&other);
+            return fs::remove_dir_all(dir).unwrap();
+        }
+        fs::create_dir(dir.join("from")).unwrap();
+        fs::write(dir.join("from/a"), "a").unwrap();
+        std::os::unix::net::UnixListener::bind(dir.join("from/s")).unwrap();
+        assert!(move_item(&dir.join("from"), &other.join("from"), &|_| true).is_err());
+        assert_eq!(fs::read_to_string(dir.join("from/a")).unwrap(), "a");
+        assert!(!other.join("from").exists());
+        fs::remove_file(dir.join("from/s")).unwrap();
+        move_item(&dir.join("from"), &other.join("from"), &|_| true).unwrap();
+        assert_eq!(fs::read_to_string(other.join("from/a")).unwrap(), "a");
+        assert!(!dir.join("from").exists());
+        fs::remove_dir_all(other).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_refuses_the_item_itself_and_a_folder_that_holds_it() {
+        let dir = scratch("replace-self");
+        fs::create_dir_all(dir.join("box/inner")).unwrap();
+        let never = |_: &Path| -> io::Result<PathBuf> { panic!("trashed") };
+        let put = |_: &Path| Ok(());
+        for (from, target) in [("box", "box"), ("box/inner", "box")] {
+            let refused = replace_item(&dir.join(from), &dir.join(target), true, put, never);
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(dir.join("box/inner").is_dir());
         fs::remove_dir_all(dir).unwrap();
     }
 }

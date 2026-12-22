@@ -1,0 +1,572 @@
+{
+  "messages": {
+    "unknown-tool": "No tool has this name. ListTools gives the names.",
+    "bad-arguments": "The arguments are not a JSON object of this tool's inputSchema",
+    "missing": "A required argument is missing or has the wrong type",
+    "relative": "Give an absolute path, ~ or ~/… for the home folder, or a file:// URI",
+    "outside": "Fushi changes items only inside the home folder, a mounted volume or the temporary folder",
+    "protected": "This item is the root of a disk, the home folder, the temporary folder, a mount folder or a trash folder, which Fushi never moves, renames or trashes",
+    "not-folder": "This path is not a folder",
+    "not-text": "This file is not text: Fushi reads and writes only UTF-8 text files",
+    "exists": "An item with this name already exists here",
+    "conflict": "Items with these names already exist in the destination; call again with on_conflict set to keep_both, replace or skip",
+    "into-itself": "A folder cannot be copied or moved into itself",
+    "bad-name": "Names cannot start with a dot or contain / or a NUL character",
+    "not-in-trash": "This item is not in a trash folder Fushi knows",
+    "no-app": "No installed app has this id; open_with_apps lists the apps that open the file",
+    "no-opener": "No installed app opens this file; give app, an id from open_with_apps, or pick another file",
+    "no-device": "No mounted device has this name or path; list_devices lists them",
+    "no-window": "No Fushi window is open; open_window opens one",
+    "no-reply": "Fushi did not show the result in time; the window may still be opening",
+    "no-instance": "Fushi runs without the session bus, so it has no windows to drive",
+    "not-archive": "This file is not an archive Fushi expands: .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz or .txz",
+    "empty-trash-asked": "Fushi shows its Empty Trash alert. Nothing is deleted until the user presses Empty Trash; list_trash tells whether they did."
+  },
+  "tools": [
+    {
+      "name": "front_location",
+      "title": "Frontmost Fushi folder",
+      "description": "Returns the folder shown in the frontmost Fushi (file manager) window, which is where Finder would make a new folder (its insertion location). With no window open it returns the Desktop folder and window null. Changes nothing.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "window": { "type": ["integer", "null"] },
+          "view": { "type": ["string", "null"], "enum": ["icons", "list", "columns", "gallery", null] }
+        },
+        "required": ["path", "window", "view"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "selection",
+      "title": "Selected items",
+      "description": "Returns the absolute paths of the items the user has selected in a Fushi window: the frontmost one, or the window whose id list_windows gave. An empty list means nothing is selected; window null means no window is open. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "window": { "type": "integer", "description": "A window id from list_windows; default: the frontmost window." } },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "window": { "type": ["integer", "null"] },
+          "paths": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["window", "paths"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "list_windows",
+      "title": "List Fushi windows",
+      "description": "Lists the open Fushi file-manager windows and tabs, frontmost first: each one's id (for the other window tools), the folder it shows, its view (icons, list, columns or gallery) and its selected paths. The desktop's icons are not a window. Changes nothing.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "integer" },
+                "path": { "type": "string" },
+                "view": { "type": "string" },
+                "selection": { "type": "array", "items": { "type": "string" } },
+                "frontmost": { "type": "boolean" }
+              },
+              "required": ["id", "path", "view", "selection", "frontmost"]
+            }
+          }
+        },
+        "required": ["windows"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "open_window",
+      "title": "Open a folder in Fushi",
+      "description": "Shows a folder to the user in a new Fushi window, or in a new tab of the frontmost window when tab is true. It waits until the window shows the folder and returns its id. Changes no file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "The folder: an absolute path, ~ or ~/… for the home folder, or a file:// URI." },
+          "tab": { "type": "boolean", "description": "Open it as a tab of the frontmost window instead of a new window. Default false." }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "window": { "type": "integer" }, "path": { "type": "string" } },
+        "required": ["window", "path"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "reveal",
+      "title": "Reveal items",
+      "description": "Shows items to the user selected in their folder, as Finder's Show in Finder: the frontmost Fushi window goes to the folder of the first item (a new window opens when none is open or new_window is true) and selects the items that lie in that folder. Changes no file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Absolute paths, ~/… or file:// URIs." },
+          "new_window": { "type": "boolean", "description": "Reveal in a new window instead of the frontmost one. Default false." }
+        },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "window": { "type": "integer" },
+          "folder": { "type": "string" },
+          "selected": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["window", "folder", "selected"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "set_view",
+      "title": "Change a window's view",
+      "description": "Changes how a Fushi window shows its folder: icons (a grid), list (rows with columns), columns (Finder's column browser) or gallery (a large preview over a strip). It acts on the frontmost window, or on the window id from list_windows; with no window open it first opens one at the home folder. Changes no file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": { "type": "string", "enum": ["icons", "list", "columns", "gallery"] },
+          "window": { "type": "integer", "description": "A window id from list_windows; default: the frontmost window." }
+        },
+        "required": ["view"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "window": { "type": "integer" }, "view": { "type": "string" } },
+        "required": ["window", "view"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "list_folder",
+      "title": "List a folder",
+      "description": "Lists the items of a folder in Finder's name order, a page at a time: name, absolute path, kind (as Finder's Kind column, in the user's language), mime type, whether it is a folder or an alias (symbolic link), size in bytes (a folder's own entry size, not its contents; get_info measures contents), modification and creation dates (RFC 3339, local offset) and tags. Hidden items (dot files and names in .hidden) are left out unless show_hidden is true. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "The folder: an absolute path, ~ or ~/… for the home folder, or a file:// URI." },
+          "show_hidden": { "type": "boolean", "description": "Include hidden items. Default false." },
+          "offset": { "type": "integer", "minimum": 0, "description": "How many items to skip. Default 0." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Most items to return. Default 200." }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "total": { "type": "integer" },
+          "items": { "type": "array", "items": { "type": "object" } },
+          "next_offset": { "type": ["integer", "null"] }
+        },
+        "required": ["path", "total", "items", "next_offset"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "get_info",
+      "title": "Get Info",
+      "description": "Returns what Finder's Get Info window shows for one item: name, kind, mime type, where (its folder), size in bytes and on disk and, for a folder, the number of items inside (measured on its own disk), creation, modification and last-opened dates (RFC 3339), permissions (rwx string and octal), owner and group, tags, the Finder comment, the alias target, the default app that opens it and the free space of its volume. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string", "description": "An absolute path, ~/… or a file:// URI." } },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "search",
+      "title": "Search files",
+      "description": "Finds items under a folder (default: the home folder) as Finder's search does: words match names and, where the desktop's index has them, contents. Narrow it with kind (application, archive, document, folder, image, movie, music, pdf, presentation, text), tag, name (text the name contains) and modified_after / modified_before (YYYY-MM-DD, local days). query also takes Finder's Spotlight keywords, such as kind:pdf tag:Red modified:>=2026-01-01. It uses Malaysia's search service (Haibara) when its index covers the folder, else it walks the folder; hidden items are left out. Returns at most limit results. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Words and Spotlight keywords." },
+          "folder": { "type": "string", "description": "Where to search; default: the home folder." },
+          "name": { "type": "string" },
+          "kind": { "type": "string", "enum": ["application", "archive", "document", "folder", "image", "movie", "music", "pdf", "presentation", "text"] },
+          "tag": { "type": "string" },
+          "modified_after": { "type": "string", "description": "YYYY-MM-DD: modified on or after this day." },
+          "modified_before": { "type": "string", "description": "YYYY-MM-DD: modified on or before this day." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Default 100." }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "results": { "type": "array", "items": { "type": "object" } },
+          "truncated": { "type": "boolean" }
+        },
+        "required": ["results", "truncated"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "read_text",
+      "title": "Read a text file",
+      "description": "Returns part of a UTF-8 text file: up to max_bytes bytes (default 65536, at most 1048576) from byte offset, cut back to a whole character. It refuses binary files (a NUL byte or invalid UTF-8 in the part read) and anything that is not a regular file. next_offset continues the read; null means the end. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "An absolute path, ~/… or a file:// URI." },
+          "offset": { "type": "integer", "minimum": 0, "description": "Byte offset. Default 0." },
+          "max_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576 }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "text": { "type": "string" },
+          "size": { "type": "integer" },
+          "next_offset": { "type": ["integer", "null"] }
+        },
+        "required": ["path", "text", "size", "next_offset"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "new_folder",
+      "title": "New folder",
+      "description": "Makes a folder inside parent. Without a name it takes Finder's next free «untitled folder» name in the user's language; with a name that is taken it fails and changes nothing. Edit ▸ Undo in Fushi moves it to the Trash. Returns its path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent": { "type": "string", "description": "The folder to make it in: an absolute path, ~/… or a file:// URI." },
+          "name": { "type": "string" }
+        },
+        "required": ["parent"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "new_file",
+      "title": "New file",
+      "description": "Makes a new file named name inside parent, empty or holding text (UTF-8). It never replaces an item: a taken name fails and changes nothing. Returns its path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent": { "type": "string" },
+          "name": { "type": "string" },
+          "text": { "type": "string", "description": "The file's contents. Default: empty." }
+        },
+        "required": ["parent", "name"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "write_text",
+      "title": "Write a text file",
+      "description": "Writes UTF-8 text to an existing text file: mode replace (default) swaps the whole contents, append adds text at the end. It refuses binary files and files the user may not write. Replace writes a new copy beside the file, keeps its permissions, tags and comment, and swaps it in with one rename, so a failed write (a full disk) leaves the old contents whole; the previous contents are not kept. Returns the new size in bytes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "text": { "type": "string" },
+          "mode": { "type": "string", "enum": ["replace", "append"] }
+        },
+        "required": ["path", "text"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "size": { "type": "integer" } },
+        "required": ["path", "size"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "rename",
+      "title": "Rename",
+      "description": "Renames an item in place to new_name (a name, not a path). A taken name fails and changes nothing; a change of case of the same item is allowed. Names cannot start with a dot. Edit ▸ Undo in Fushi reverts it. Returns the new path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "new_name": { "type": "string" } },
+        "required": ["path", "new_name"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "new_path": { "type": "string" } },
+        "required": ["path", "new_path"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "duplicate",
+      "title": "Duplicate",
+      "description": "Copies each item beside itself under Finder's copy name («name copy», then «name copy 2», in the user's language), folders with all they hold. A copy that fails leaves nothing behind. Returns the new paths; it stops at the first failure and reports it with what was made.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 } },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "created": { "type": "array", "items": { "type": "string" } } },
+        "required": ["created"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "copy",
+      "title": "Copy items",
+      "description": "Copies items into the folder destination, folders with all they hold, as Finder's Paste. When a name is taken there, on_conflict decides: stop (default) changes nothing and lists the clashes; keep_both names the copy «name 2»; skip leaves that item out; replace moves the existing item to the Trash, but only after the new copy is complete, so a failed copy keeps it. A copy into the item's own folder takes Finder's copy name. Returns what was placed, replaced (with where it went in the Trash) and skipped; it stops at the first failure and reports it with what was done.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "destination": { "type": "string", "description": "The folder to copy into." },
+          "on_conflict": { "type": "string", "enum": ["stop", "keep_both", "replace", "skip"] }
+        },
+        "required": ["paths", "destination"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "placed": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } } } },
+          "replaced": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string" }, "trashed": { "type": "string" } } } },
+          "skipped": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["placed", "replaced", "skipped"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "move",
+      "title": "Move items",
+      "description": "Moves items into the folder destination. On the same disk it renames; across disks it copies, flushes the copy to the destination disk, then deletes from the source only what the copy holds, so a failure never loses both. Taken names follow on_conflict as in copy: stop (default), keep_both, skip, or replace, which moves the existing item to the Trash only once the moved item is in place beside it. Edit ▸ Undo in Fushi moves them back. Returns what was placed, replaced and skipped.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "destination": { "type": "string" },
+          "on_conflict": { "type": "string", "enum": ["stop", "keep_both", "replace", "skip"] }
+        },
+        "required": ["paths", "destination"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "placed": { "type": "array", "items": { "type": "object" } },
+          "replaced": { "type": "array", "items": { "type": "object" } },
+          "skipped": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["placed", "replaced", "skipped"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "compress",
+      "title": "Compress to ZIP",
+      "description": "Compresses items into a ZIP archive beside the first one, as Finder's Compress: «name.zip» for one item, «Archive.zip» (in the user's language) for several, numbered when taken; name sets another base name. The items stay. Returns the archive's path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Items of one folder." },
+          "name": { "type": "string", "description": "The archive's name without .zip." }
+        },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "archive": { "type": "string" } }, "required": ["archive"] },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "expand",
+      "title": "Expand an archive",
+      "description": "Expands a .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz or .txz archive beside itself, as Finder's Archive Utility: its one top item under a free name, or a folder named after the archive when it holds several. A failure leaves nothing but the archive, which always stays. Returns the expanded item's path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "set_tags",
+      "title": "Set tags",
+      "description": "Changes the tags of items (Finder's colored tags, stored as the user.xdg.tags extended attribute that Dolphin shares): mode replace (default) sets exactly tags, add adds them, remove takes them away. Tag names are free text; the standard ones are Red, Orange, Yellow, Green, Blue, Purple and Gray in the user's language. Edit ▸ Undo in Fushi reverts it. Returns each item's tags after the change.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "mode": { "type": "string", "enum": ["replace", "add", "remove"] }
+        },
+        "required": ["paths", "tags"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } } } }
+        },
+        "required": ["items"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "open",
+      "title": "Open items",
+      "description": "Opens items for the user as a double-click in Fushi does: a folder in a Fushi window, a file in the default app of its type, or with app, the id of an app from open_with_apps (Open With). Apps start on the user's screen; a Fushi window opens first when none is open, as apps start from one. Returns what was handed to be opened.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "app": { "type": "string", "description": "An app id from open_with_apps, such as org.gnome.TextEditor.desktop." }
+        },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "opened": { "type": "array", "items": { "type": "string" } } },
+        "required": ["opened"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "open_with_apps",
+      "title": "Apps that open a file",
+      "description": "Lists the installed apps that open a file, from the freedesktop MIME associations, the default first and marked default: true; each app's id is what open takes. Changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "apps": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "default": { "type": "boolean" } } } }
+        },
+        "required": ["apps"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "move_to_trash",
+      "title": "Move to Trash",
+      "description": "Moves items to the Trash (the freedesktop trash), as Finder's Move to Trash; nothing is deleted, and restore_from_trash or Edit ▸ Undo in Fushi puts them back. Disks, the home folder and trash folders are refused. Every item is tried; the failures come back with the rest. Returns each item's place in the Trash.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 } },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trashed": { "type": "array", "items": { "type": "object", "properties": { "original": { "type": "string" }, "trashed": { "type": "string" } } } },
+          "failed": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string" }, "error": { "type": "string" } } } }
+        },
+        "required": ["trashed", "failed"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "list_trash",
+      "title": "List the Trash",
+      "description": "Lists the items in the Trash (the home trash and this user's trash on each mounted volume): where each lies in the Trash (what restore_from_trash takes), its original path and its deletion date. Changes nothing.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": { "type": "object", "properties": { "trashed": { "type": "string" }, "original": { "type": ["string", "null"] }, "is_folder": { "type": "boolean" } } } }
+        },
+        "required": ["items"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "restore_from_trash",
+      "title": "Put Back",
+      "description": "Puts items in the Trash back where they were, as Finder's Put Back, making their folders again if needed. paths are the trashed paths from move_to_trash or list_trash. It never replaces: an item whose original path is taken stays in the Trash and is reported. Returns each restored item's path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 } },
+        "required": ["paths"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "restored": { "type": "array", "items": { "type": "object", "properties": { "trashed": { "type": "string" }, "original": { "type": "string" } } } },
+          "failed": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["restored", "failed"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "empty_trash",
+      "title": "Empty Trash",
+      "description": "Asks the user to empty the Trash: Fushi shows its Empty Trash alert (opening a window if none is open), and only the user's press on Empty Trash deletes the items in every trash for good. The call itself deletes nothing: it is the only way to delete permanently, and only the user's own press does it. It returns at once with status awaiting_confirmation; list_trash tells afterwards whether the user emptied it.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "status": { "type": "string" }, "items": { "type": "integer" } },
+        "required": ["status", "items"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "list_devices",
+      "title": "List devices",
+      "description": "Lists the volumes the sidebar's Locations show: disks and partitions (through UDisks2), network shares and other user-visible mounts, each with its name, mount path (null while not mounted) and whether it can be ejected. Changes nothing.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "devices": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "path": { "type": ["string", "null"] }, "ejectable": { "type": "boolean" } } } }
+        },
+        "required": ["devices"]
+      },
+      "annotations": { "readOnlyHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "eject",
+      "title": "Eject",
+      "description": "Ejects a device by its name or mount path from list_devices, as Finder's Eject: it unmounts every volume of the disk and powers the disk off (only: true unmounts just this volume and leaves the disk on). A volume in use fails with a busy error and stays mounted; nothing is forced. Files on it are untouched.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": { "type": "string", "description": "A name or mount path from list_devices." },
+          "only": { "type": "boolean", "description": "Unmount only this volume. Default false." }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "properties": { "ejected": { "type": "string" } }, "required": ["ejected"] },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    }
+  ]
+}

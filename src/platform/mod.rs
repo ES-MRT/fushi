@@ -11,6 +11,8 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod media;
 #[cfg(target_os = "linux")]
+mod tools1;
+#[cfg(target_os = "linux")]
 mod udisks;
 
 // Pure freedesktop parsers: they build on Linux and in the tests of every OS.
@@ -72,7 +74,7 @@ pub struct VideoFrame {
     pub rgba: Vec<u8>,
 }
 
-pub use search::{Search, gather, name_has_words, read_saved_search, save_search, search};
+pub use search::{Search, find, gather, name_has_words, read_saved_search, save_search, search};
 pub use sys::content_types;
 pub use sys::forget_thumbnails;
 pub use sys::{EXTENSIONS_HIDE, hides_extension, show_all_extensions};
@@ -82,9 +84,9 @@ pub use sys::{
     disk_volumes, display_name, eject, folder_adornment, has_custom_icon, hidden_flag, icon,
     icon_revision, icon_theme_dirs, is_package, kind, last_opened, named_icon, network_items, open,
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
-    rename_new, serve_file_manager, set_attribute, set_custom_icon, set_default_app,
+    rename_new, serve_file_manager, serve_tools, set_attribute, set_custom_icon, set_default_app,
     set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
-    sync_file_system, tags, thumbnail, utilities, wait_for, warm, watch, watch_volumes,
+    sync_file_system, tags, thumbnail, utilities, volumes, wait_for, warm, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SANDBOXED_PREVIEWS, full_picture, play_video, run_media};

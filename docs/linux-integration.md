@@ -61,6 +61,7 @@ specs.
 | 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; no burning; Services: Set Desktop Picture |
 | 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
+| 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve 28 tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -880,7 +881,12 @@ a home:
    ([appstream]).
 6. `icons/hicolor/{scalable,symbolic}/apps/` → `/usr/share/icons/hicolor/`,
    Nautilus's layout ([N-data-meson], [icon-theme]).
-7. Malaysia, not Fushi, ships `/usr/share/applications/x-malaysia-mimeapps.list`
+7. `org.malaysia.Fushi.Tools.service` → `/usr/share/dbus-1/services/`, the
+   same with `Name=org.malaysia.Fushi.Tools`, so a tool call starts Fushi
+   (section 16).
+8. `org.malaysia.Fushi.provider` → `/usr/share/malaysia/tool-providers/`:
+   Malaysia's tool aggregator finds Fushi's tools there (section 16).
+9. Malaysia, not Fushi, ships `/usr/share/applications/x-malaysia-mimeapps.list`
    with `[Default Applications]` and `inode/directory=org.malaysia.Fushi.desktop`.
    It is the distribution's desktop-specific default ([mimeapps-file]).
    It works once the session exports `X-Malaysia` ([M-roadmap],
@@ -951,6 +957,110 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
    files in the folders, so Fushi never writes a `.DS_Store` into a user's
    folder.
 
+## 16. Tools for AI clients
+
+**Finder.** AppleScript drives Finder through its dictionary ([F-h]):
+`selection`, `insertion location`, each `Finder window`'s `target` and
+`current view`, and the commands `open … using`, `reveal`,
+`duplicate … replacing`, `move … replacing`, `delete` (to the Trash),
+`empty`, `eject` and `make new folder`. A scripted `empty` still shows the
+Empty Trash warning while the Trash's `warns before emptying` is on.
+
+**Reference FMs.**
+
+- **Nautilus** serves `org.gnome.Nautilus.FileOperations2` for GNOME's shell:
+  `CopyURIs`, `MoveURIs`, `TrashURIs`, `DeleteURIs`, `CreateFolder`,
+  `RenameURI`, `EmptyTrash(b ask_confirmation)`, `Undo`, `Redo`. Each method
+  takes a `platform_data` map with `parent-handle` and `timestamp`. The
+  interface is private ([N-ops2]). `EmptyTrash` asks only when the caller
+  passes `true` ([N-dbus], [N-fops]).
+- **Dolphin** serves `org.kde.dolphin.MainWindow` on `org.kde.dolphin-<pid>`:
+  `openDirectories`, `openFiles` (selects the files), `isUrlOpen`,
+  `activateWindow` ([D-mw], [D-global]).
+- **Thunar** serves `org.xfce.FileManager` (`CopyTo`, `MoveInto`,
+  `RenameFile`…) and `org.xfce.Trash` (`EmptyTrash`, `MoveToTrash`) ([T-xml]).
+
+**Malaysia.** An app offers tools to AI clients through
+`org.malaysia.Tools1`, version 1 ([mcp-tools], [mcp-schema]):
+
+- `ListTools() → s` answers a JSON array of MCP Tool objects.
+- `CallTool(s name, s arguments_json) → s` answers an MCP `CallToolResult`:
+  `content`, `structuredContent` and `isError`.
+- Signal `ToolsChanged()`.
+- A keyfile `malaysia/tool-providers/<app-id>.provider` under
+  `$XDG_DATA_HOME` or `$XDG_DATA_DIRS` registers the provider. Its group
+  `[Tool Provider]` holds `DesktopId`, `BusName`, `ObjectPath` and
+  `Version=1`. Malaysia's `malaysia-mcp` lists every provider's tools to the
+  AI client, each name prefixed with the app's short name (`fushi_`).
+
+**Fushi.** It serves the interface the way it serves FileManager1.
+
+1. **Start.** `src/main.rs` owns `org.malaysia.Fushi.Tools` and serves
+   `/org/malaysia/Fushi/Tools` (`src/platform/tools1.rs`) before any window
+   opens. `data/org.malaysia.Fushi.Tools.service` starts
+   `fushi --gapplication-service`, so a call starts Fushi with no window.
+2. **Catalog.** `src/tools/catalog.json` holds the 28 tools: name,
+   description, `inputSchema`, `outputSchema` and annotations. Read-only tools
+   set `readOnlyHint`; the others set `destructiveHint`. Malaysia's aggregator
+   asks the person before each call of a destructive tool. `empty_trash` sets
+   it to false: the call deletes nothing, so the person sees only Fushi's
+   alert. The catalog also holds the messages a failed call answers with.
+3. **Calls.** `src/tools/mod.rs` reads the arguments and answers the result.
+   Each call runs on a pool thread (`blocking::unblock`), so a long copy does
+   not hold the bus. It answers once the operation ends, never as a stream.
+4. **Paths.** A tool takes an absolute path, `~`, `~/…` or a `file://` URI,
+   and resolves `.` and `..` by name. It changes only what lies, as a real
+   path, inside the home folder, the temporary folder, `/run/media`,
+   `/media`, `/mnt` or GVfs's folder. A folder it puts items in, and an item
+   whose content or tags it changes, is checked with every link followed. It
+   never moves, renames or trashes a disk's or a network share's root, the
+   home folder or a trash folder.
+5. **Files** (`src/tools/files.rs`). The tools call Fushi's own operations
+   in `src/ops.rs`. Nothing replaces an item in place:
+   - `copy` and `move` use `ops::replace_item`, which Paste's Replace also
+     uses. The new item lands on a free staged name, and only a complete one
+     sends the old item to the Trash and takes its name. When the Trash or
+     the last rename fails, a moved item goes back where it was.
+   - A move across disks is `ops::move_item`: copy, `syncfs`, then remove
+     only what the copy holds.
+   - `write_text` refuses a file the user may not write (`access(2)`).
+     Otherwise it writes a staged file
+     with the old one's permissions, owner and extended attributes, flushes
+     it and renames it over the old one.
+   - `new_folder`, `new_file` and `rename` refuse a taken name.
+   - `set_tags` hands the folders' new look to a window, whose thread knows
+     the tags that color folders.
+
+   A change goes to the first open window as an Undo step
+   (`window::record_from_thread`), or to the next window that opens.
+6. **Windows** (`src/tools/windows.rs`). Each browser window publishes its
+   folder, view, selection and activation. The window the user activated last
+   is the frontmost. A tool hands a window a `Command` through the queue that
+   background operations already report on (`window::command`). It then
+   waits, for up to 10 s, until the window shows the result. New windows open
+   through BK's `Instance::open`, as FileManager1's do. `open` hands a file to
+   a window too, because an app's launch waits for an activation token on the
+   UI thread.
+7. **Trash.** `move_to_trash` uses BK's trash and returns each item's place
+   in `files/`. `restore_from_trash` uses Put Back, which never replaces.
+   `empty_trash` shows the Empty Trash alert whatever the «Warn before
+   emptying» setting. It answers `awaiting_confirmation` at once, and only the
+   user's press deletes. The Trash spec forbids erasing without the user's
+   confirmation ([trash]), and MCP calls annotations untrusted hints
+   ([mcp-schema]). This is a deliberate difference from Finder and Nautilus,
+   whose callers can skip the question.
+8. **Search.** `search` builds a Finder query from its arguments and calls
+   `platform::find`. That asks Haibara through `bk::search` where its index
+   covers the folder, adds LocalSearch's content hits, and otherwise walks
+   the folder.
+
+**Left out.** MCP `resources` ([mcp-res]): version 1 of the interface has no
+resource methods, so `read_text` returns the text as a tool result. A first
+window that D-Bus activation opens shows the new-window folder (Recents)
+beside the folder a tool asked for, as a FileManager1 call does.
+Malaysia's aggregator gives up on a call after 60 s. A copy that runs longer
+still finishes, but its result does not reach the client.
+
 ## Sources
 
 <!-- Specs -->
@@ -990,6 +1100,10 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
 [polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
 [appnote]: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
 [rfc1321]: https://www.rfc-editor.org/rfc/rfc1321
+[mcp-tools]: https://modelcontextprotocol.io/specification/2025-06-18/server/tools
+[mcp-res]: https://modelcontextprotocol.io/specification/2025-06-18/server/resources
+[mcp-schema]: https://modelcontextprotocol.io/specification/2025-06-18/schema
+[F-h]: https://docs.rs/crate/dx-cli/latest/source/libfffs/Finder.h
 
 <!-- Services -->
 [udisks]: https://storaged.org/doc/udisks2-api/latest/
@@ -1033,6 +1147,8 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
 [N-data-meson]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/data/meson.build
 [N-fdo-xml]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/data/freedesktop-dbus-interfaces.xml
 [N-ops2]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/data/dbus-interfaces2.xml
+[N-dbus]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/src/nautilus-dbus-manager.c
+[N-fops]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/src/nautilus-file-operations.c
 [N-fdo-dbus]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/src/nautilus-freedesktop-dbus.c
 [N-portal]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/src/nautilus-portal.c
 [N-icons]: https://gitlab.gnome.org/GNOME/nautilus/-/blob/main/src/nautilus-icon-names.h
@@ -1062,6 +1178,9 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
 [K-usermetadata]: https://invent.kde.org/frameworks/kfilemetadata/-/blob/master/src/usermetadata.cpp
 [baloo-searchstore]: https://invent.kde.org/frameworks/baloo/-/blob/master/src/lib/searchstore.cpp
 [D-dbus]: https://invent.kde.org/system/dolphin/-/blob/master/src/dbusinterface.cpp
+[D-mw]: https://invent.kde.org/system/dolphin/-/blob/master/src/dolphinmainwindow.h
+[D-global]: https://invent.kde.org/system/dolphin/-/blob/master/src/global.cpp
+[T-xml]: https://gitlab.xfce.org/xfce/thunar/-/blob/master/thunar/thunar-dbus-service-infos.xml
 [D-servicemenus]: https://develop.kde.org/docs/apps/dolphin/service-menus/
 [ark]: https://invent.kde.org/utilities/ark/-/blob/master/app/compressfileitemaction.cpp
 

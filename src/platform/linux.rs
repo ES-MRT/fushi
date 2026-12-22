@@ -18,8 +18,8 @@ use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
 pub use crate::platform::inotify::{Watcher, wait_for};
 use crate::platform::{
-    App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, udisks,
-    xdg,
+    App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, tools1,
+    udisks, xdg,
 };
 use ctappearance::icon_theme::{self, Icons};
 use i18n_embed::LanguageLoader;
@@ -1737,6 +1737,11 @@ pub fn serve_file_manager(
     on_request: impl Fn(ShowRequest) + Send + Sync + 'static,
 ) -> io::Result<()> {
     file_manager1::serve(on_request).map_err(io::Error::other)
+}
+
+/// Owns `org.malaysia.Fushi.Tools` and serves `org.malaysia.Tools1` with the catalog `list` and the dispatcher `call`.
+pub fn serve_tools(list: fn() -> String, call: fn(&str, &str) -> String) -> io::Result<()> {
+    tools1::serve(list, call).map_err(io::Error::other)
 }
 
 /// The computer's name: machine-info(5)'s pretty name, which hostnamed keeps, else the host name.

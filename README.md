@@ -65,13 +65,14 @@ Use this way to install Fushi as a desktop app.
    ```
 
 4. Install the binary, desktop entry, D-Bus services, user unit, icons and
-   metainfo into your home. Run this from the repository root:
+   metainfo, and the tool provider Malaysia's AI tools read, into your home.
+   Run this from the repository root:
 
    ```sh
    install -Dm755 target/release/fushi ~/.local/bin/fushi
-   mkdir -p ~/.local/share/applications ~/.local/share/dbus-1/services ~/.config/systemd/user
+   mkdir -p ~/.local/share/applications ~/.local/share/dbus-1/services ~/.local/share/malaysia/tool-providers ~/.config/systemd/user
    sed "s|^Exec=fushi|Exec=$HOME/.local/bin/fushi|" data/org.malaysia.Fushi.desktop > ~/.local/share/applications/org.malaysia.Fushi.desktop
-   for service in org.freedesktop.FileManager1 org.malaysia.Fushi; do
+   for service in org.freedesktop.FileManager1 org.malaysia.Fushi org.malaysia.Fushi.Tools; do
      sed "s|^Exec=/usr/bin/fushi|Exec=$HOME/.local/bin/fushi|" data/$service.service > ~/.local/share/dbus-1/services/$service.service
    done
    sed "s|^ExecStart=/usr/bin/fushi|ExecStart=$HOME/.local/bin/fushi|" data/fushi.service > ~/.config/systemd/user/fushi.service
@@ -79,6 +80,7 @@ Use this way to install Fushi as a desktop app.
    install -Dm644 data/icons/hicolor/scalable/apps/org.malaysia.Fushi.svg -t ~/.local/share/icons/hicolor/scalable/apps
    install -Dm644 data/icons/hicolor/symbolic/apps/org.malaysia.Fushi-symbolic.svg -t ~/.local/share/icons/hicolor/symbolic/apps
    install -Dm644 data/org.malaysia.Fushi.metainfo.xml -t ~/.local/share/metainfo
+   install -Dm644 data/org.malaysia.Fushi.provider -t ~/.local/share/malaysia/tool-providers
    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
    ```
 
@@ -118,6 +120,8 @@ The BK pin, the local BK patch and the macOS test build are in
   launch on Linux, and the Linux box (`scripts/`).
 - [`docs/linux-integration.md`](docs/linux-integration.md): the Linux spec
   behind each Finder feature, and the files Fushi ships.
+- `src/tools/`: the tools AI clients call through Malaysia
+  ([linux-integration.md §16](docs/linux-integration.md#16-tools-for-ai-clients)).
 - [`docs/finder-window.md`](docs/finder-window.md),
   [`docs/finder-menus.md`](docs/finder-menus.md),
   [`docs/finder-behavior/`](docs/finder-behavior/): Finder, measured.

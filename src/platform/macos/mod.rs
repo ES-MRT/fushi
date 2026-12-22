@@ -976,6 +976,11 @@ pub fn serve_file_manager(
     Ok(())
 }
 
+/// macOS has no Malaysia tool aggregator to serve.
+pub fn serve_tools(_list: fn() -> String, _call: fn(&str, &str) -> String) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// macOS draws the icons NSWorkspace gives, which no icon theme setting changes.
 pub fn icon_revision() -> u64 {
     0

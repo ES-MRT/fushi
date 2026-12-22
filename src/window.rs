@@ -54,6 +54,7 @@ use crate::settings::Preferences;
 use crate::split::{self, Focus, PaneId, Split};
 use crate::suggest;
 use crate::tags;
+use crate::tools::windows::{Command, Shown};
 use crate::view_options::{self, ViewOptions};
 use crate::views::ViewMode;
 use crate::{ID, bars, icons, panels, platform, resume, sidebar, toolbar, views};
@@ -947,6 +948,7 @@ impl Component for FinderWindow {
         });
         use_drop(move || {
             platform::lock(&WINDOWS).retain(|(open, _)| *open != window);
+            crate::tools::windows::forget(window);
             wake(window);
         });
         let files = Files {
@@ -1337,15 +1339,71 @@ impl Component for FinderWindow {
             items.read();
             quick_look::follow(quick_look_key, files.selected());
         });
+        let agent = {
+            let open_window = open_window.clone();
+            move |command: Command| match command {
+                Command::View(view) => {
+                    let mut mode = mode;
+                    mode.set(view);
+                }
+                Command::Tab(folder) => open_folder(&open_window, Location::Local(folder), true),
+                Command::Reveal(folder, paths) => files.select_in(folder, paths),
+                Command::Open(paths, app) => {
+                    for path in paths {
+                        match &app {
+                            Some(app) => {
+                                let _ = platform::open_with(&path, app);
+                            }
+                            None => platform::open(&path),
+                        }
+                    }
+                }
+                Command::Restyle(paths) => icons::restyle(&paths),
+                Command::EmptyTrash => {
+                    files.alert(Prompt::EmptyTrash(all_trashes(&volumes.peek())))
+                }
+            }
+        };
         // What the window's operations on threads finish comes back here, on the window's thread.
         use_side_effect({
             let open_window = open_window.clone();
             move || {
                 woken.read();
                 for done in finished_for(window) {
-                    files.take(done, &open_window);
+                    match done {
+                        Finished::Agent(command) => agent(command),
+                        done => files.take(done, &open_window),
+                    }
                 }
             }
+        });
+        let window_status = bk::platform::WindowControls::get().status;
+        use_side_effect(move || {
+            if desktop {
+                return;
+            }
+            let location = match &*files.column.read() {
+                Some((folder, _)) => folder.to_string_lossy().into_owned(),
+                None => {
+                    let history = history.read();
+                    let current = history.current();
+                    current
+                        .as_local()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| current.to_uri())
+                }
+            };
+            selection.read();
+            items.read();
+            crate::tools::windows::publish(
+                window,
+                Shown {
+                    location,
+                    view: *mode.read(),
+                    selection: files.selected(),
+                    activated: window_status.read().activated,
+                },
+            );
         });
         // The inspector follows the selection the user changes, or the folder when nothing is selected.
         use_side_effect(move || {
@@ -3386,11 +3444,11 @@ fn step_title(undo: bool, step: &Step) -> String {
 }
 
 /// Compress's archive name, as Finder's: «uno.txt.zip», then «uno 2.txt.zip»; «Archivo.zip», then «Archivo 2.zip».
-fn archive_name(name: &str, whole: bool, n: u32) -> String {
+pub fn archive_name(name: &str, whole: bool, n: u32) -> String {
     format!("{}.zip", ops::renamed(name, whole, n, ops::numbered))
 }
 
-fn copy_stem(stem: &str, n: u32) -> String {
+pub fn copy_stem(stem: &str, n: u32) -> String {
     let template = tr!("copy-name", name = "\0", number = 1);
     tr!(
         "copy-name",
@@ -3551,7 +3609,7 @@ fn enclosing(location: &Location, volumes: &[Volume]) -> Option<Location> {
 
 /// The home trash's `files/` and this user's trash on each mounted volume, which Empty Trash empties together.
 // A volume that does not answer is left out: its trash would hold the UI thread.
-fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
+pub fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
     let tops: Vec<PathBuf> = volumes
         .iter()
         .filter_map(|volume| volume.path.clone())
@@ -3819,33 +3877,13 @@ fn place(
         }
         Some(Choice::Replace) => {
             let target = transfer.folder.join(&name);
-            // The taken item may be the source itself, or hold it, reached another way: trashing it would lose it.
-            if from.starts_with(&target)
-                || ops::same_file(from, &target)
-                || ops::inside(from, &target)
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            // The copy lands on a staged file first, as `ops::relink` stages its link: only a complete copy
-            // trashes the target and takes its name, so a full disk leaves the original where it was. A staged
-            // copy a stopped paste kept, or a crash left, goes first.
-            let staged = target.with_file_name(format!(".{}.placing", name));
-            let _ = ops::remove_item(&staged);
-            put(&staged)?;
-            // Finder deletes the replaced item; Fushi trashes it, so Undo can bring it back.
-            let trashed = trash::trash_item(&target).inspect_err(|_| {
-                // With nothing moved in, a copy's staged file has no place here; a move's holds the data now.
-                if !moving {
-                    let _ = ops::remove_item(&staged);
-                }
-            })?;
+            let (trashed, placing) =
+                ops::replace_item(from, &target, moving, put, trash::trash_item)?;
             transfer.changes.push(Change::Trashed {
                 original: target.clone(),
                 trashed,
             });
-            // The staged copy takes the name in one rename on the disk that holds both; it replaces nothing,
-            // so a name another one took meanwhile is a clash, not an overwrite.
-            platform::rename_new(&staged, &target)?;
+            placing?;
             transfer.changes.push(placed(target));
             Ok(())
         }
@@ -3994,6 +4032,8 @@ enum Finished {
     Slow,
     /// The progress window's answer to a transfer's name conflict (`None` is Stop) and its «Aplicar a todo».
     Answer(Transfer, Option<Choice>, bool),
+    /// What a tool of `org.malaysia.Tools1` asks of the window.
+    Agent(Command),
 }
 
 // Finder's Undo is app-wide: every browser window, Get Info and the Edit Tags popover share one stack, so every
@@ -4041,6 +4081,19 @@ fn wake(window: u64) {
     if let Some((_, waker)) = waker.or(windows.first()) {
         waker.send(WAKES.fetch_add(1, Ordering::Relaxed) + 1);
     }
+}
+
+/// Hands `command` to `window`, or to the first open window when it has closed.
+pub fn command(window: u64, command: Command) {
+    platform::lock(&FINISHED).push((window, Finished::Agent(command)));
+    wake(window);
+}
+
+/// Records a change a tool made off the UI thread as one undo step, in the first open window, or in the next one
+/// that opens.
+pub fn record_from_thread(step: Step) {
+    platform::lock(&FINISHED).push((0, Finished::Step(step, None)));
+    wake(0);
 }
 
 /// What finished for `window`, and for windows that have closed.
@@ -4353,6 +4406,7 @@ impl Files {
                 }
             }
             Finished::Answer(transfer, choice, all) => self.resume(transfer, choice, all),
+            Finished::Agent(_) => {}
         }
     }
 

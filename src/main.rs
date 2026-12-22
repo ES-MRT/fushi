@@ -39,6 +39,7 @@ mod split;
 mod suggest;
 mod tags;
 mod toolbar;
+mod tools;
 mod view_options;
 mod views;
 mod window;
@@ -95,6 +96,7 @@ fn main() -> Result<(), RunError> {
                 opener.open(request.uris(), token);
             });
             let _ = INSTANCE.set(instance);
+            let _ = platform::serve_tools(tools::list, tools::call);
         }
         // Without a session bus Fushi runs as a process of its own.
         Err(_) => {}
