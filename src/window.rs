@@ -4023,6 +4023,8 @@ enum Finished {
     Transfer(Transfer, io::Result<Option<(PathBuf, bool)>>),
     Step(Step, Option<(String, io::Error)>),
     Emptied(io::Result<()>),
+    /// How many volumes share the disk of a volume to eject.
+    Counted(platform::Volume, usize),
     /// An eject of the volume (`true`: Eject Only) that ended.
     Ejected(platform::Volume, bool, io::Result<()>),
     /// The operation has run for `progress::SHOWN_AFTER`: Finder opens its progress window then.
@@ -4142,10 +4144,12 @@ impl Files {
 
     /// File ▸ Eject and the sidebar's eject button: a volume that shares its disk asks Eject or Eject All first.
     fn eject_asking(self, volume: platform::Volume) {
-        match platform::disk_volumes(&volume) {
-            1 => self.eject(volume, false, false),
-            count => self.alert(Prompt::EjectSeveral(volume, count)),
-        }
+        let runner = self.runner.peek().clone();
+        // UDisks2 answers the count over the system bus, which can hang: the window never waits on it.
+        std::thread::spawn(move || {
+            let count = platform::disk_volumes(&volume);
+            runner.send(Finished::Counted(volume, count));
+        });
     }
 
     /// Ejects the volume's disk, or only the volume; a disk in use asks to force it, as Finder's alert does.
@@ -4396,6 +4400,8 @@ impl Files {
                 self.finish(step, error.filter(|(_, error)| failed(error)))
             }
             Finished::Emptied(emptied) => self.emptied(emptied),
+            Finished::Counted(volume, 1) => self.eject(volume, false, false),
+            Finished::Counted(volume, count) => self.alert(Prompt::EjectSeveral(volume, count)),
             Finished::Ejected(volume, only, ejected) => self.ejected(volume, only, ejected),
             Finished::Slow => {
                 if !panels::is_open(PROGRESS_ID) {
