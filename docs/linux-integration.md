@@ -1011,8 +1011,10 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
 4. **Paths.** A tool takes an absolute path, `~`, `~/…` or a `file://` URI,
    and resolves `.` and `..` by name. It changes only what lies, as a real
    path, inside the home folder, the temporary folder, `/run/media`,
-   `/media`, `/mnt` or GVfs's folder. A folder it puts items in, and an item
-   whose content or tags it changes, is checked with every link followed. It
+   `/media`, `/mnt` or GVfs's folder, and never under a hidden name there:
+   launchers, autostart entries and settings run code. A folder it puts items
+   in, and an item whose content or tags it changes, is checked with every
+   link followed. It
    never moves, renames or trashes a disk's or a network share's root, the
    home folder or a trash folder.
 5. **Files** (`src/tools/files.rs`). The tools call Fushi's own operations

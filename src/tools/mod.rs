@@ -224,14 +224,21 @@ fn real(path: &Path) -> PathBuf {
         .join(name)
 }
 
-/// Whether the tools may change what lies at `path`: inside one of `roots`, and not inside the home trash, which
-/// only Move to Trash and Put Back change.
+/// Whether the tools may change what lies at `path`: inside one of `roots` and under no hidden name there (an
+/// app's launchers, autostart and settings run code), and not inside the home trash, which only Move to Trash and
+/// Put Back change.
 fn reachable(path: &Path) -> bool {
     let real = real(path);
     let trash =
         bk::trash::trash_directory().and_then(|files| std::fs::canonicalize(files.parent()?).ok());
     trash.is_none_or(|trash| !real.starts_with(trash))
-        && roots().iter().any(|root| real.starts_with(root))
+        && roots().iter().any(|root| {
+            real.strip_prefix(root).is_ok_and(|inside| {
+                !inside
+                    .iter()
+                    .any(|name| name.as_encoded_bytes().starts_with(b"."))
+            })
+        })
 }
 
 /// `path` when the tools may change it, else the refusal.
@@ -289,6 +296,11 @@ mod tests {
         assert!(reachable(&std::env::temp_dir().join("new/deeper")));
         assert!(!reachable(Path::new("/etc/passwd")));
         assert!(!reachable(Path::new("/usr/../etc")));
+        let home = crate::window::home();
+        assert!(!reachable(
+            &home.join(".local/share/applications/x.desktop")
+        ));
+        assert!(!reachable(&home.join(".bashrc")));
         assert!(movable(Path::new("/")).is_err());
         assert!(movable(&crate::window::home()).is_err());
         assert!(movable(&std::env::temp_dir()).is_err());
