@@ -250,22 +250,28 @@ changes `src/tools/`. **Input:** a debug build, and Malaysia's checkout beside
 Fushi's with its compositor built. **Output:** each call's JSON result.
 
 1. Make a scratch folder `$S` with `home/`, `run/` (mode 700) and `out/`.
-2. Enter `env -u DISPLAY -u WAYLAND_DISPLAY -u AT_SPI_BUS_ADDRESS
-   XDG_RUNTIME_DIR=$S/run nix develop ../malaysia -c dbus-run-session -- bash`.
-   The session bus is a new one, and nothing it starts (at-spi, portals,
-   PipeWire) writes into the real `/run/user/$UID`.
-3. In it, point everything at `$S`. Set `HOME=$S/home` and
-   `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` under it. Set
-   `MALAYSIA_DATA_DIR`, `MALAYSIA_CONFIG_DIR` and
-   `DBUS_SYSTEM_BUS_ADDRESS=unix:path=$S/none`, so nothing reaches logind or
-   UDisks2. Unset `CHROME_DESKTOP`.
-4. Start the compositor nested:
+2. Enter the nested session with everything already pointed at `$S`:
+
+   ```sh
+   env -u DISPLAY -u WAYLAND_DISPLAY -u AT_SPI_BUS_ADDRESS -u CHROME_DESKTOP \
+     nix develop ../malaysia -c env XDG_RUNTIME_DIR=$S/run HOME=$S/home \
+     XDG_DATA_HOME=$S/home/.local/share XDG_CONFIG_HOME=$S/home/.config \
+     XDG_CACHE_HOME=$S/home/.cache MALAYSIA_DATA_DIR=$S/home/.local/share/malaysia \
+     MALAYSIA_CONFIG_DIR=$S/home/.config/malaysia \
+     DBUS_SYSTEM_BUS_ADDRESS=unix:path=$S/none dbus-run-session -- bash
+   ```
+
+   The bus daemon hands this environment to every service it starts
+   (`malaysia-prefsd`, at-spi, portals), so none of them writes into the
+   real home or `/run/user/$UID`. The system bus is a missing socket, so
+   nothing reaches logind or UDisks2.
+3. Start the compositor nested:
    `WAYLAND_DISPLAY=/run/user/$UID/wayland-1 ../malaysia/target/debug/malaysia-compositor >$S/out/compositor.log 2>&1 &`.
    Take its socket from the log line `listening socket=`, and export it as
    `WAYLAND_DISPLAY`.
-5. Start `./target/debug/fushi --gapplication-service &`. It owns
+4. Start `./target/debug/fushi --gapplication-service &`. It owns
    `org.malaysia.Fushi.Tools` before any window opens.
-6. Call the tools, for example:
+5. Call the tools, for example:
 
    ```sh
    busctl --user call org.malaysia.Fushi.Tools /org/malaysia/Fushi/Tools org.malaysia.Tools1 ListTools
@@ -274,4 +280,6 @@ Fushi's with its compositor built. **Output:** each call's JSON result.
 
    Every path stays inside `$S/home`. `empty_trash` only shows the alert;
    `grim` on the nested socket shows it.
-7. Stop Fushi and the compositor by their PIDs, and remove `$S`.
+6. Stop Fushi and the compositor by their PIDs. A service the bus started
+   can outlive it: find it with `pgrep -af malaysia-` and stop it by its PID.
+   Then remove `$S`.
