@@ -329,7 +329,7 @@ Trigger: `ax act wid:<id> 0.0.0.11 AXShowAlternateUI` on the «Ubicaciones» (Lo
 - Collapse: in the first frame every row label vanishes; only the icons slide up under the header, and the section below slides up 192 pt behind the last row.
 - **The chevron does not rotate**: it flips between "v" and ">" in the first frame of the motion. On expand it then slides 17 pt left with the rows on the same curve (ease-out over 200 ms), because the always-shown scroll bar appears and narrows the outline; with overlay scroll bars it would not move (not tested: a system setting).
 - Revealing and hiding the chevron with the alternate UI is one frame, no fade. `AXPress` brightens it for 70–80 ms (peak luma 199–208 instead of 162): the pressed look, not the motion.
-- [animations.md](animations.md#sidebar) gave the collapse ≈ 182 ms; that capture lost the tail behind the header. Strips: [micro-section-expand.png](../reference/finder-behavior/micro-section-expand.png), [micro-section-collapse.png](../reference/finder-behavior/micro-section-collapse.png), [micro-section-chevron.png](../reference/finder-behavior/micro-section-chevron.png) (zoom 4).
+- Strips: [micro-section-expand.png](../reference/finder-behavior/micro-section-expand.png), [micro-section-collapse.png](../reference/finder-behavior/micro-section-collapse.png), [micro-section-chevron.png](../reference/finder-behavior/micro-section-chevron.png) (zoom 4).
 
 ### Compared with BarrierKit
 

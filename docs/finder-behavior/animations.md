@@ -154,14 +154,13 @@ Capture rate: 180 fps (5.0–6.2 ms between frames during motion; 11 ms in the f
 | Open a folder (`AXOpen`) | selection, path bar, then content and title | none (no zoom, no fade) | 2 steps, 24 ms apart |
 | Sidebar row selection | sidebar highlight, content, title | none, same frame | instant |
 | Sidebar section header, alternate UI | disclosure chevron appears | none | instant |
-| Sidebar section expand | rows slide down out of the header | slide, ease-out | ≈ 190 ms |
-| Sidebar section collapse | rows slide up under the header | slide, ease-out | ≈ 180 ms (155 ms visible) |
+| Sidebar section expand and collapse | rows slide out of and under the header | [micro-animations.md §6](micro-animations.md#6-sidebar) | [micro-animations.md §6](micro-animations.md#6-sidebar) |
 | Icon selection change | old highlight off, new on | none, same frame | instant |
 | Share / Edit Tags enable on selection | toolbar glyphs | none, same frame as the selection | instant |
 | New or removed file, icon view | item appears or vanishes; sorted view reflows | none | instant, 350–500 ms after the file-system change |
 | New file, list view | rows below slide down one row (20 pt) | slide, ease-in-out | ≈ 210 ms motion, 222 ms span |
 | Removed file, list view | name vanishes, rows below slide up over the row | slide, ease-in-out | ≈ 215 ms motion, 232 ms span |
-| Window shrinks past an overflow width | items vanish; overflow button morphs in | glass morph and glyph scale-up | ≈ 230 ms |
+| Window shrinks past an overflow width | items vanish; overflow button morphs in | [micro-animations.md §5](micro-animations.md#5-overflow-button-while-the-window-narrows) | [micro-animations.md §5](micro-animations.md#5-overflow-button-while-the-window-narrows) |
 | Window grows back | items return, overflow button leaves | none | instant |
 | Window grows past the search width | button becomes a field | field instant; a small trailing magnifier fades out | ≈ 60 ms |
 
@@ -185,8 +184,7 @@ Capture rate: 180 fps (5.0–6.2 ms between frames during motion; 11 ms in the f
 
 - Selecting «Aplicaciones» (Applications) through `AXSelectedRows` moves the highlight, the title and the content in one frame. App icons fill in about 170 ms later (`side1`).
 - `AXShowAlternateUI` on the «Etiquetas» (Tags) header adds an `AXDisclosureTriangle` (`NSOutlineViewShowHideButtonKey`) at the row's right end, 18 × 17 at x=195. Its title is «Mostrar» (Show) while collapsed and «Ocultar» (Hide) while expanded (AppKit `Common.loctable` "Show"/"Hide"). It appears in one frame.
-- Expand (`exp1`): the chevron disappears at the start. The rows come out from under the header, bottom row first, and slide down 153 px. Motion lasts ≈ 194 ms (first change at 190 ms, settled at 378 ms, 35 frames). It starts at full speed (≈ 1.25 px/ms) and stops softly: CSS `cubic-bezier(0, 0, 0.58, 1)` (ease-out) over 194 ms fits every sample within 1 px (`edge.py`). Frames: [animations-sidebar-expand-frames.png](../reference/finder-behavior/animations-sidebar-expand-frames.png) (184, 212, 239, 267, 295, 323, 350, 378 ms).
-- Collapse (`col1`): the rows slide up under the header. The same ease-out over ≈ 182 ms fits within 1.5 px; the last ≈ 25 ms is hidden behind the header, so pixels stop changing after 155 ms.
+- Expand and collapse: [micro-animations.md §6](micro-animations.md#6-sidebar).
 
 ### Selection
 
@@ -202,7 +200,7 @@ Capture rate: 180 fps (5.0–6.2 ms between frames during motion; 11 ms in the f
 
 ### Toolbar
 
-- Shrinking from 820 to 700 pt (`ovf1`): Keka, Action, Edit Tags and Share vanish and Search moves in the first frame. The overflow capsule first appears merged with the Search capsule, then separates, and its "»" glyph grows from a dot to full size. It settles 232 ms after the resize; the glyph grows over ≈ 160 ms (257 → 418 ms). Frames: [animations-overflow-button-frames.png](../reference/finder-behavior/animations-overflow-button-frames.png) (180, 219, 257, 313, 368, 418 ms).
+- Shrinking from 820 to 700 pt: [micro-animations.md §5](micro-animations.md#5-overflow-button-while-the-window-narrows).
 - Growing from 700 to 820 pt (`ovf2`): the items return and the overflow button goes in one frame.
 - Growing from 1160 to 1200 pt (`srch1`): the search button becomes the field in one frame. A small magnifier at the field's trailing end fades out over ≈ 60 ms.
 - Group button (`grp1`): while its menu is open the button shows a lighter filled capsule; it returns in one frame when the menu closes.
