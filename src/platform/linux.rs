@@ -311,6 +311,7 @@ pub fn add_icon_waker(waker: Weak<bk::platform::WakeHandle>) {
 
 /// Forgets the thumbnails asked or made of `paths`, so the next ask makes them again from the changed files.
 pub fn forget_thumbnails(paths: &[PathBuf]) {
+    let paths: HashSet<&PathBuf> = paths.iter().collect();
     lock(&ASKED).retain(|(path, _)| !paths.contains(path));
     lock(&READY).retain(|(path, _), _| !paths.contains(path));
 }

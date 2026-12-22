@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::Metadata;
 use std::hash::Hash;
 use std::os::unix::fs::MetadataExt;
@@ -381,20 +381,20 @@ fn forget_changed_icons() {
         return;
     }
     platform::forget_thumbnails(&restyled);
+    // A relist after a checkout restyles thousands of paths: sets keep the retains linear.
+    let restyled: HashSet<&PathBuf> = restyled.iter().collect();
+    let changed: HashSet<&Key> = changed.iter().collect();
     PICTURES.with(|pictures| {
         pictures
             .borrow_mut()
             .icons
-            .retain(|((path, pixels), _), _| {
-                !restyled.contains(path) && !changed.contains(&(path.clone(), *pixels))
-            })
+            .retain(|(key, _), _| !restyled.contains(&key.0) && !changed.contains(key))
     });
     CACHE.with(|cache| {
-        let icons = &mut cache.borrow_mut().icons;
-        for key in changed {
-            icons.remove(&key);
-        }
-        icons.retain(|(path, _), _| !restyled.contains(path));
+        cache
+            .borrow_mut()
+            .icons
+            .retain(|key, _| !restyled.contains(&key.0) && !changed.contains(key));
     });
     THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
 }
