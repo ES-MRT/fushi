@@ -61,7 +61,7 @@ specs.
 | 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; no burning; Services: Set Desktop Picture |
 | 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
-| 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve 28 tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
+| 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve the tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -521,8 +521,8 @@ thumbnail.
 
 - **Nautilus** serves all three. `ShowItems` opens the parent with the file
   selected ([N-fdo-dbus], [N-fdo-xml]). It adds an `OpenLocations` property and
-  `org.gnome.Nautilus.FileOperations2` (`CopyURIs`, `TrashURIs`, `Undo`…) for
-  GNOME's own shell ([N-ops2]).
+  `org.gnome.Nautilus.FileOperations2` for GNOME's own shell
+  ([§16](#16-tools-for-ai-clients)).
 - **Dolphin** queues for the name (`QueueService`) ([D-dbus]).
 - **Thunar** serves it too ([T-dbus]).
 - **COSMIC** serves it from its applet process and only spawns `cosmic-files`
@@ -917,7 +917,7 @@ single instance) covers both start-up needs.
   `Open` (a second `fushi`, `gapplication launch org.malaysia.Fushi`, a
   `DBusActivatable` launch) opens a window again. Fushi has no Quit, as Finder.
 - **Start without a window.** With `--gapplication-service`, as the unit and
-  both D-Bus service files start it, `run` opens no window until a request
+  the D-Bus service files start it, `run` opens no window until a request
   asks. The unit (`data/fushi.service`) is `WantedBy=graphical-session.target`,
   so an enabled unit starts Fushi with the session.
 - **End.** Stopping the unit or ending the session (`PartOf=`) sends SIGTERM,
