@@ -1122,16 +1122,13 @@ impl Component for FinderWindow {
             let listing = (*sort_order.read(), *show_hidden.read());
             let chosen = views::column_items(&items.read(), &column_path.read(), listing);
             let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
-            // The count runs on a task thread, where a volume that does not answer would hold it for good.
-            parent.filter(|parent| {
-                *mode.read() == ViewMode::Columns && !crate::live::on_any(&silent.read(), parent)
-            })
+            parent.filter(|_| *mode.read() == ViewMode::Columns)
         });
-        let deeper_count = use_task(
-            (deeper_folder.read().clone(), *show_hidden.read()),
-            None,
-            |(folder, hidden)| Some(folder::names(&folder?, hidden).ok()?.len()),
-        );
+        // The column already listed the folder: its count follows that listing, and changes with it.
+        let deeper_count = use_memo(move || {
+            listings.read();
+            views::listed_len(deeper_folder.read().as_deref()?, *show_hidden.read())
+        });
         let column_chain = use_memo(move || {
             listings.read();
             let listing = (*sort_order.read(), *show_hidden.read());

@@ -2349,6 +2349,13 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
     items
 }
 
+/// How many items a disclosed or column folder holds, once its listing landed.
+pub fn listed_len(folder: &Path, show_hidden: bool) -> Option<usize> {
+    lock(&LISTINGS)
+        .get(&(folder.to_path_buf(), show_hidden))
+        .map(|cached| cached.items.len())
+}
+
 /// After a change in a folder on screen: every disclosed or column folder lists again, its old items shown meanwhile.
 pub fn forget_listings() {
     let mut listings = lock(&LISTINGS);
