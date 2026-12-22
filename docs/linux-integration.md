@@ -1034,7 +1034,8 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
      the tags that color folders.
 
    A change goes to the first open window as an Undo step
-   (`window::record_from_thread`), or to the next window that opens.
+   (`window::record_from_thread`), or to the next window that opens, as the
+   window's own does: Compress clears Undo, and Expand and New File leave it.
 6. **Windows** (`src/tools/windows.rs`). Each browser window publishes its
    folder, view, selection and activation. The window the user activated last
    is the frontmost. A tool hands a window a `Command` through the queue that

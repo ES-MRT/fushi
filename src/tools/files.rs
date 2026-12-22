@@ -519,6 +519,12 @@ pub fn compress(args: &Args) -> Reply {
         |n| window::archive_name(&name, whole, n),
         |archive| crate::zip::compress(&paths, archive, &|_| true),
     )?;
+    // As the window's Compress, which leaves Undo with nothing to undo.
+    record(
+        "compress",
+        &paths[0],
+        vec![Change::Created(archive.clone())],
+    );
     Ok(json!({ "archive": archive }))
 }
 
