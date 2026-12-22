@@ -35,6 +35,9 @@ cargo run --release
 `flake.nix` builds `packages.<system>.default`: the binary, the desktop entry,
 the D-Bus services, the user unit, the icons and the metainfo, with
 `/usr/bin/fushi` replaced by the store path.
+It builds with [crane](https://crane.dev) in two derivations, the
+dependencies and then Fushi, so a change to Fushi's code does not rebuild the
+dependencies.
 
 1. Build it: `nix build github:ES-MRT/fushi`.
 2. To install it, add the flake as an input of your system and pass the

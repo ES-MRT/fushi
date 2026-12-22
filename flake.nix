@@ -3,10 +3,12 @@
   inputs.barrierkit = {
     url = "github:ES-MRT/barrierkit/b68aaef3fe6dc156b8bb9513684c000dcb69d123";
     inputs.nixpkgs.follows = "nixpkgs";
+    inputs.crane.follows = "crane";
   };
+  inputs.crane.url = "github:ipetkov/crane";
 
   outputs =
-    { self, nixpkgs, barrierkit }:
+    { self, nixpkgs, barrierkit, crane }:
     let
       forAllSystems = nixpkgs.lib.genAttrs [
         "aarch64-linux"
@@ -18,9 +20,8 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-        in
-        {
-          default = pkgs.rustPlatform.buildRustPackage {
+          craneLib = crane.mkLib pkgs;
+          commonArgs = {
             pname = "fushi";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
@@ -34,10 +35,9 @@
                 ./data
               ];
             };
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              allowBuiltinFetchGit = true;
-            };
+            strictDeps = true;
+            doCheck = false;
+            NIX_OUTPATH_USED_AS_RANDOM_SEED = "fushi";
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.rustPlatform.bindgenHook
@@ -51,7 +51,13 @@
               wayland
             ];
             SKIA_BINARIES_URL = "file://${barrierkit.packages.${system}.skia-binaries}/skia-binaries.tar.gz";
-            doCheck = false;
+          };
+        in
+        {
+          default = craneLib.buildPackage (commonArgs // {
+            cargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
+              buildPhaseCargoCommand = "cargoWithProfile build --locked";
+            });
             postInstall = ''
               install -Dm644 data/org.malaysia.Fushi.desktop -t $out/share/applications
               install -Dm644 data/org.malaysia.Fushi.service data/org.freedesktop.FileManager1.service data/org.malaysia.Fushi.Tools.service -t $out/share/dbus-1/services
@@ -73,7 +79,7 @@
                 ]
               } $out/bin/fushi
             '';
-          };
+          });
         }
       );
     };
