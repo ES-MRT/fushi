@@ -332,6 +332,13 @@ mod tests {
             assert!(readonly || tool["annotations"]["destructiveHint"].is_boolean());
             let called: Value = serde_json::from_str(&call(name, "[]")).unwrap();
             assert_eq!(called["isError"], true);
+            // A tool with required arguments fails on the first one missing, which proves `run` knows its name.
+            if tool["inputSchema"]["required"].is_array() {
+                let Err(Failure(missing)) = run(name, &Args(Default::default())) else {
+                    panic!("{name} ran with no arguments");
+                };
+                assert_ne!(missing, message("unknown-tool").0, "{name}");
+            }
         }
         let unknown: Value = serde_json::from_str(&call("format_disk", "{}")).unwrap();
         assert_eq!(unknown["isError"], true);
