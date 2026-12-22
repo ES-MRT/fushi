@@ -60,19 +60,9 @@ Ranked by how often a Finder user meets the gap. Each lists only what is still m
 
 The sweep's bug log (Inputs) lists the rest, with owners; the rows it contradicts cite it.
 
-
-### For the owner's NixOS machine
-
-Effects the test box cannot run because it has no system bus and no UDisks2 (fushi-linux, 2026-11-30). Each needs a disk image or a USB stick with two partitions, mounted by UDisks2:
-
-1. File ▸ Eject (⌘E) on one volume: the N202/N203 alert, Expulsar todo / Expulsar / Cancelar (0650fd2).
-2. ⌃⌘E: only that volume unmounts, the drive stays on.
-3. ⌥⌘E: both volumes unmount and the drive powers off or ejects.
-4. The sidebar ⏏ on a two-volume disk asks as ⌘E does.
-
 ## Part A. Menu bar commands, keyboard shortcuts, `defaults` keys and the Settings window
 
-Fushi status is as of `1835ad0`, read from the committed code, with BarrierKit at `origin/main` `9c0e6dcb`. Shortcuts use the US layout of `MenuBar.nib`; `docs/finder-menus.md` lists the Spanish-ISO glyphs this Mac shows (⌘[ → ⌘Ñ and so on), titles, kinds and geometry. This file does not repeat that detail.
+Shortcuts use the US layout of `MenuBar.nib`; `docs/finder-menus.md` lists the Spanish-ISO glyphs this Mac shows (⌘[ → ⌘Ñ and so on), titles, kinds and geometry. This file does not repeat that detail.
 
 Short source names:
 
@@ -82,7 +72,6 @@ Short source names:
 - **bin** = `strings -a Finder.app/Contents/MacOS/Finder` on macOS 27.2 (the key name is in the binary; behaviour not tested). **cache** = the name is in the dyld shared cache (`/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/`), so AppKit or DesktopServices still reference it.
 - **mths** = mathiasbynens/dotfiles `.macos` (https://mths.be/macos). **mdc** = https://macos-defaults.com (tested there up to Sonoma).
 - **LI §n** = `docs/linux-integration.md` section n.
-- Status words: **done**, **partial**, **missing**, **omit** (Apple-only, left out by AGENTS.md rule 6).
 
 ### A1. Menu bar commands and shortcuts
 

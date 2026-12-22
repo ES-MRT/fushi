@@ -171,6 +171,10 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
      button, and File ▸ Eject (Ctrl+E) with the drive itself selected, unmount
      it; with a file of it open in another app, the busy alert offers Force
      Eject. An `sshfs` mount in home shows as a connected server and ejects.
+     On a disk image or USB stick with two partitions mounted by UDisks2,
+     Ctrl+E on one volume asks Eject All / Eject / Cancel, as the sidebar's
+     eject button does; Ctrl+Super+E unmounts only that volume and leaves the
+     drive on; Alt+Ctrl+E unmounts both and powers the drive off.
    - [ ] **Tags.** Tag a file with a color dot of its context menu (or File ▸
      a color dot under KDE's Global Menu or Malaysia); the dot shows, the sidebar's Tags row lists it, and
      Dolphin shows the same tag (`user.xdg.tags`).
