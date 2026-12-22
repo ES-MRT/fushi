@@ -256,7 +256,8 @@ Fushi's with its compositor built. **Output:** each call's JSON result.
    env -u DISPLAY -u WAYLAND_DISPLAY -u AT_SPI_BUS_ADDRESS -u CHROME_DESKTOP \
      nix develop ../malaysia -c env XDG_RUNTIME_DIR=$S/run HOME=$S/home \
      XDG_DATA_HOME=$S/home/.local/share XDG_CONFIG_HOME=$S/home/.config \
-     XDG_CACHE_HOME=$S/home/.cache MALAYSIA_DATA_DIR=$S/home/.local/share/malaysia \
+     XDG_CACHE_HOME=$S/home/.cache XDG_STATE_HOME=$S/home/.local/state \
+     MALAYSIA_DATA_DIR=$S/home/.local/share/malaysia \
      MALAYSIA_CONFIG_DIR=$S/home/.config/malaysia \
      DBUS_SYSTEM_BUS_ADDRESS=unix:path=$S/none dbus-run-session -- bash
    ```
@@ -281,5 +282,5 @@ Fushi's with its compositor built. **Output:** each call's JSON result.
    Every path stays inside `$S/home`. `empty_trash` only shows the alert;
    `grim` on the nested socket shows it.
 6. Stop Fushi and the compositor by their PIDs. A service the bus started
-   can outlive it: find it with `pgrep -af malaysia-` and stop it by its PID.
-   Then remove `$S`.
+   outlives it: stop by PID each process whose `/proc/<pid>/environ` holds
+   this bus's `DBUS_SESSION_BUS_ADDRESS`. Then remove `$S`.
