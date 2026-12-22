@@ -102,7 +102,7 @@ pub fn list_folder(args: &Args) -> Reply {
     let items = folder::list(folder_at(&path)?, args.flag("show_hidden"))?;
     let offset = args.number("offset").unwrap_or(0) as usize;
     let limit = args.number("limit").unwrap_or(PAGE).clamp(1, MOST) as usize;
-    let next = (offset + limit < items.len()).then_some(offset + limit);
+    let next = Some(offset.saturating_add(limit)).filter(|next| *next < items.len());
     Ok(json!({
         "path": path,
         "total": items.len(),
