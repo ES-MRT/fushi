@@ -713,14 +713,15 @@ pub fn icon(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
 /// A launcher's Icon Composer document, `icons/hicolor/scalable/apps/<Icon>.icon` in the data dirs, which BK draws in
 /// the icon style as the Dock does; looked up once per launcher.
 pub fn app_icon_document(path: &Path) -> Option<PathBuf> {
-    static FOUND: Mutex<Vec<(PathBuf, Option<PathBuf>)>> = Mutex::new(Vec::new());
+    static FOUND: LazyLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> =
+        LazyLock::new(Mutex::default);
     if path
         .extension()
         .is_none_or(|extension| extension != "desktop")
     {
         return None;
     }
-    if let Some((_, found)) = lock(&FOUND).iter().find(|(known, _)| known == path) {
+    if let Some(found) = lock(&FOUND).get(path) {
         return found.clone();
     }
     let name = DesktopEntry::parse(String::new(), path.to_path_buf(), &read_text(path)?, &[])?
@@ -732,7 +733,7 @@ pub fn app_icon_document(path: &Path) -> Option<PathBuf> {
             .map(|dir| dir.join(format!("icons/hicolor/scalable/apps/{name}.icon")))
             .find(|document| document.join("icon.json").is_file())
     });
-    lock(&FOUND).push((path.to_path_buf(), found.clone()));
+    lock(&FOUND).insert(path.to_path_buf(), found.clone());
     found
 }
 
