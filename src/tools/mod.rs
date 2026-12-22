@@ -343,4 +343,28 @@ mod tests {
         let unknown: Value = serde_json::from_str(&call("format_disk", "{}")).unwrap();
         assert_eq!(unknown["isError"], true);
     }
+
+    #[test]
+    fn tools_that_can_run_code_ask_the_person_and_readers_do_not() {
+        let tools: Vec<Value> = serde_json::from_str(&list()).unwrap();
+        let hints = |name: &str| {
+            tools.iter().find(|tool| tool["name"] == name).unwrap()["annotations"].clone()
+        };
+        // Malaysia asks before a tool whose readOnlyHint is not true and whose destructiveHint is not false.
+        let asks = |name: &str| {
+            hints(name)["readOnlyHint"] != true && hints(name)["destructiveHint"] != false
+        };
+        for name in ["new_file", "open", "write_text", "move_to_trash"] {
+            assert!(asks(name), "{name}");
+        }
+        for name in [
+            "read_text",
+            "list_folder",
+            "get_info",
+            "search",
+            "open_with_apps",
+        ] {
+            assert!(!asks(name), "{name}");
+        }
+    }
 }

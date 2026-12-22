@@ -274,7 +274,7 @@
         "additionalProperties": false
       },
       "outputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false }
     },
     {
       "name": "write_text",
@@ -451,7 +451,7 @@
         "properties": { "opened": { "type": "array", "items": { "type": "string" } } },
         "required": ["opened"]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true }
     },
     {
       "name": "open_with_apps",

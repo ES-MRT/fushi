@@ -616,10 +616,11 @@ Keep Both, Skip or Stop with "Apply to All".
 - **Reference FMs.** Nautilus monitors each open folder through GIO
   ([N-monitor]). COSMIC uses `notify-debouncer-full` ([C-cargo], [C-app]).
 - **Fushi.** `platform::watch` (`src/platform/inotify.rs`; kqueue on macOS)
-  watches the folders a window shows: the current one, expanded list rows and
-  open columns (`src/live.rs`). A burst of 100 ms (`src/platform/burst.rs`)
-  lists them again; under steady changes each burst lasts twice the last, up
-  to 2 s. It also watches GTK's settings folders, so an icon theme
+  watches the folders a window shows: the current one, expanded list rows,
+  open columns and the split's other pane (`src/live.rs`). A burst of 100 ms
+  (`src/platform/burst.rs`) lists again only the folders that changed and
+  their parents, whose rows show their dates (`live::stale_after`); under
+  steady changes each burst lasts twice the last, up to 2 s. It also watches GTK's settings folders, so an icon theme
   change shows at once. Mount changes come from `poll` on mountinfo
   (section 1). `user-dirs.dirs`, the bookmarks file, `mimeapps.list`,
   `Trash/info` and `recently-used.xbel` are not watched.
@@ -1004,7 +1005,10 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
    set `readOnlyHint`; the others set `destructiveHint`. Malaysia's aggregator
    asks the person before each call of a destructive tool. `empty_trash` sets
    it to false: the call deletes nothing, so the person sees only Fushi's
-   alert. The catalog also holds the messages a failed call answers with.
+   alert. `new_file` and `open` set it to true although they replace nothing:
+   a new `.desktop` file on the Desktop, once opened, runs any command, so
+   the person allows each call. The catalog also holds the messages a failed
+   call answers with.
 3. **Calls.** `src/tools/mod.rs` reads the arguments and answers the result.
    Each call runs on a pool thread (`blocking::unblock`), so a long copy does
    not hold the bus. It answers once the operation ends, never as a stream.
