@@ -263,17 +263,24 @@ pub fn use_listing<K>(
 where
     K: Clone + PartialEq + Send + 'static,
 {
+    let shown = use_hook(|| Rc::new(RefCell::new(None::<(PathBuf, bool)>)));
     use_requests((key, tagged), None, move |(key, tagged), answer| {
         let Some((path, hidden, _)) = key else {
+            shown.replace(None);
             return answer.publish(None);
         };
+        // A folder listed again after a change keeps its filled items until the new ones are filled: its sizes and
+        // dates do not blank, and a list sorted by them does not jump.
+        let again = shown.replace(Some((path.clone(), hidden))) == Some((path.clone(), hidden));
         pool::run(priority, move || {
             if !answer.wanted() {
                 return;
             }
             let named = folder::names(&path, hidden).unwrap_or_default();
-            let shown = named.iter().map(|(item, _)| item.clone()).collect();
-            answer.publish(Some((path.clone(), hidden, shown)));
+            if !again {
+                let names = named.iter().map(|(item, _)| item.clone()).collect();
+                answer.publish(Some((path.clone(), hidden, names)));
+            }
             let still = answer.clone();
             let wanted: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || still.wanted());
             let fill =
