@@ -18,7 +18,9 @@ mod udisks;
 // Pure freedesktop parsers: they build on Linux and in the tests of every OS.
 #[cfg(any(target_os = "linux", test))]
 mod desktop_entry;
+// macOS builds it only for its tests, which use part of its layouts.
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod frames;
 #[cfg(any(target_os = "linux", test))]
 mod gvfs;

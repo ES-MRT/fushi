@@ -3672,18 +3672,14 @@ mod tests {
         assert_eq!(kind_group(&item("archivo.zip", false, 1, 1)), 8);
         let folder = std::env::temp_dir().join(format!("fushi-kind-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        for (name, bytes, group) in [
-            ("grande.bin", &[0u8, 1, 2, 255][..], 8),
-            // An extensionless text file is text only where its content is read: Linux, in `platform::linux`'s tests.
-        ] {
-            let path = folder.join(name);
-            fs::write(&path, bytes).unwrap();
-            let file = Item::from(ItemData {
-                path,
-                ..(*item(name, false, 1, 1)).clone()
-            });
-            assert_eq!(kind_group(&file), group);
-        }
+        // An extensionless text file is text only where its content is read: Linux, in `platform::linux`'s tests.
+        let path = folder.join("grande.bin");
+        fs::write(&path, [0u8, 1, 2, 255]).unwrap();
+        let file = Item::from(ItemData {
+            path,
+            ..(*item("grande.bin", false, 1, 1)).clone()
+        });
+        assert_eq!(kind_group(&file), 8);
         fs::remove_dir_all(folder).unwrap();
     }
 

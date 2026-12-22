@@ -5580,6 +5580,26 @@ fn recent_folder_items(folders: &[PathBuf]) -> Vec<MenuItem> {
         .collect()
 }
 
+// Finder's window is AppKit's white `windowBackgroundColor`, not SwiftUI's gray: where the two differ (light) it
+// takes the content color, which the sidebar's glass reads too; over a backdrop and in dark it keeps the kit's.
+pub(crate) fn window_surface() -> ShapeStyle {
+    let palette = Palette::current();
+    match palette.content_background != palette.window_background {
+        true => ShapeStyle::Role(Role::ContentBackground),
+        false => ShapeStyle::Role(Role::WindowBackground),
+    }
+}
+
+fn finder_window(kit: StateValue<ShapeStyle>) -> StateValue<ShapeStyle> {
+    let palette = Palette::current();
+    match kit == StateValue::new(ShapeStyle::WindowBackground)
+        && palette.content_background != palette.window_background
+    {
+        true => StateValue::new(ShapeStyle::Role(Role::ContentBackground)),
+        false => kit,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5839,25 +5859,5 @@ mod tests {
             )]
         );
         fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-// Finder's window is AppKit's white `windowBackgroundColor`, not SwiftUI's gray: where the two differ (light) it
-// takes the content color, which the sidebar's glass reads too; over a backdrop and in dark it keeps the kit's.
-pub(crate) fn window_surface() -> ShapeStyle {
-    let palette = Palette::current();
-    match palette.content_background != palette.window_background {
-        true => ShapeStyle::Role(Role::ContentBackground),
-        false => ShapeStyle::Role(Role::WindowBackground),
-    }
-}
-
-fn finder_window(kit: StateValue<ShapeStyle>) -> StateValue<ShapeStyle> {
-    let palette = Palette::current();
-    match kit == StateValue::new(ShapeStyle::WindowBackground)
-        && palette.content_background != palette.window_background
-    {
-        true => StateValue::new(ShapeStyle::Role(Role::ContentBackground)),
-        false => kit,
     }
 }
