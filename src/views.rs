@@ -2218,11 +2218,13 @@ pub fn disclose(items: Vec<Item>, expanded: &HashSet<PathBuf>, listing: Listing)
 // Every folder inside `folder`, at any depth: what an Option-click on its triangle opens or closes. A link is not
 // followed, as `z -> /` would walk the whole disk, or a loop forever.
 // It is one user action that needs the whole tree, so it lists as it goes rather than through `listed`.
+// It runs on the UI thread, so it reads names and entry types only, not each item's metadata.
 fn nested_folders(folder: &Path, listing: Listing) -> Vec<PathBuf> {
-    folder::list(folder, listing.1)
+    folder::names(folder, listing.1)
         .unwrap_or_default()
         .into_iter()
-        .filter(|item| is_folder(item) && !item.path.is_symlink())
+        .map(|(item, _)| item)
+        .filter(is_folder)
         .flat_map(|item| {
             let deeper = nested_folders(&item.path, listing);
             std::iter::once(item.path.clone()).chain(deeper)
