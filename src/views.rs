@@ -811,10 +811,7 @@ pub fn sort(items: &mut [Item], order: Option<SortOrder>) {
         SIZE => items.sort_by(|a, b| ordered(size_key(a).cmp(&size_key(b)))),
         KIND => {
             let kinds: Vec<String> = items.iter().map(|item| item.kind.to_lowercase()).collect();
-            let mut order: Vec<usize> = (0..items.len()).collect();
-            order.sort_by(|&a, &b| ordered(kinds[a].cmp(&kinds[b])));
-            let sorted: Vec<Item> = order.iter().map(|&index| items[index].clone()).collect();
-            items.clone_from_slice(&sorted);
+            sort_by_keys(items, &kinds, |a, b| ordered(a.cmp(b)));
         }
         DATE_CREATED | DATE_LAST_OPENED | DATE_ADDED => {
             let dates: Vec<Option<SystemTime>> =
