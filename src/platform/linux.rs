@@ -1570,9 +1570,6 @@ pub fn volumes() -> Vec<Volume> {
     found
 }
 
-/// Unmounts the volume's drive and powers it off or ejects it; `force` unmounts busy file systems too. A busy file
-/// system fails with `ResourceBusy` (UDisks2's `DeviceBusy`). A share UDisks2 does not manage (sshfs, NFS, CIFS)
-/// is unmounted as its owner may: `fusermount3 -u` for FUSE, else `umount`; `force` makes it lazy (`-z`, `-l`).
 /// How many mounted volumes share the volume's drive; a share counts alone.
 pub fn disk_volumes(volume: &Volume) -> usize {
     match volume.id.is_empty() {
@@ -1581,6 +1578,9 @@ pub fn disk_volumes(volume: &Volume) -> usize {
     }
 }
 
+/// Unmounts the volume's drive and powers it off or ejects it; `force` unmounts busy file systems too. A busy file
+/// system fails with `ResourceBusy` (UDisks2's `DeviceBusy`). A share UDisks2 does not manage (sshfs, NFS, CIFS)
+/// is unmounted as its owner may: `fusermount3 -u` for FUSE, else `umount`; `force` makes it lazy (`-z`, `-l`).
 /// `only` unmounts just this file system and leaves the drive on (Finder's Eject Only).
 pub fn eject(volume: &Volume, force: bool, only: bool) -> io::Result<()> {
     if volume.id.is_empty() {
