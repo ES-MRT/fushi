@@ -184,7 +184,8 @@ impl Component for QuickLookPanel {
         });
         let dismiss = use_dismiss_window();
         // QuickLook's thumbnails arrive off the UI thread, and a rotated picture restyles its icon.
-        let _ = icons::use_icon_updates().read();
+        let (arrived, restyled) = icons::use_icon_arrivals();
+        let _ = (arrived.read(), restyled.read());
         // Holding Option turns Finder's Rotate Left into Rotate Right.
         let mut option_held = use_state(|| false);
         // Finder previews the item selected last first (Apple's Mac User Guide, Quick Look); with several, the
@@ -270,6 +271,14 @@ impl Component for QuickLookPanel {
                 .get(index)
                 .and_then(|path| folder::item(path))
                 .map(|item| Rc::new(preview_of(&item)))
+                .inspect(|shown| {
+                    // A thumbnail asked for arrives later: the preview is worked out again then.
+                    if let Preview::Generic | Preview::Movie(_, None) | Preview::Pdf(_, None, _) =
+                        **shown
+                    {
+                        arrived.read();
+                    }
+                })
         });
         // A HEIF picture shows its thumbnail first, then itself at full size, decoded in the sandbox off the UI thread.
         let full_size = use_hook(|| Rc::new(RefCell::new(None::<mpsc::Sender<PathBuf>>)));

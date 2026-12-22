@@ -352,6 +352,13 @@ pub fn restyle(paths: &[PathBuf]) {
 /// restyles one. The count it returns goes up with each restyle, for a window to list its folder again: macOS reports
 /// no attribute change of a folder's items.
 pub fn use_icon_updates() -> State<u64> {
+    let (arrived, restyled) = use_icon_arrivals();
+    arrived.read();
+    restyled
+}
+
+/// As `use_icon_updates`, with the count of thumbnails arrived beside it, for a memo that waits on one; neither is read.
+pub fn use_icon_arrivals() -> (State<u64>, State<u64>) {
     let arrived = use_state(|| THUMBNAILS_ARRIVED.get());
     let since = use_hook(|| RESTYLES.get());
     let restyled = use_state(|| 0);
@@ -367,8 +374,7 @@ pub fn use_icon_updates() -> State<u64> {
         waker
     });
     use_drop(move || waker.invalidate());
-    arrived.read();
-    restyled
+    (arrived, restyled)
 }
 
 fn forget_changed_icons() {
