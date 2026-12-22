@@ -76,30 +76,9 @@ pub fn search(
                 update => apply(update, &mut hand_over),
             }
         }
-        // shortcut: LocalSearch gets the words only and its rows are checked against the criteria here; push the
-        // criteria into the SPARQL when a criteria-only search over a big index shows the cost.
-        if !query.words.is_empty() && !stop.load(Ordering::Relaxed) {
-            let contents = sys::content_matches(&query.words.join(" "), &scope);
-            hand_over(
-                contents
-                    .iter()
-                    .filter_map(|path| folder::found_at(path))
-                    .collect(),
-                Vec::new(),
-            );
-        }
-        if !complete {
-            let named = |path: &Path| name_has_words(path, &query.words);
-            search::walk(&scope, &stop, named, |batch| {
-                hand_over(
-                    batch
-                        .iter()
-                        .filter_map(|path| folder::found_at(path))
-                        .collect(),
-                    Vec::new(),
-                )
-            });
-        }
+        beyond_index(&query, &scope, &stop, !complete, |items| {
+            hand_over(items, Vec::new())
+        });
         if stop.load(Ordering::Relaxed) {
             return;
         }
@@ -139,26 +118,41 @@ pub fn find(query: &search::Query, scope: &Path, limit: usize) -> (Vec<Item>, bo
         .for_each(|item| {
             take(item);
         });
-    if !query.words.is_empty() {
-        sys::content_matches(&query.words.join(" "), scope)
+    let stop = AtomicBool::new(false);
+    beyond_index(query, scope, &stop, walks, |items| {
+        for item in items {
+            if !take(item) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    (found, cut)
+}
+
+/// What the service's index does not answer: LocalSearch's content matches, then, when `walks`, the walk's names
+/// under `scope`, a batch at a time, until `stop`.
+// shortcut: LocalSearch gets the words only and its rows are checked against the criteria by the caller; push the
+// criteria into the SPARQL when a criteria-only search over a big index shows the cost.
+fn beyond_index(
+    query: &search::Query,
+    scope: &Path,
+    stop: &AtomicBool,
+    walks: bool,
+    mut take: impl FnMut(Vec<Item>),
+) {
+    let found = |paths: &[PathBuf]| {
+        paths
             .iter()
             .filter_map(|path| folder::found_at(path))
-            .for_each(|item| {
-                take(item);
-            });
+            .collect()
+    };
+    if !query.words.is_empty() && !stop.load(Ordering::Relaxed) {
+        take(found(&sys::content_matches(&query.words.join(" "), scope)));
     }
     if walks {
-        let stop = AtomicBool::new(false);
         let named = |path: &Path| name_has_words(path, &query.words);
-        search::walk(scope, &stop, named, |batch| {
-            for item in batch.iter().filter_map(|path| folder::found_at(path)) {
-                if !take(item) {
-                    stop.store(true, Ordering::Relaxed);
-                }
-            }
-        });
+        search::walk(scope, stop, named, |batch| take(found(&batch)));
     }
-    (found, cut)
 }
 
 // An update as new items and gone paths: a changed item is gone and new, so it is read again and checked again.
