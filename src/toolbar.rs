@@ -501,7 +501,7 @@ fn view_menu(mode: ViewMode, on_action: Callback<String, ()>) -> MenuButton {
         .on_activate(on_action)
 }
 
-// Finder's Group menu (docs/finder-window.md, "Group menu").
+// Finder's Group menu (docs/finder-behavior/toolbar-buttons.md §3).
 pub const GROUP_NONE: &str = "group-none";
 
 /// The Group By items; `keyed` (the menu bar's View ▸ Group By) shows Finder's shortcuts.
