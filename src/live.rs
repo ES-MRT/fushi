@@ -27,23 +27,35 @@ thread_local! {
     static SILENT: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A count that goes up each time one of `folders` changes, a burst at a time; the watch follows `folders`.
-pub fn use_folder_changes(folders: Vec<PathBuf>) -> State<u64> {
+/// A count that goes up each time one of `folders` changes, a burst at a time, and the folders that changed since
+/// they were last taken; the watch follows `folders`.
+pub fn use_folder_changes(folders: Vec<PathBuf>) -> (State<u64>, Arc<Mutex<Vec<PathBuf>>>) {
     let publisher = use_hook(|| Rc::new(RefCell::new(None::<Arc<Publisher<u64>>>)));
     let slot = publisher.clone();
     let changes = use_published(0, move |sender| *slot.borrow_mut() = Some(Arc::new(sender)));
     let count = use_hook(|| Arc::new(AtomicU64::new(0)));
+    // Kept until taken: the count publishes only its newest value, so two bursts before a render lose none.
+    let changed = use_hook(|| Arc::new(Mutex::new(Vec::<PathBuf>::new())));
     let watching = use_hook(|| Rc::new(RefCell::new((Vec::new(), None::<Watcher>))));
     if watching.borrow().0 != folders {
-        let (sender, count) = (publisher.borrow().clone(), count.clone());
-        let watcher = platform::watch(folders.clone(), move |_| {
+        let (sender, count, pending) = (publisher.borrow().clone(), count.clone(), changed.clone());
+        let watcher = platform::watch(folders.clone(), move |folders| {
+            lock(&pending).extend(folders);
             if let Some(sender) = &sender {
                 sender.send(count.fetch_add(1, Ordering::Relaxed) + 1);
             }
         });
         *watching.borrow_mut() = (folders, watcher.ok());
     }
-    changes
+    (changes, changed)
+}
+
+/// Whether `folder` lists again after `changed` changed: its own entries, or the row of a disclosed folder in it,
+/// whose date and size live in `folder`'s listing.
+pub fn stale_after(changed: &[PathBuf], folder: &Path) -> bool {
+    changed
+        .iter()
+        .any(|changed| changed == folder || changed.parent() == Some(folder))
 }
 
 /// The volumes, kept current by `platform::watch_volumes` while the component lives: a disk that comes or goes shows.
@@ -503,6 +515,17 @@ mod tests {
         if path == Path::new(DEAD) {
             std::thread::sleep(Duration::from_secs(3600));
         }
+    }
+
+    #[test]
+    fn a_change_lists_again_its_folder_and_the_parent_that_shows_its_row() {
+        let changed = [PathBuf::from("/lab/a/b")];
+        assert!(stale_after(&changed, Path::new("/lab/a/b")));
+        assert!(stale_after(&changed, Path::new("/lab/a")));
+        assert!(!stale_after(&changed, Path::new("/lab")));
+        assert!(!stale_after(&changed, Path::new("/lab/a/b/c")));
+        assert!(!stale_after(&changed, Path::new("/lab/other")));
+        assert!(!stale_after(&[], Path::new("/lab/a")));
     }
 
     #[test]

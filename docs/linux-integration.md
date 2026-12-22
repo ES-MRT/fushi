@@ -620,10 +620,11 @@ Keep Both, Skip or Stop with "Apply to All".
   open columns and the split's other pane (`src/live.rs`). A burst of 100 ms
   (`src/platform/burst.rs`) lists again only the folders that changed and
   their parents, whose rows show their dates (`live::stale_after`); under
-  steady changes each burst lasts twice the last, up to 2 s. It also watches GTK's settings folders, so an icon theme
-  change shows at once. Mount changes come from `poll` on mountinfo
-  (section 1). `user-dirs.dirs`, the bookmarks file, `mimeapps.list`,
-  `Trash/info` and `recently-used.xbel` are not watched.
+  steady changes each burst lasts twice the last, up to 2 s. It also
+  watches GTK's settings folders, so an icon theme change shows at once.
+  Mount changes come from `poll` on mountinfo (section 1).
+  `user-dirs.dirs`, the bookmarks file, `mimeapps.list`, `Trash/info` and
+  `recently-used.xbel` are not watched.
 
 ## 8. Tags and comments
 

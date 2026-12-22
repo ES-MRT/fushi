@@ -299,6 +299,8 @@ impl Component for FinderWindow {
         });
         let icon_size = use_state(|| CollectionViewStyle::tengen().icon_size);
         let revision = use_state(|| 0u64);
+        // Each pane's own count of the changes other apps made in its folder (`live::stale_after`).
+        let (relisted, other_relisted) = (use_state(|| 0u64), use_state(|| 0u64));
         // Split View, a Linux extra (docs/split-view.md): the window's state is the active pane's; the other pane keeps
         // its folder, selection and look here, and the two trade places when the other one becomes active.
         let split_view = use_app_storage("split", Split::default());
@@ -431,8 +433,10 @@ impl Component for FinderWindow {
         let extensions = preferences.read().show_all_extensions;
         platform::show_all_extensions(extensions);
         let listed = crate::live::use_listing(
-            unsilent(&shown_place)
-                .map(|path| (path, *show_hidden.read(), (extensions, listed_revision))),
+            unsilent(&shown_place).map(|path| {
+                let changed = (extensions, listed_revision, *relisted.read());
+                (path, *show_hidden.read(), changed)
+            }),
             all_tags,
             Priority::Visible,
         );
@@ -462,11 +466,26 @@ impl Component for FinderWindow {
                         .is_none_or(|(at, shown, _)| at != path || *shown != hidden)
             })
         });
+        // The settings the listing reads, alone: a change in another one does not sort the folder again.
+        let listed_preferences = use_memo(move || {
+            let all = preferences.read();
+            Preferences {
+                show_all_extensions: all.show_all_extensions,
+                folders_on_top: all.folders_on_top,
+                desktop_folders_on_top: all.desktop_folders_on_top,
+                desktop_hard_disks: all.desktop_hard_disks,
+                desktop_external_disks: all.desktop_external_disks,
+                desktop_removable_media: all.desktop_removable_media,
+                desktop_servers: all.desktop_servers,
+                tags: all.tags.clone(),
+                ..Preferences::default()
+            }
+        });
         let listing = use_memo(move || {
             revision.read();
             silent.read();
             // Names follow «Mostrar extensiones…»: set before listing, so a change lists again.
-            platform::show_all_extensions(preferences.read().show_all_extensions);
+            platform::show_all_extensions(listed_preferences.read().show_all_extensions);
             let folder = history.read().current().clone();
             let searching = !query.read().is_empty()
                 || !criteria.read().is_empty()
@@ -497,7 +516,7 @@ impl Component for FinderWindow {
                     .collect()
             } else if folder == Location::AllTags {
                 // Settings ▸ Tags' order stands, as Finder lists the tags.
-                return tag_items(&preferences.read(), &known_tags.read());
+                return tag_items(&listed_preferences.read(), &known_tags.read());
             } else if folder == Location::Applications {
                 // Finder names an app without its `.app`; an app's name here is its entry's, so it sorts by that.
                 applications
@@ -543,14 +562,14 @@ impl Component for FinderWindow {
             }
             let by_name = order.is_none_or(|order| order.column == views::NAME);
             let folders_on_top = match desktop {
-                true => preferences.read().desktop_folders_on_top,
-                false => preferences.read().folders_on_top,
+                true => listed_preferences.read().desktop_folders_on_top,
+                false => listed_preferences.read().folders_on_top,
             };
             if folders_on_top && by_name {
                 items.sort_by_key(|item| !item.is_dir);
             }
             if desktop {
-                let preferences = preferences.read();
+                let preferences = listed_preferences.read();
                 let shown = volumes.read();
                 let root = Path::new("/");
                 // Finder's startup disk is a hard disk; without UDisks2 no mount lists the root, so it comes first.
@@ -586,7 +605,7 @@ impl Component for FinderWindow {
         listings.read();
         use_side_effect(move || {
             revision.read();
-            views::forget_listings();
+            views::forget_listings(|_| true);
         });
         let items = use_memo(move || {
             listings.read();
@@ -605,7 +624,8 @@ impl Component for FinderWindow {
                 (*sort_order.read(), *show_hidden.read()),
             ))
         });
-        let shown_details = crate::live::use_shown_details(&items.read(), *revision.read());
+        let shown_details =
+            crate::live::use_shown_details(&items.read(), *revision.read() + *relisted.read());
         // The browser's path is indexes: a new listing finds the chosen items again by path, as Finder keeps its
         // columns open while their folders change.
         let column_chosen = use_state(Vec::<PathBuf>::new);
@@ -749,7 +769,13 @@ impl Component for FinderWindow {
         let other_listed = crate::live::use_listing(
             unsilent(other_history.read().current())
                 .filter(|_| other_shown)
-                .map(|path| (path, *show_hidden.read(), listed_revision)),
+                .map(|path| {
+                    (
+                        path,
+                        *show_hidden.read(),
+                        (listed_revision, *other_relisted.read()),
+                    )
+                }),
             other_all_tags,
             Priority::Background,
         );
@@ -762,7 +788,10 @@ impl Component for FinderWindow {
             views::sort(&mut items, other_view.read().sort_order());
             Rc::new(items)
         });
-        let other_details = crate::live::use_shown_details(&other_items.read(), *revision.read());
+        let other_details = crate::live::use_shown_details(
+            &other_items.read(),
+            *revision.read() + *other_relisted.read(),
+        );
         use_side_effect(move || {
             let listed = other_items.read();
             let wanted = other_reveal.peek().clone();
@@ -1035,6 +1064,17 @@ impl Component for FinderWindow {
                 .into_iter()
                 .collect();
             folders.extend(expanded.read().iter().cloned());
+            // The split's other pane, as the window's own.
+            if preferences.read().split_view && *split_shown_here.read() {
+                folders.extend(
+                    other_history
+                        .read()
+                        .current()
+                        .as_local()
+                        .map(Path::to_path_buf),
+                );
+                folders.extend(other_expanded.read().iter().cloned());
+            }
             let listing = (*sort_order.read(), *show_hidden.read());
             folders.extend(views::column_folders(
                 &items.read(),
@@ -1045,7 +1085,7 @@ impl Component for FinderWindow {
             folders.retain(|folder| !crate::live::on_any(&silent.read(), folder));
             folders
         });
-        let changes = crate::live::use_folder_changes(on_screen.read().clone());
+        let (changes, changed) = crate::live::use_folder_changes(on_screen.read().clone());
         let answering = |location: &Location| {
             location
                 .as_local()
@@ -1067,8 +1107,28 @@ impl Component for FinderWindow {
             other_items.read().len(),
         );
         use_side_effect(move || {
-            if *changes.read() > 0 || *restyled.read() > 0 {
+            if *restyled.read() > 0 {
                 files.refresh(Vec::new());
+            }
+        });
+        // Only what a change touched lists again: the folders that changed and those that show their rows.
+        use_side_effect(move || {
+            changes.read();
+            let changed = std::mem::take(&mut *platform::lock(&changed));
+            if changed.is_empty() {
+                return;
+            }
+            views::forget_listings(|folder| crate::live::stale_after(&changed, folder));
+            let stale = |history: State<History<Location>>| {
+                (history.peek().current().as_local())
+                    .is_some_and(|folder| crate::live::stale_after(&changed, folder))
+            };
+            if stale(history) {
+                files.relist(Vec::new(), relisted);
+            }
+            if stale(other_history) {
+                let mut other_relisted = other_relisted;
+                *other_relisted.write() += 1;
             }
         });
         // BK closes an alert after its button's callback, so a prompt raised there waits until it has closed.
@@ -4342,7 +4402,12 @@ impl Files {
     }
 
     /// Lists the folder again and selects `paths` once the new listing lands.
-    fn refresh(mut self, paths: Vec<PathBuf>) {
+    fn refresh(self, paths: Vec<PathBuf>) {
+        self.relist(paths, self.revision);
+    }
+
+    /// As `refresh`, going up `count`: the revision lists all again, a pane's own count its folder alone.
+    fn relist(mut self, paths: Vec<PathBuf>, mut count: State<u64>) {
         let chosen = self.selection.peek().clone();
         let listed = self
             .items
@@ -4354,7 +4419,7 @@ impl Files {
             paths,
             kept: Some((chosen, listed)),
         }));
-        *self.revision.write() += 1;
+        *count.write() += 1;
     }
 
     /// Runs `work` on a thread of its own, listed as `title` in the progress window, which opens if it runs long.

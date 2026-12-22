@@ -2355,12 +2355,12 @@ pub fn listed_len(folder: &Path, show_hidden: bool) -> Option<usize> {
         .map(|cached| cached.items.len())
 }
 
-/// After a change in a folder on screen: every disclosed or column folder lists again, its old items shown meanwhile.
-pub fn forget_listings() {
+/// After a change: the disclosed or column folders that are `stale` list again, their old items shown meanwhile.
+pub fn forget_listings(stale: impl Fn(&Path) -> bool) {
     let mut listings = lock(&LISTINGS);
     LISTINGS_FORGOTTEN.fetch_add(1, atomic::Ordering::Relaxed);
-    for cached in listings.values_mut() {
-        cached.fresh = false;
+    for ((folder, _), cached) in listings.iter_mut() {
+        cached.fresh &= !stale(folder);
     }
     drop(listings);
     platform::wake_all(&LISTING_WAKERS);
