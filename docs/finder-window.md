@@ -107,35 +107,9 @@ Gaps between capsules: 6 pt (625→631, 680→686, 799→805, 856→862). The ri
 
 Every toolbar item has the actions "Desplazar a la posición anterior/siguiente" (move left/right) and "Eliminar de la barra de herramientas" (remove from toolbar), plus `AXShowMenu` on the toolbar for customization.
 
-### Group menu (toolbar item 3)
+### Group and Action menus (toolbar items 3 and 6)
 
-The menu frame is 196 × 261 pt. Items are 24 pt tall and separators 11 pt. Same items as View ▸ Group By, without shortcuts:
-
-None (Ninguno) · separator · Name (Nombre) · Kind (Clase) ✓ · Application (Aplicación) · Date Last Opened (Fecha de última apertura) · Date Added (Fecha en que se agregó) · Date Modified (Fecha de modificación) · Date Created (Fecha de creación) · Size (Tamaño) · Tags (Etiquetas)
-
-### Action menu (toolbar item 6)
-
-The menu frame is 282 × 200 pt. AX order, nothing selected:
-
-| # | English | es-419 | Notes |
-|---|---|---|---|
-| 1 | New Folder | Nueva carpeta | |
-| 2 | Open in New Tab | Abrir en una pestaña nueva | |
-| 3 | — | — | separator |
-| 4–6 | (untitled) | (untitled) | 3 untitled items (`_popUpItemAction:`), 24 pt frames. Their content is unknown. |
-| 7 | Get Info | Obtener información | |
-| 8 | Show Inspector | Mostrar inspector | ⌥ alternate (mask ⌥) |
-| 9 | Get Summary Info | Obtener resumen de información | ⌃ alternate |
-| 10 | Quick Look “humbe” | Vista rápida de “humbe” | |
-| 11 | Slideshow “humbe” | Presentación de diapositivas “humbe” | ⌥ alternate |
-| 12 | Copy “humbe” as Pathname | Copiar “humbe” como ruta de acceso | ⌥ alternate |
-| 13 | — | — | separator |
-| 14–15 | (untitled) | (untitled) | 2 untitled 24 pt items. They are probably the tag dots and "Tags…", as in File. Not verified. |
-| 16 | Use Groups | Usar grupos | ✓ |
-| 17 | Group By | Agrupar por | submenu, same as View ▸ Group By |
-| 18 | Sort Groups By | Ordenar grupos por | ⌥ alternate, submenu |
-| 19 | Show View Options | Mostrar opciones de visualización | |
-| 20–22 | (untitled) | (untitled) | zero-height items, not drawn |
+The Group menu's frame is 196 × 261 pt, with 24 pt items and 11 pt separators; the Action menu's, with nothing selected, is 282 × 200 pt. Their rows: [toolbar-buttons.md §3 and §6](finder-behavior/toolbar-buttons.md#3-group).
 
 ## Sidebar
 
