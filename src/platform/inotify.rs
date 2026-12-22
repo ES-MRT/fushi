@@ -62,13 +62,16 @@ pub fn watch(
         let mut burst = Burst::default();
         let mut lost = Vec::new();
         loop {
-            let timeout = burst
-                .wait(Instant::now())
-                .map_or(PollTimeout::NONE, |wait| {
-                    // Whole milliseconds, rounded up: a wait under one would poll at 0 in a loop until the burst is due.
-                    PollTimeout::try_from(wait + Duration::from_micros(999))
-                        .unwrap_or(PollTimeout::ZERO)
-                });
+            // A lost folder may come back at any time: look for it each second until it does.
+            let idle = match lost.is_empty() {
+                true => PollTimeout::NONE,
+                false => PollTimeout::from(1000u16),
+            };
+            let timeout = burst.wait(Instant::now()).map_or(idle, |wait| {
+                // Whole milliseconds, rounded up: a wait under one would poll at 0 in a loop until the burst is due.
+                PollTimeout::try_from(wait + Duration::from_micros(999))
+                    .unwrap_or(PollTimeout::ZERO)
+            });
             let mut fds = [
                 PollFd::new(inotify.as_fd(), PollFlags::POLLIN),
                 PollFd::new(stopped.as_fd(), PollFlags::POLLIN),
@@ -91,19 +94,56 @@ pub fn watch(
                     .filter(|(descriptor, _)| overflow || *descriptor == event.wd)
                     .for_each(|(_, folder)| burst.add(folder.clone(), now));
             }
-            if let Some(folders) = burst.take_due(Instant::now()) {
-                // A folder deleted and made again under its path (`rm -rf build && mkdir build`) is watched again.
-                for (descriptor, folder) in &mut watched {
-                    if lost.contains(descriptor)
-                        && let Ok(new) = inotify.add_watch(folder.as_path(), EVENTS)
-                    {
-                        lost.retain(|old| old != descriptor);
-                        *descriptor = new;
-                    }
+            // A folder deleted and made again under its path (`rm -rf build && mkdir build`) is watched again, and
+            // counts as changed.
+            for (descriptor, folder) in &mut watched {
+                if lost.contains(descriptor)
+                    && let Ok(new) = inotify.add_watch(folder.as_path(), EVENTS)
+                {
+                    lost.retain(|old| old != descriptor);
+                    *descriptor = new;
+                    burst.add(folder.clone(), Instant::now());
                 }
+            }
+            if let Some(folders) = burst.take_due(Instant::now()) {
                 changed(folders);
             }
         }
     });
     Ok(Watcher::new(stop))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_made_again_later_is_watched_again() {
+        let dir = std::env::temp_dir().join(format!("fushi-rewatch-{}", std::process::id()));
+        let build = dir.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let (sender, changes) = std::sync::mpsc::channel();
+        let _watcher = watch(vec![build.clone()], move |folders| {
+            let _ = sender.send(folders);
+        })
+        .unwrap();
+        std::fs::remove_dir(&build).unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            std::slice::from_ref(&build)
+        );
+        // Well past the burst that reported the deletion.
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::create_dir(&build).unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            std::slice::from_ref(&build)
+        );
+        std::fs::write(build.join("a.o"), "").unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            [build]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
