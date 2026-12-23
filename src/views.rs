@@ -13,7 +13,7 @@ use bk::buttons::MenuButton;
 use bk::controls::ScrollGeometry;
 use bk::drag::{DragPayload, use_drag_source};
 use bk::menu::{CheckState, MenuIcon, MenuItem};
-use bk::platform::WakeHandle;
+use bk::platform::{WakeHandle, WindowControls};
 use bk::prelude::*;
 use bk::styles::{ShadowStyle, StateValue, TokenFieldStyle};
 use bk::token_field::TokenField;
@@ -204,6 +204,10 @@ pub fn content(
             .drag_preview(drag_preview(items, icon_size))
             .drop_destination(accepts_drops(items), drop_action(items, current, drop_into));
             let leading = free.as_ref().map_or(0.0, |free| free.leading);
+            let view = match place.desktop {
+                true => view.background_action(|()| WindowControls::get().click_wallpaper()),
+                false => view,
+            };
             let view = match free {
                 Some(free) => {
                     let names: Vec<String> = items.iter().map(position_key).collect();

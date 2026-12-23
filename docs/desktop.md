@@ -89,7 +89,13 @@ on an item and on empty desktop are captured on screen before they are built
    ([102650](https://support.apple.com/en-us/102650), [mchlp1119](https://support.apple.com/guide/mac-help/mchlp1119)).
    macOS 27's «Show Desktop: Always on Wallpaper Click / Only in Stage Manager
    on Click» (`EnableStandardClickToShowDesktop`, default Always) does the same
-   on a click on bare wallpaper (mchlp1119).
+   on a click on bare wallpaper (mchlp1119), and a second click brings the
+   windows back
+   ([MacRumors](https://www.macrumors.com/how-to/turn-off-click-wallpaper-to-reveal-desktop-macos/)).
+   A click that clears a selection shows the desktop too, and a rubber band
+   does not
+   ([mjtsai](https://mjtsai.com/blog/2023/10/18/clicking-to-hide-others-in-sonoma/),
+   read from users' reports). A click with ⇧ or ⌘ is unverified.
 
 ## 5. How Linux desktops do it
 
@@ -130,7 +136,10 @@ is not merged.
    `malaysia-wallpaper` stays alone on Background. Why: xfdesktop and COSMIC
    do exactly this, it needs no new protocol, and it works on sway, niri and
    labwc too. A private `limitless` role would buy nothing today; the one
-   private request later is «click on bare wallpaper» (§8 step 2).
+   private request is `click_wallpaper` on `limitless_focus_surface_v1`
+   (version 10), which `views::content` sends when a click on the grid ends
+   without having hit an item or drawn a band. The compositor decides what it
+   does; one without the protocol gets nothing.
 2. **Process: the running Fushi.** The desktop is a scene of the
    `--gapplication-service` process, as Finder's desktop is Finder's: one
    process, one menu, one clipboard and drag source. Malaysia starts the
@@ -187,12 +196,10 @@ order waits on one right click by the owner (§7).
 
 1. **Measured look (§7):** ctdesign tokens for the label shadow and
    desktop selection; the context menus as captured.
-2. **Show Desktop and click-to-reveal:** a compositor mode that moves windows
-   aside to slivers and focuses the desktop, toggled by a shortcut and, per
-   `EnableStandardClickToShowDesktop`'s Linux setting, by a click on bare
-   desktop (one request on `limitless_focus_surface_v1` tells the compositor
-   the click hit no item).
-3. **Stacks:** Use Stacks and Group Stacks By in Fushi's desktop.
+2. **Edit Widgets…** in the desktop's menu, once Malaysia offers a way to
+   start it.
+3. **Stacks, what is left:** the pile's and the open stack's exact look, the
+   Screenshots stack, «Sort Stacks By», and the two-finger scrub over a stack.
 
 Left out: desktop widgets (WindowManager owns them, not Finder), iCloud
 Desktop, Import from iPhone, and Stage Manager's own hide setting.
