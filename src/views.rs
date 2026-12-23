@@ -339,6 +339,7 @@ pub fn content(
                 items.clone(),
                 current.to_path_buf(),
             );
+            let (picturing, picture_items) = (columns.2.to_vec(), items.clone());
             let view = column_view(items, columns, listing, (options, on_action.clone()))
                 .on_selection_frame(selection_frame)
                 // shortcut: only the window's own column renames, as the window renames by its items' indexes.
@@ -355,6 +356,10 @@ pub fn content(
                             .map(|item| item.path.clone())
                             .collect(),
                     )
+                })
+                .drag_preview(move |path: Vec<usize>| {
+                    let item = node_item(&picturing, &picture_items, &path, listing)?;
+                    icons::icon(&item.path, BROWSER_ICON + browser_growth(options))
                 })
                 .drop_destination(
                     move |path: Vec<usize>| {
