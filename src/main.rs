@@ -291,10 +291,8 @@ fn desktop_scene() -> Window {
     let folder = sidebar::place_of(&platform::places(&home), PlaceKind::Desktop)
         .unwrap_or_else(|| home.join("Desktop"));
     let open = Open {
-        folder: Location::Local(folder),
-        select: Vec::new(),
-        smart_folder: false,
         desktop: true,
+        ..Open::at(Location::Local(folder), Vec::new())
     };
     Window::new(DESKTOP_ID, localize::tr!("desktop"), move || {
         FinderWindow(Some(open.clone()))

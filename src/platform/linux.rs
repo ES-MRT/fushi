@@ -1416,7 +1416,9 @@ fn recents_file() -> PathBuf {
     data_home().join("recently-used.xbel")
 }
 
-fn add_recent(path: &Path, mime: &str) {
+fn change_recents(change: impl FnOnce(&mut Vec<xbel::Bookmark>)) {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock();
     let file = recents_file();
     let mut bookmarks = match fs::read(&file) {
         Ok(bytes) => match xbel::parse(&String::from_utf8_lossy(&bytes)) {
@@ -1426,18 +1428,35 @@ fn add_recent(path: &Path, mime: &str) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(_) => return,
     };
-    xbel::add(
-        &mut bookmarks,
-        &bk::portal::file_uri(path),
-        mime,
-        RECENTS_APP,
-        &xbel::iso8601(now()),
-    );
+    change(&mut bookmarks);
     // Private, as GLib's g_file_set_contents writes it.
     let _ = ctappearance::replace_file(&file, xbel::write(&bookmarks).as_bytes(), 0o600);
 }
 
-/// The files of the Recents place, newest first: what GTK lists from `recently-used.xbel`.
+fn add_recent(path: &Path, mime: &str) {
+    change_recents(|bookmarks| {
+        xbel::add(
+            bookmarks,
+            &bk::portal::file_uri(path),
+            mime,
+            RECENTS_APP,
+            &xbel::iso8601(now()),
+        )
+    });
+}
+
+/// Records a folder a window shows, for the Dock's list of Fushi's recent folders (docs/linux-integration.md §1).
+pub fn add_recent_folder(folder: PathBuf) {
+    std::thread::spawn(move || add_recent(&folder, xbel::FOLDER));
+}
+
+pub fn clear_recent_folders() {
+    std::thread::spawn(|| {
+        change_recents(|bookmarks| xbel::forget_folders(bookmarks, RECENTS_APP.0))
+    });
+}
+
+/// The files of the Recents place, newest first: what GTK lists from `recently-used.xbel`, less the folders.
 pub fn recents() -> Vec<PathBuf> {
     let bookmarks = read_text(&recents_file())
         .and_then(|text| xbel::parse(&text))
@@ -1445,7 +1464,7 @@ pub fn recents() -> Vec<PathBuf> {
     xbel::listed(&bookmarks, now(), RECENTS_APP.0)
         .into_iter()
         .filter_map(|bookmark| bk::portal::file_path(&bookmark.href))
-        .filter(|path| path.exists())
+        .filter(|path| path.is_file())
         .collect()
 }
 

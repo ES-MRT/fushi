@@ -34,6 +34,7 @@ pub struct Bookmark {
 
 /// GTK keeps 1000 items at most and drops the first ones in the file (`MAX_LIST_SIZE` in gtkrecentmanager.c).
 pub const MAX_ITEMS: usize = 1000;
+pub const FOLDER: &str = "inode/directory";
 /// GTK drops an item once the whole days since its `modified` pass 30 (`gtk-recent-files-max-age`).
 pub const MAX_AGE_DAYS: i64 = 30;
 
@@ -264,6 +265,17 @@ pub fn add(
     bookmarks.drain(..extra);
 }
 
+/// Takes `application` out of the folders, and forgets those no other app recorded.
+pub fn forget_folders(bookmarks: &mut Vec<Bookmark>, application: &str) {
+    bookmarks.retain_mut(|bookmark| {
+        if bookmark.mime != FOLDER {
+            return true;
+        }
+        bookmark.applications.retain(|app| app.name != application);
+        !bookmark.applications.is_empty()
+    });
+}
+
 /// What GTK lists for `application` at `now` (Unix seconds), last used first: items some app used, not older than
 /// `MAX_AGE_DAYS` whole days, and private ones only when `application` registered them.
 pub fn listed<'a>(bookmarks: &'a [Bookmark], now: i64, application: &str) -> Vec<&'a Bookmark> {
@@ -340,6 +352,25 @@ pub fn seconds(time: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_folders_keeps_files_and_the_folders_other_apps_used() {
+        let mut bookmarks = Vec::new();
+        let fushi = ("Fushi", "fushi %u");
+        for (href, mime, app) in [
+            ("file:///a", FOLDER, fushi),
+            ("file:///b", FOLDER, ("Code", "code %u")),
+            ("file:///b", FOLDER, fushi),
+            ("file:///c.txt", "text/plain", fushi),
+        ] {
+            add(&mut bookmarks, href, mime, app, "2026-12-23T00:00:00Z");
+        }
+        forget_folders(&mut bookmarks, "Fushi");
+        let left: Vec<&str> = bookmarks.iter().map(|b| b.href.as_str()).collect();
+        assert_eq!(left, ["file:///b", "file:///c.txt"]);
+        let users: Vec<&str> = bookmarks[0].applications.iter().map(|a| &*a.name).collect();
+        assert_eq!(users, ["Code"]);
+    }
 
     const GTK_FILE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">

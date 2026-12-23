@@ -14,3 +14,24 @@ Terminal=false
 StartupNotify=true
 Categories=System;Utility;Core;FileTools;FileManager;
 MimeType=inode/directory;
+Actions=new-window;new-smart-folder;search;go-to-folder;connect-to-server;
+
+[Desktop Action new-window]
+Name=New Fushi Window
+Name[es]=Nueva ventana de Fushi
+
+[Desktop Action new-smart-folder]
+Name=New Smart Folder
+Name[es]=Nueva carpeta inteligente
+
+[Desktop Action search]
+Name=Find…
+Name[es]=Buscar…
+
+[Desktop Action go-to-folder]
+Name=Go to Folder…
+Name[es]=Ir a la carpeta…
+
+[Desktop Action connect-to-server]
+Name=Connect to Server…
+Name[es]=Conectarse al servidor…

@@ -19,12 +19,7 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
     let folder = std::env::temp_dir().join(format!("fushi-smoke-{}", std::process::id()));
     fs::create_dir_all(folder.join("inner")).unwrap();
     fs::write(folder.join("note.txt"), "note").unwrap();
-    let open = Open {
-        folder: Location::Local(folder.clone()),
-        select: Vec::new(),
-        smart_folder: false,
-        desktop: false,
-    };
+    let open = Open::at(Location::Local(folder.clone()), Vec::new());
     let app = Application::new(crate::ID)
         .window("Fushi", move || FinderWindow(Some(open.clone())))
         .options(|window| window.window_style(WindowStyle::HiddenTitleBar));

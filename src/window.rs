@@ -78,9 +78,27 @@ fn launch_argument() -> Option<PathBuf> {
     std::path::absolute(path).ok()
 }
 
-// The first window shows the start's own folder; BK's launch hands the same folder over once more, which then only selects.
+/// What a second `fushi`, FileManager1 or the Dock asked to open before any window was there: the first one starts on it.
+fn requested() -> Option<Open> {
+    crate::INSTANCE.get()?.take_open(|url| {
+        let request = ShowRequest::from_opened(url)?;
+        match request.show {
+            Show::Folders => {
+                let folder = request.paths.into_iter().next()?;
+                Some(Open::at(Location::Local(folder), Vec::new()))
+            }
+            Show::Items => {
+                let folder = request.paths.first()?.parent()?.to_path_buf();
+                let together = (request.paths.iter()).all(|path| path.parent() == Some(&folder));
+                together.then(|| Open::at(Location::Local(folder), request.paths))
+            }
+            Show::ItemProperties => None,
+        }
+    })
+}
+
+// Without a session bus nothing hands the start's folder over: the first window reads it.
 static FIRST_WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
-static LAUNCH_ARGUMENT_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The folder a window opens on and the items it selects there: a value of the "folder" window group, as Finder opens a
 /// window per folder for a second `fushi`, FileManager1 and Open in New Window.
@@ -90,8 +108,22 @@ pub struct Open {
     pub select: Vec<PathBuf>,
     /// New Smart Folder's window, which opens on a search over the whole computer with a Kind row.
     pub smart_folder: bool,
+    /// Find… with no window in front: the search field open.
+    pub searching: bool,
     /// The desktop, on `~/Desktop`: no window chrome, Finder's desktop grid and look (docs/desktop.md).
     pub desktop: bool,
+}
+
+impl Open {
+    pub fn at(folder: Location, select: Vec<PathBuf>) -> Self {
+        Self {
+            folder,
+            select,
+            smart_folder: false,
+            searching: false,
+            desktop: false,
+        }
+    }
 }
 
 /// A Finder window: on `Open`'s folder, or on the start's folder or the New Window setting's place.
@@ -157,7 +189,7 @@ impl Component for FinderWindow {
             }
         });
         let recent_tags = use_app_storage("recent_tags", Vec::<String>::new());
-        let opened = self.0.clone();
+        let opened = use_hook(|| self.0.clone().or_else(requested));
         let start = use_hook(|| {
             opened
                 .as_ref()
@@ -165,7 +197,9 @@ impl Component for FinderWindow {
                 .or_else(|| {
                     launch_argument()
                         .filter(|path| {
-                            !FIRST_WINDOW_OPENED.swap(true, Ordering::Relaxed) && path.is_dir()
+                            crate::INSTANCE.get().is_none()
+                                && !FIRST_WINDOW_OPENED.swap(true, Ordering::Relaxed)
+                                && path.is_dir()
                         })
                         .map(Location::Local)
                 })
@@ -240,7 +274,8 @@ impl Component for FinderWindow {
         let sidebar_width = use_app_storage("sidebar_width", 229.0f32);
         let search = use_state(String::new);
         let smart_start = opened.as_ref().is_some_and(|open| open.smart_folder);
-        let search_presented = use_state(|| smart_start);
+        let search_start = opened.as_ref().is_some_and(|open| open.searching);
+        let search_presented = use_state(|| smart_start || search_start);
         // The criteria rows under the scope bar (search.md): their keywords join the typed text.
         let criteria = use_state(|| match smart_start {
             true => vec![search::Row::new(0)],
@@ -813,9 +848,17 @@ impl Component for FinderWindow {
             std::rc::Rc::new(std::cell::Cell::new(preferences.peek().folder_views_reset))
         });
         let restoring = browsing.clone();
+        let desktop_place = desktop.then(|| start.clone());
+        // The desktop's history leaves ~/Desktop only until a window opens on the place chosen.
+        let leaving =
+            move |place: &Location| desktop_place.as_ref().is_some_and(|own| own != place);
+        let (kept_view, kept_place) = (leaving.clone(), leaving);
         use_side_effect(move || {
             let folder = history.read().current().clone();
             let preferences = preferences.read();
+            if kept_view(&folder) {
+                return;
+            }
             // «Restablecer todas las carpetas…» drops every folder's own view.
             if reset_seen.replace(preferences.folder_views_reset) != preferences.folder_views_reset
             {
@@ -921,6 +964,9 @@ impl Component for FinderWindow {
                 let (mut place, mut selection, mut recent_folders) =
                     (place, selection, recent_folders);
                 let current = history.read().current().clone();
+                if kept_place(&current) {
+                    return;
+                }
                 place.set_if_modified(current.clone());
                 // Split View trades histories on one folder too: only a new folder drops the selection and open folders.
                 if shown.replace(current.clone()).as_ref() != Some(&current) {
@@ -929,12 +975,18 @@ impl Component for FinderWindow {
                     expanded.set(HashSet::new());
                 }
                 // Recents and the other places that are not folders stay out of Go ▸ Recent Folders.
-                if let Some(folder) = current.as_local().filter(|folder| folder.is_dir()) {
+                if let Some(folder) = current
+                    .as_local()
+                    .filter(|folder| !desktop && folder.is_dir())
+                {
                     let mut recent = recent_folders.peek().clone();
                     recent.retain(|listed| listed != folder);
                     recent.insert(0, folder.to_path_buf());
                     recent.truncate(RECENT_FOLDERS_KEPT);
-                    recent_folders.set_if_modified(recent);
+                    if *recent_folders.peek() != recent {
+                        platform::add_recent_folder(folder.to_path_buf());
+                        recent_folders.set(recent);
+                    }
                 }
             }
         });
@@ -1331,6 +1383,23 @@ impl Component for FinderWindow {
             }
         });
         let open_window = use_open_window();
+        // The desktop only ever shows ~/Desktop: a place chosen from its menus opens a window, as Finder's.
+        use_side_effect({
+            let (open_window, start) = (open_window.clone(), start.clone());
+            move || {
+                let mut history = history;
+                let current = history.read().current().clone();
+                if desktop && current != start {
+                    history.set(History::new(start.clone()));
+                    let mut reveal = files.reveal;
+                    let select = reveal
+                        .write()
+                        .take()
+                        .map_or_else(Vec::new, |reveal| reveal.paths);
+                    open_window.open_value(Open::at(current, select));
+                }
+            }
+        });
         // A drop on this window's tab goes into its folder; folders dropped on its tab bar's «+» open in new tabs.
         let tab_opener = open_window.clone();
         bk::app::use_tab_drop(move |(paths, new_tab): (Vec<PathBuf>, bool)| {
@@ -1359,12 +1428,7 @@ impl Component for FinderWindow {
                     recents.set(kept);
                     // The desktop only ever shows ~/Desktop: with no window in front, Finder opens one.
                     match desktop {
-                        true => go_to_window.open_value(Open {
-                            folder: Location::Local(folder),
-                            select,
-                            smart_folder: false,
-                            desktop: false,
-                        }),
+                        true => go_to_window.open_value(Open::at(Location::Local(folder), select)),
                         false => files.select_in(folder, select),
                     }
                 }
@@ -1501,6 +1565,7 @@ impl Component for FinderWindow {
         let menu_places = places.clone();
         let menu_home = home.clone();
         let menu_trash = trash_folder.clone();
+        let folder_opener = open_window.clone();
         let open_rows = move |rows: Vec<usize>| {
             let chosen: Vec<Item> = rows
                 .iter()
@@ -1514,6 +1579,10 @@ impl Component for FinderWindow {
                     let mut history = history;
                     let target = item.path.to_string_lossy().into_owned();
                     match (item.path.is_absolute(), Location::parse(&target)) {
+                        // The desktop opens a window for each folder.
+                        (true, _) if desktop => {
+                            open_folder(&folder_opener, Location::Local(item.path.clone()), false)
+                        }
                         (true, _) => history.write().push(Location::Local(item.path.clone())),
                         (false, Some(location)) if location.on_device().is_some() => {
                             history.write().push(location)
@@ -1541,6 +1610,7 @@ impl Component for FinderWindow {
         };
         // Finder's Command-double-click opens each folder in a tab or a window of its own; ⌘↓ and a spring-load reach
         // here too with ⌘ held, but no click just before, and open in place.
+        let row_open = open_rows.clone();
         let row_opener = open_window.clone();
         let pressed_at = use_hook(|| Rc::new(Cell::new(None::<std::time::Instant>)));
         // The folder a file drag found the window on, and whether the drag dropped here: a drag that leaves or is
@@ -1562,7 +1632,7 @@ impl Component for FinderWindow {
                         .get(*index)
                         .is_some_and(|item| !item.is_dir || platform::is_package(&item.path))
                 });
-                open_rows(rows);
+                row_open(rows);
                 if file && closes_origin(held.contains(Modifiers::ALT), command, since_press) {
                     // shortcut: a fixed wait covers the activation token's round trip and the launch on Linux, where
                     // closing the last window ends Fushi; wait on the launch itself if a slow compositor misses it.
@@ -1586,7 +1656,7 @@ impl Component for FinderWindow {
             for path in folders.iter().filter_map(folder) {
                 open_folder(&row_opener, Location::Local(path), tabbed);
             }
-            open_rows(rest);
+            row_open(rest);
         };
         let menu_quick_look = toggle_quick_look.clone();
         let place_opener = open_window.clone();
@@ -1722,6 +1792,12 @@ impl Component for FinderWindow {
                 _ if id == TOGGLE_PATH_BAR.id => path_bar_shown.toggle(),
                 _ if id == TOGGLE_STATUS_BAR.id => status_bar_shown.toggle(),
                 _ if id == TOGGLE_TOOLBAR.id => toolbar_shown.toggle(),
+                // The desktop has no search field, so Finder searches in a window of its own.
+                _ if desktop && [SEARCH.id, SEARCH_BY_NAME.id].contains(&id) => open_window
+                    .open_value(Open {
+                        searching: true,
+                        ..Open::at(history.peek().current().clone(), Vec::new())
+                    }),
                 _ if id == SEARCH.id => {
                     let mut presented = search_presented;
                     presented.set(true);
@@ -1738,10 +1814,8 @@ impl Component for FinderWindow {
                 // New Smart Folder opens a window of its own on a search over the whole computer with a Kind row,
                 // titled «Nueva carpeta inteligente» until something is typed, as Finder's.
                 _ if id == NEW_SMART_FOLDER.id => open_window.open_value(Open {
-                    folder: history.read().current().clone(),
-                    select: Vec::new(),
                     smart_folder: true,
-                    desktop: false,
+                    ..Open::at(history.read().current().clone(), Vec::new())
                 }),
                 _ if id == BACK.id => history.write().back(),
                 _ if id == FORWARD.id => history.write().forward(),
@@ -1810,6 +1884,7 @@ impl Component for FinderWindow {
                 _ if id == CLEAR_RECENT_FOLDERS => {
                     let mut recent_folders = recent_folders;
                     recent_folders.set(Vec::new());
+                    platform::clear_recent_folders();
                 }
                 _ if id.starts_with(RECENT_FOLDER) => {
                     let folder = id[RECENT_FOLDER.len()..]
@@ -2044,24 +2119,20 @@ impl Component for FinderWindow {
                 _ if id == ENCLOSING_FOLDER_ALONE.id => {
                     let current = files.current();
                     if let Some(parent) = current.parent().filter(|_| current.is_dir()) {
-                        open_window.open_value(Open {
-                            folder: Location::Local(parent.to_path_buf()),
-                            select: vec![current.clone()],
-                            smart_folder: false,
-                            desktop: false,
-                        });
+                        open_window.open_value(Open::at(
+                            Location::Local(parent.to_path_buf()),
+                            vec![current.clone()],
+                        ));
                         dismiss.dismiss();
                     }
                 }
                 _ if id == ENCLOSING_FOLDER_NEW_WINDOW.id => {
                     let current = files.current();
                     if let Some(parent) = current.parent().filter(|_| current.is_dir()) {
-                        open_window.open_value(Open {
-                            folder: Location::Local(parent.to_path_buf()),
-                            select: vec![current.clone()],
-                            smart_folder: false,
-                            desktop: false,
-                        });
+                        open_window.open_value(Open::at(
+                            Location::Local(parent.to_path_buf()),
+                            vec![current.clone()],
+                        ));
                     }
                 }
                 _ if id == DELETE_IMMEDIATELY.id => {
@@ -2615,12 +2686,10 @@ impl Component for FinderWindow {
                     _ if id == OPEN_IN_NEW_TAB.id => open_folder(&open_window, location, true),
                     Some(path) if id == SHOW_IN_ENCLOSING_FOLDER.id => {
                         if let Some(parent) = path.parent() {
-                            open_window.open_value(Open {
-                                folder: Location::Local(parent.to_path_buf()),
-                                select: vec![path.clone()],
-                                smart_folder: false,
-                                desktop: false,
-                            });
+                            open_window.open_value(Open::at(
+                                Location::Local(parent.to_path_buf()),
+                                vec![path.clone()],
+                            ));
                         }
                     }
                     Some(path) if id == GET_INFO.id => open_window.open_value(Info(path)),
@@ -3737,12 +3806,7 @@ fn enclosing_choosing(location: &Location, volumes: &[Volume]) -> Option<(Locati
 
 /// Opens `folder` in a tab of this window or in a window of its own.
 fn open_folder(open_window: &OpenWindowAction, folder: Location, tabbed: bool) {
-    let open = Open {
-        folder,
-        select: Vec::new(),
-        smart_folder: false,
-        desktop: false,
-    };
+    let open = Open::at(folder, Vec::new());
     match tabbed {
         true => open_window.open_value_in_tab(open),
         false => open_window.open_value(open),
@@ -4741,22 +4805,10 @@ impl Files {
     /// FileManager1 and a second `fushi`: a window per folder, with the items selected, or their Info windows.
     // shortcut: the request's activation token is not used yet.
     pub fn show(self, request: ShowRequest, open_window: &OpenWindowAction) {
-        let opens = |path: &Path| {
-            launch_argument().as_deref() == Some(path)
-                && !LAUNCH_ARGUMENT_SHOWN.swap(true, Ordering::Relaxed)
-        };
         match request.show {
             Show::Folders => {
                 for folder in request.paths.into_iter().filter(|path| path.is_dir()) {
-                    match opens(&folder) {
-                        true => self.select_in(folder, Vec::new()),
-                        false => open_window.open_value(Open {
-                            folder: Location::Local(folder),
-                            select: Vec::new(),
-                            smart_folder: false,
-                            desktop: false,
-                        }),
-                    }
+                    open_window.open_value(Open::at(Location::Local(folder), Vec::new()));
                 }
             }
             Show::Items => {
@@ -4771,15 +4823,7 @@ impl Files {
                     }
                 }
                 for (folder, select) in folders {
-                    match select.len() == 1 && opens(&select[0]) {
-                        true => self.select_in(folder, select),
-                        false => open_window.open_value(Open {
-                            folder: Location::Local(folder),
-                            select,
-                            smart_folder: false,
-                            desktop: false,
-                        }),
-                    }
+                    open_window.open_value(Open::at(Location::Local(folder), select));
                 }
             }
             Show::ItemProperties => request

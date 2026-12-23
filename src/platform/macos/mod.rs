@@ -952,6 +952,11 @@ pub fn metadata_text(path: &Path, key: &str) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join(", "))
 }
 
+// Finder's Dock menu lists its own recent folders.
+pub fn add_recent_folder(_folder: PathBuf) {}
+
+pub fn clear_recent_folders() {}
+
 // shortcut: unsorted; sort by kMDItemLastUsedDate when Recents needs Finder's order.
 /// Finder's Recents: the files Spotlight saw opened in the last 30 days.
 pub fn recents() -> Vec<PathBuf> {

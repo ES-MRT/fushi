@@ -166,7 +166,12 @@ place is empty.
 - **COSMIC.** It reads it with the `recently-used-xbel` crate ([C-recents]).
 - **Fushi.** `src/platform/recents.rs` reads and rewrites it as GLib's
   GBookmarkFile does, with GTK's 1000-item and 30-day limits. `platform::open`
-  adds each file it opens; `platform::recents()` lists them.
+  adds each file it opens; `platform::recents()` lists them. A window adds the
+  folder it shows as `inode/directory`, as KIO does for Dolphin
+  ([KRecentDocument](https://invent.kde.org/frameworks/kio/-/blob/master/src/core/krecentdocument.cpp)):
+  the Dock lists those in Fushi's menu, as Finder's Dock menu lists its recent
+  folders. Go ▸ Recent Folders ▸ Clear Menu takes them out, and the Recents
+  place leaves folders out, as Finder's does.
 
 **Trash item.** Count entries of every `info/` directory (section 2). The icon
 is `user-trash` or `user-trash-full` ([icon-naming]), as COSMIC does
@@ -531,7 +536,8 @@ thumbnail.
 **Fushi.** `src/main.rs` serves the interface on `zbus`
 (`src/platform/file_manager1.rs`) before any window opens. Each call goes
 through BK's `Instance::open` to the window's `on_open_url`, as a second
-`fushi` does. `data/org.freedesktop.FileManager1.service` starts
+`fushi` does; with no window open, the first one starts on the folder asked
+for (`window::requested`). `data/org.freedesktop.FileManager1.service` starts
 `fushi --gapplication-service` (section 14), so a call starts Fushi. The
 server stays in Fushi.
 
@@ -864,7 +870,9 @@ comment, and the [README](../README.md#with-distro-packages) installs them into
 a home:
 
 1. `org.malaysia.Fushi.desktop` → `/usr/share/applications/`: `Exec=fushi %U`,
-   `DBusActivatable=true`, `MimeType=inode/directory;`. `FileManager` requires
+   `DBusActivatable=true`, `MimeType=inode/directory;`. Its `Actions` are
+   Finder's Dock menu; each id is a menu action's, which `ActivateAction` runs,
+   on the desktop when no window is open. `FileManager` requires
    `System` or `FileTools` ([menu-categories]). The file name is the app id, as
    D-Bus activation requires ([de-dbus]).
 2. `org.malaysia.Fushi.service` → `/usr/share/dbus-1/services/`:
