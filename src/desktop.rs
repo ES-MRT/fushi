@@ -2,13 +2,23 @@
 //! the next column to the left. A stored cell counts its column from the right edge, so icons stay anchored there
 //! when the screen's width changes; `on_screen` turns it into the view's cell, counted from the left.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
+use bk::app::Action;
+use bk::menu::{CheckState, MenuItem};
 use bk::views::collection::COLLECTION;
+use serde::{Deserialize, Serialize};
 
+use crate::folder::{Item, ItemData};
+use crate::localize::tr;
+use crate::menus::{
+    GROUP_BY_CREATED, GROUP_BY_KIND, GROUP_BY_LAST_OPENED, GROUP_BY_MODIFIED, GROUP_BY_TAGS,
+};
 use crate::settings::Preferences;
 use crate::split::PaneId;
-use crate::views::{FolderView, Positions, ViewMode};
+use crate::views::{self, FolderView, Positions, ViewMode};
+use crate::{search, toolbar};
 
 /// The view the desktop starts with: icons at 64 pt in a free arrangement, the window defaults' options
 /// (Finder's DesktopViewSettings on a new account: 64, grid 54, text 12, item info off, docs/desktop.md §2).
@@ -78,12 +88,241 @@ fn cell(index: usize, rows: usize) -> (f32, f32) {
     ((index / rows) as f32, (index % rows) as f32)
 }
 
+/// View ▸ Group Stacks By: what the files of one stack share (docs/desktop.md §2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackBy {
+    Kind,
+    LastOpened,
+    Modified,
+    Created,
+    Tags,
+}
+
+/// The keys in Finder's order; `None` is Date Added, which no Linux file system keeps.
+pub const STACK_KEYS: [Option<(Action, StackBy)>; 6] = [
+    Some((GROUP_BY_KIND, StackBy::Kind)),
+    Some((GROUP_BY_LAST_OPENED, StackBy::LastOpened)),
+    None,
+    Some((GROUP_BY_MODIFIED, StackBy::Modified)),
+    Some((GROUP_BY_CREATED, StackBy::Created)),
+    Some((GROUP_BY_TAGS, StackBy::Tags)),
+];
+
+/// Group Stacks By's items.
+pub fn stack_items(by: Option<StackBy>) -> Vec<MenuItem> {
+    let keys = STACK_KEYS.iter().map(|key| match key {
+        Some((action, key)) => action.item_with(true, CheckState::Checkbox(by == Some(*key))),
+        None => MenuItem::action("group-added", tr!("date-added")).with_enabled(false),
+    });
+    [
+        MenuItem::action(toolbar::GROUP_NONE, tr!("none"))
+            .with_check(CheckState::Checkbox(by.is_none())),
+        MenuItem::Separator,
+    ]
+    .into_iter()
+    .chain(keys)
+    .collect()
+}
+
+/// What `id`, Use Stacks or an item of Group Stacks By, turns `by` into; Use Stacks starts by Kind, as Finder's.
+pub fn stacks_after(id: &str, by: Option<StackBy>) -> Option<StackBy> {
+    match STACK_KEYS
+        .iter()
+        .flatten()
+        .find(|(action, _)| action.id == id)
+    {
+        Some((_, key)) => Some(*key),
+        None if id == toolbar::GROUP_NONE => None,
+        None => match by {
+            Some(_) => None,
+            None => Some(StackBy::Kind),
+        },
+    }
+}
+
+/// The start of a stack's path, which names no file, and of the action its click runs.
+pub const STACK: &str = "stack:";
+
+/// The desktop's `items` with Use Stacks on: the volumes, a tile for each group of the files in `folder` followed by
+/// its files while `open` holds the tile, and the folders, which Finder never stacks. A file alone in its group stays
+/// a plain icon.
+// shortcut: a file with several tags goes in its first tag's stack only, as icon view groups; Finder's Screenshots stack
+// waits for a file that says it is one.
+pub fn stacked(
+    items: Vec<Item>,
+    folder: &Path,
+    by: StackBy,
+    open: &HashSet<PathBuf>,
+    today: i64,
+) -> Vec<Item> {
+    let (here, mut shown): (Vec<Item>, Vec<Item>) = items
+        .into_iter()
+        .partition(|item| item.path.parent() == Some(folder));
+    let (folders, files): (Vec<Item>, Vec<Item>) = here.into_iter().partition(views::is_folder);
+    let mut groups = BTreeMap::<(i64, String), Vec<Item>>::new();
+    for file in files {
+        groups
+            .entry(group(&file, by, today))
+            .or_default()
+            .push(file);
+    }
+    for ((_, title), files) in groups {
+        if files.len() == 1 {
+            shown.extend(files);
+            continue;
+        }
+        let path = PathBuf::from(format!("{STACK}{}", title.replace('/', ":")));
+        let members = open.contains(&path).then(|| files.clone());
+        shown.push(Item::from(ItemData {
+            name: title.clone(),
+            display: title,
+            path,
+            is_dir: false,
+            size: 0,
+            modified: None,
+            created: None,
+            tags: Vec::new(),
+            kind: tr!("stack").to_owned(),
+            stack: files,
+        }));
+        shown.extend(members.into_iter().flatten());
+    }
+    shown.extend(folders);
+    shown
+}
+
+// The stack `item` goes in: its place among the stacks and its name.
+fn group(item: &Item, by: StackBy, today: i64) -> (i64, String) {
+    let column = match by {
+        StackBy::Kind => {
+            let kind = views::kind_group(item);
+            return (kind as i64, views::kind_group_title(kind));
+        }
+        StackBy::Tags => {
+            return match item.tags.first() {
+                Some(tag) => (0, tag.clone()),
+                None => (1, tr!("group-no-tags").to_owned()),
+            };
+        }
+        StackBy::LastOpened => views::DATE_LAST_OPENED,
+        StackBy::Modified => views::DATE_MODIFIED,
+        StackBy::Created => views::DATE_CREATED,
+    };
+    date_group(views::column_date(item, column).map(search::day_of), today)
+}
+
+// Finder's date groups, the newest first: the days near today, then a stack for each year.
+fn date_group(day: Option<i64>, today: i64) -> (i64, String) {
+    let Some(day) = day else {
+        return (i64::MAX, tr!("group-no-date").to_owned());
+    };
+    match today - day {
+        ..=0 => (0, tr!("group-today").to_owned()),
+        1 => (1, tr!("group-yesterday").to_owned()),
+        2..=7 => (2, tr!("group-previous-days", days = 7).to_string()),
+        8..=30 => (3, tr!("group-previous-days", days = 30).to_string()),
+        _ => {
+            let (year, ..) = search::civil(day);
+            (100_000 - year, year.to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn item(path: &str, is_dir: bool) -> Item {
+        let path = PathBuf::from(path);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        Item::from(ItemData {
+            display: name.clone(),
+            name,
+            path,
+            is_dir,
+            size: 0,
+            modified: None,
+            created: None,
+            tags: Vec::new(),
+            kind: String::new(),
+            stack: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn stacks_gather_files_by_kind_between_the_volumes_and_the_folders() {
+        let listed = [
+            item("/media/Disk", true),
+            item("/d/a.png", false),
+            item("/d/Folder", true),
+            item("/d/b.png", false),
+            item("/d/only.pdf", false),
+        ];
+        let shown = |open: &HashSet<PathBuf>| -> Vec<String> {
+            stacked(listed.to_vec(), Path::new("/d"), StackBy::Kind, open, 0)
+                .iter()
+                .map(|item| item.path.to_string_lossy().into_owned())
+                .collect()
+        };
+        let closed = shown(&HashSet::new());
+        let [disk, stack, only, folder] = &closed[..] else {
+            panic!("{closed:?}");
+        };
+        assert_eq!(
+            [disk, only, folder],
+            ["/media/Disk", "/d/only.pdf", "/d/Folder"]
+        );
+        assert!(stack.starts_with(STACK));
+        let open = shown(&HashSet::from([PathBuf::from(stack)]));
+        assert_eq!(open[1..4], [stack, "/d/a.png", "/d/b.png"]);
+    }
+
+    #[test]
+    fn a_chosen_stack_gives_each_of_its_files_once() {
+        let files = vec![item("/d/a.png", false), item("/d/b.png", false)];
+        let open: HashSet<PathBuf> = stacked(
+            files.clone(),
+            Path::new("/d"),
+            StackBy::Kind,
+            &HashSet::new(),
+            0,
+        )
+        .iter()
+        .map(|tile| tile.path.clone())
+        .collect();
+        let shown = stacked(files.clone(), Path::new("/d"), StackBy::Kind, &open, 0);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(crate::folder::chosen(&shown, &[0, 1, 2]), files);
+    }
+
+    #[test]
+    fn date_stacks_run_from_today_to_the_years() {
+        let today = 20_000;
+        let places: Vec<i64> = [
+            Some(today),
+            Some(today - 1),
+            Some(today - 7),
+            Some(today - 30),
+        ]
+        .into_iter()
+        .chain([Some(today - 400), Some(today - 800), None])
+        .map(|day| date_group(day, today).0)
+        .collect();
+        assert!(places.is_sorted_by(|a, b| a < b), "{places:?}");
+        assert_eq!(date_group(Some(0), today).1, "1970");
+    }
+
+    #[test]
+    fn use_stacks_starts_by_kind_and_turns_off() {
+        let use_stacks = crate::menus::USE_GROUPS.id;
+        assert_eq!(stacks_after(use_stacks, None), Some(StackBy::Kind));
+        assert_eq!(stacks_after(use_stacks, Some(StackBy::Tags)), None);
+        assert_eq!(stacks_after("group-created", None), Some(StackBy::Created));
+        assert_eq!(stacks_after(toolbar::GROUP_NONE, Some(StackBy::Kind)), None);
     }
 
     #[test]

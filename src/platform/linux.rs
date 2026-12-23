@@ -1332,6 +1332,28 @@ pub fn open_with(path: &Path, app: &App) -> io::Result<()> {
     Ok(())
 }
 
+/// Malaysia's System Settings, whose `x-malaysia-settings:` argument names the pane it opens. No specification says how
+/// to open a desktop's wallpaper settings, so elsewhere the desktop's menu leaves the item out.
+fn wallpaper_settings() -> Option<DesktopEntry> {
+    let levels = levels();
+    let mut entries = levels.iter().flat_map(|level| &level.entries);
+    let entry = entries.find(|entry| entry.id == "org.malaysia.Settings.desktop")?;
+    (!entry.hidden && usable(entry)).then(|| DesktopEntry {
+        exec: format!("{} x-malaysia-settings:wallpaper", entry.exec),
+        ..entry.clone()
+    })
+}
+
+pub fn has_wallpaper_settings() -> bool {
+    wallpaper_settings().is_some()
+}
+
+pub fn open_wallpaper_settings() {
+    if let Some(entry) = wallpaper_settings() {
+        launch_focused(entry, None, String::new());
+    }
+}
+
 /// Makes `app` the default for `path`'s type in the user's `mimeapps.list`, as Get Info's Change All… does; Linux
 /// has no per-file choice (docs/linux-integration.md §10).
 pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {

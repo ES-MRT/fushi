@@ -22,6 +22,7 @@ use torin::prelude::Position;
 
 use crate::ID as APP;
 use crate::bars::ICON_SIZES;
+use crate::desktop::{STACK_KEYS, StackBy};
 use crate::folder::Item;
 use crate::format;
 use crate::localize::tr;
@@ -80,6 +81,8 @@ pub struct Options {
     /// Gallery view's «Mostrar nombre de archivo».
     pub gallery_filenames: bool,
     pub gallery_icon_preview: bool,
+    /// The desktop's Use Stacks and what it stacks by; `None` is off.
+    pub stacks: Option<StackBy>,
 }
 
 /// Column view's options, one set for every folder, under the key `column_view`.
@@ -405,6 +408,7 @@ impl Default for Options {
             gallery_preview: false,
             gallery_filenames: false,
             gallery_icon_preview: true,
+            stacks: None,
             browses_in: false,
         }
     }
@@ -419,6 +423,8 @@ pub struct ViewOptions;
 #[derive(Clone, PartialEq)]
 pub struct Shown {
     pub folder: String,
+    /// The desktop, whose files stack where a window's group.
+    pub desktop: bool,
     pub view: FolderView,
     pub own: bool,
 }
@@ -712,6 +718,39 @@ fn opens_in(shown: State<Option<Shown>>, mode: ViewMode, width: f32) -> [Element
 const GROUP_KIND: usize = 2;
 const GROUP_TAGS: usize = 9;
 
+/// The desktop's «Apilar por:» (Finder's VO27), Group Stacks By's keys in its order.
+fn stack_by(shown: State<Option<Shown>>, width: f32) -> [Element; 2] {
+    let stacked = use_mirror(
+        shown,
+        |shown| {
+            let by = shown.view.options.stacks;
+            let place = |by| {
+                STACK_KEYS
+                    .iter()
+                    .position(|key| key.is_some_and(|key| key.1 == by))
+            };
+            by.and_then(place).map_or(0, |place| place + 1)
+        },
+        |shown, index| {
+            let mut view = shown.view;
+            let key = index.checked_sub(1).and_then(|index| STACK_KEYS[index]);
+            view.options.stacks = key.map(|key| key.1);
+            Change::View(view)
+        },
+    );
+    let start = popup(tr!("stack-by-label"), stacked, POPUP_WIDTH)
+        .item(SORT_BY_NONE.title())
+        .separator();
+    let items = STACK_KEYS.iter().fold(start, |popup, key| match key {
+        Some((action, _)) => popup.item(action.title()),
+        None => popup.disabled_item(tr!("date-added")),
+    });
+    [
+        control_at(MARGIN, 91.0, label(tr!("stack-by-label"), true)).into_element(),
+        popup_at(width - MARGIN - POPUP_WIDTH, 88.0, items).into_element(),
+    ]
+}
+
 /// «Agrupar por:» with Finder's keys in its order; Fushi groups by kind and by tags, so the others are dimmed.
 fn group_by(shown: State<Option<Shown>>, width: f32) -> [Element; 2] {
     let grouped = use_mirror(
@@ -843,7 +882,12 @@ impl Component for IconOptions {
         let (shown, size) = (self.shown, self.size);
         let width = size.0;
         let opens = opens_in(shown, ViewMode::Icons, width);
-        let groups = group_by(shown, width);
+        // Both run on every render, as hooks do.
+        let (groups, stacks) = (group_by(shown, width), stack_by(shown, width));
+        let groups = match shown.read().as_ref().is_some_and(|shown| shown.desktop) {
+            true => stacks,
+            false => groups,
+        };
         let sorts = sort_by(shown, true, 116.0, width);
         let icon_size = use_mirror(
             shown,
@@ -1407,6 +1451,7 @@ mod tests {
             size: 73,
             tags: Vec::new(),
             kind: String::new(),
+            stack: Vec::new(),
         });
         assert_eq!(item_info(&picture).as_deref(), Some("3 × 2"));
         std::fs::remove_file(&path).unwrap();

@@ -125,6 +125,10 @@ clipboard-text = text
 clipboard-none = none
 as-columns = as Columns
 as-gallery = as Gallery
+use-stacks = Use Stacks
+group-stacks-by = Group Stacks By
+change-wallpaper = Change Wallpaper…
+stack = Stack
 use-groups = Use Groups
 sort-by = Sort By
 date-last-opened = Date Last Opened
@@ -598,6 +602,10 @@ move-items-here = { $count ->
 group-folders = Folders
 group-applications = Applications
 group-documents = Documents
+group-no-date = No Date
+group-today = Today
+group-yesterday = Yesterday
+group-previous-days = Previous { $days } Days
 group-no-tags = No Tags
 group-pdf = PDF Documents
 group-developer = Developer
@@ -831,6 +839,7 @@ browse-in = { $view ->
     [gallery] Browse in gallery view
    *[icons] Browse in icon view
 }
+stack-by-label = Stack By:
 group-by-label = Group By:
 background = Background:
 background-default = Default

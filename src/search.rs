@@ -226,7 +226,7 @@ pub fn iso_date(day: i64) -> String {
 }
 
 // Days since 1970-01-01 as year, month and day (Howard Hinnant's civil_from_days).
-fn civil(day: i64) -> (i64, i64, i64) {
+pub fn civil(day: i64) -> (i64, i64, i64) {
     let shifted = day + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted - era * 146_097;

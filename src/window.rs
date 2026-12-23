@@ -33,7 +33,7 @@ use crate::batch_rename;
 use crate::clipboard;
 use crate::connect;
 use crate::customize;
-use crate::desktop;
+use crate::desktop::{self, StackBy};
 use crate::edit_tags;
 use crate::folder::{self, Item, ItemData};
 use crate::go_to;
@@ -434,6 +434,7 @@ impl Component for FinderWindow {
             .read()
             .is_some_and(|order| order.column == views::TAGS)
             || *grouping.read() == Some(views::GroupBy::Tags)
+            || view_settings.read().stacks == Some(StackBy::Tags)
             || *mode.read() == ViewMode::Columns;
         // Search results come without Kind and tags but where the view orders or groups by them.
         let all_kinds = listed_order
@@ -642,12 +643,22 @@ impl Component for FinderWindow {
             revision.read();
             views::forget_listings(|_| true);
         });
+        // The desktop's open stacks, by their tiles' paths; every stack is closed again when Fushi starts.
+        let open_stacks = use_state(HashSet::<PathBuf>::new);
         let items = use_memo(move || {
             listings.read();
             let mut items = listing.read().clone();
             views::sort_by_folder_sizes(&mut items, *listed_order.read(), &folder_sizes.read());
             // Finder's gallery shows no groups, so it keeps the name order (sweep V25).
             match (*grouping.read()).filter(|_| *mode.read() != ViewMode::Gallery) {
+                _ if desktop => {
+                    if let Some(by) = view_settings.read().stacks {
+                        let folder = history.read().current().as_local().map(Path::to_path_buf);
+                        let today = *today.read();
+                        let folder = folder.unwrap_or_default();
+                        items = desktop::stacked(items, &folder, by, &open_stacks.read(), today);
+                    }
+                }
                 Some(views::GroupBy::Kind) => items.sort_by_cached_key(views::kind_group),
                 Some(views::GroupBy::Tags) => items.sort_by_key(views::tag_group),
                 None => {}
@@ -676,8 +687,10 @@ impl Component for FinderWindow {
             let mut column_path = column_path;
             column_path.set_if_modified(kept);
         });
+        let stacks = use_memo(move || view_settings.read().stacks);
         use_side_effect(move || {
             sort_order.read();
+            stacks.read();
             let mut selection = selection;
             selection.set(Vec::new());
         });
@@ -919,6 +932,7 @@ impl Component for FinderWindow {
         // View ▸ Show View Options: the panel shows this window's view while it is active, and changes it.
         let asked = view_options::use_front(move || view_options::Shown {
             folder: history.read().current().display_name(),
+            desktop,
             view: live_view(),
             own: always_opens(&folder_views.read(), history.read().current()),
         });
@@ -1567,11 +1581,7 @@ impl Component for FinderWindow {
         let menu_trash = trash_folder.clone();
         let folder_opener = open_window.clone();
         let open_rows = move |rows: Vec<usize>| {
-            let chosen: Vec<Item> = rows
-                .iter()
-                .filter_map(|&index| items.peek().get(index).cloned())
-                .collect();
-            for item in chosen {
+            for item in folder::chosen(&items.peek(), &rows) {
                 if *history.peek().current() == Location::AllTags {
                     let mut history = history;
                     history.write().push(Location::Tag(item.name.clone()));
@@ -1619,7 +1629,12 @@ impl Component for FinderWindow {
         let dropped_here = use_hook(|| Rc::new(Cell::new(false)));
         let last_press = pressed_at.clone();
         let closer = dismiss.clone();
-        let double_click = move |rows: Vec<usize>| {
+        let double_click = move |mut rows: Vec<usize>| {
+            // A click already opened or closed the stack: only File ▸ Open opens its files.
+            rows.retain(|&index| {
+                let items = items.peek();
+                items.get(index).is_some_and(|item| item.stack.is_empty())
+            });
             let held = bk::platform::modifier_flags();
             let command = held.contains(Modifiers::CONTROL);
             let since_press = last_press.get().map(|at| at.elapsed());
@@ -1712,6 +1727,40 @@ impl Component for FinderWindow {
                 _ if id == AS_LIST.id => mode.set(ViewMode::List),
                 _ if id == AS_COLUMNS.id => mode.set(ViewMode::Columns),
                 _ if id == AS_GALLERY.id => mode.set(ViewMode::Gallery),
+                _ if id.starts_with(desktop::STACK) => {
+                    let (mut open, mut selection) = (open_stacks, selection);
+                    let tile = PathBuf::from(id);
+                    let opens = !open.peek().contains(&tile);
+                    let tiles = match bk::platform::modifier_flags().contains(Modifiers::ALT) {
+                        true => items
+                            .peek()
+                            .iter()
+                            .filter(|item| !item.stack.is_empty())
+                            .map(|item| item.path.clone())
+                            .collect(),
+                        false => vec![tile],
+                    };
+                    // Its files come and go after the tile, so a chosen index would name another item.
+                    selection.set(Vec::new());
+                    let mut open = open.write();
+                    match opens {
+                        true => open.extend(tiles),
+                        false => open.retain(|path| !tiles.contains(path)),
+                    }
+                }
+                _ if desktop
+                    && (id == USE_GROUPS.id
+                        || id == toolbar::GROUP_NONE
+                        || desktop::STACK_KEYS
+                            .iter()
+                            .flatten()
+                            .any(|key| key.0.id == id)) =>
+                {
+                    let mut view_settings = view_settings;
+                    let mut options = *view_settings.peek();
+                    options.stacks = desktop::stacks_after(id, options.stacks);
+                    view_settings.set(options);
+                }
                 _ if id == USE_GROUPS.id
                     || id == GROUP_BY_KIND.id
                     || id == GROUP_BY_TAGS.id
@@ -1908,6 +1957,7 @@ impl Component for FinderWindow {
                 _ if id == views::ROTATE_LEFT || id == views::ROTATE_RIGHT => {
                     files.rotate(id == views::ROTATE_RIGHT)
                 }
+                _ if id == views::CHANGE_WALLPAPER => platform::open_wallpaper_settings(),
                 _ if id == views::SET_DESKTOP_PICTURE => {
                     if let [picture] = files.selected().as_slice() {
                         bk::prelude::spawn_global(bk::portal::set_desktop_image(picture.clone()));
@@ -2193,12 +2243,7 @@ impl Component for FinderWindow {
                     return;
                 }
                 sharing.set(false);
-                let listed = items.peek();
-                let chosen: Vec<Item> = selection
-                    .peek()
-                    .iter()
-                    .filter_map(|&index| listed.get(index).cloned())
-                    .collect();
+                let chosen = folder::chosen(&items.peek(), &selection.peek());
                 let anchor = match *share_anchor.peek() {
                     area if area.width() > 0.0 => area,
                     _ => {
@@ -2239,14 +2284,7 @@ impl Component for FinderWindow {
         );
         use_menu_enabled(UTILITIES.id, platform::utilities().is_some());
         use_submenu_items(RECENT_FOLDERS, recent_folder_items(&recent_folders.read()));
-        let selected: Vec<Item> = {
-            let listed = items.read();
-            selection
-                .read()
-                .iter()
-                .filter_map(|&index| listed.get(index).cloned())
-                .collect()
-        };
+        let selected = folder::chosen(&items.read(), &selection.read());
         // The path bar runs on to the one chosen item; in column view, through every chosen column (column-view.md).
         let trail: Vec<PathBuf> = match (*mode.read() == ViewMode::Columns, &selected[..]) {
             (true, _) => {
@@ -2589,16 +2627,43 @@ impl Component for FinderWindow {
         use_menu_checked(AS_COLUMNS.id, *mode.read() == ViewMode::Columns);
         use_menu_enabled(AS_GALLERY.id, true);
         use_menu_enabled(USE_GROUPS.id, true);
-        use_menu_checked(USE_GROUPS.id, grouping.read().is_some());
+        let stacks = view_settings.read().stacks.filter(|_| desktop);
+        use_menu_checked(
+            USE_GROUPS.id,
+            stacks.is_some() || !desktop && grouping.read().is_some(),
+        );
+        use_menu_label(
+            USE_GROUPS.id,
+            match desktop {
+                true => tr!("use-stacks"),
+                false => tr!("use-groups"),
+            },
+        );
+        use_menu_label(
+            GROUP_BY,
+            match desktop {
+                true => tr!("group-stacks-by"),
+                false => tr!("group-by"),
+            },
+        );
         use_menu_checked(AS_GALLERY.id, *mode.read() == ViewMode::Gallery);
         let icons = *mode.read() == ViewMode::Icons;
         let shown_sort = match icons {
             true => *arrangement.read(),
             false => *sort_order.read(),
         };
-        let free = icons && shown_sort.is_none() && grouping.read().is_none();
+        let free = icons
+            && shown_sort.is_none()
+            && stacks.is_none()
+            && (desktop || grouping.read().is_none());
         use_submenu_items(SORT_BY, sort_items(icons));
-        use_submenu_items(GROUP_BY, toolbar::group_items(*grouping.read(), true));
+        use_submenu_items(
+            GROUP_BY,
+            match desktop {
+                true => desktop::stack_items(stacks),
+                false => toolbar::group_items(*grouping.read(), true),
+            },
+        );
         use_menu_checked(SORT_BY_NONE.id, free && !*snaps_to_grid.read());
         use_menu_checked(SNAP_TO_GRID.id, free && *snaps_to_grid.read());
         let arrangeable = free && !items.read().is_empty();
@@ -2765,10 +2830,11 @@ impl Component for FinderWindow {
         .pop()
         .filter(|_| *mode.read() == ViewMode::Columns)
         .map_or_else(|| location.clone(), Location::Local);
-        // Sort By None in icon view is Finder's free arrangement; groups and search results stay arranged.
+        // Sort By None in icon view is Finder's free arrangement; groups and search results stay arranged. The desktop
+        // always hangs from its right edge: sorted or stacked it fills Finder's way and keeps the stored positions.
+        let arranged = desktop && (arrangement.read().is_some() || stacks.is_some());
         let free_arrangement = (*mode.read() == ViewMode::Icons
-            && arrangement.read().is_none()
-            && grouping.read().is_none()
+            && (desktop || arrangement.read().is_none() && grouping.read().is_none())
             && !searching)
             .then(|| {
                 let folder = location.clone();
@@ -2791,7 +2857,11 @@ impl Component for FinderWindow {
                     Some((columns, rows, _)) => {
                         let names: Vec<String> =
                             items.read().iter().map(views::position_key).collect();
-                        desktop::fill(&stored, &names, rows, columns)
+                        let filled = match arranged {
+                            true => desktop::clean_up_by(&names, rows),
+                            false => desktop::fill(&stored, &names, rows, columns),
+                        };
+                        filled
                             .into_iter()
                             .map(|(name, cell)| (name, desktop::on_screen(cell, columns)))
                             .collect()
@@ -2801,7 +2871,11 @@ impl Component for FinderWindow {
                 views::Arrangement {
                     positions,
                     snaps: *snaps_to_grid.read(),
+                    arranged,
                     on_move: Callback::new(move |moved: views::Positions| {
+                        if arranged {
+                            return;
+                        }
                         let moved = moved.into_iter().map(|(name, cell)| match grid {
                             Some((columns, _, _)) => (name, desktop::on_screen(cell, columns)),
                             None => (name, cell),
@@ -2826,6 +2900,7 @@ impl Component for FinderWindow {
             snaps: *snaps_to_grid.read(),
             preview: preview_on(),
             desktop,
+            stacks,
         };
         let content = views::content(
             *mode.read(),
@@ -2845,7 +2920,7 @@ impl Component for FinderWindow {
             (browser_path, column_rows, &column_chain.read()),
             *show_hidden.read(),
             (&current, expanded),
-            *grouping.read(),
+            grouping.read().filter(|_| !desktop),
             open_with_menu,
             Callback::new(move |(sources, folder)| files.drop_into(sources, folder)),
             free_arrangement,
@@ -3032,6 +3107,7 @@ impl Component for FinderWindow {
                             snaps: false,
                             preview: false,
                             desktop: false,
+                            stacks: None,
                         },
                         Callback::new(|_: Area| ()),
                         view.options.with_columns(preferences.read().column_view),
@@ -3630,6 +3706,7 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
             created: None,
             tags: vec![name.clone()],
             kind: tr!("folder").to_owned(),
+            stack: Vec::new(),
             name,
         })
         .map(Item::from)
@@ -3701,6 +3778,7 @@ fn place_item(name: &str, target: &str) -> Item {
         created: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
+        stack: Vec::new(),
     })
 }
 
@@ -3716,6 +3794,7 @@ fn volume_item(volume: &Volume) -> Option<Item> {
         created: None,
         tags: Vec::new(),
         kind: tr!("folder").to_owned(),
+        stack: Vec::new(),
     }))
 }
 
@@ -3818,7 +3897,7 @@ fn open_with_target(items: &[Item], selection: &[usize]) -> Option<PathBuf> {
     selection
         .first()
         .and_then(|&index| items.get(index))
-        .filter(|item| !item.is_dir && !item.path.is_symlink())
+        .filter(|item| !item.is_dir && !item.path.is_symlink() && item.stack.is_empty())
         .map(|item| item.path.clone())
 }
 
@@ -4254,11 +4333,9 @@ impl Files {
         if let Some((_, chosen)) = &*self.column.peek() {
             return chosen.clone();
         }
-        let items = self.items.peek();
-        self.selection
-            .peek()
+        folder::chosen(&self.items.peek(), &self.selection.peek())
             .iter()
-            .filter_map(|&index| items.get(index).map(|item| item.path.clone()))
+            .map(|item| item.path.clone())
             .collect()
     }
 
@@ -5515,7 +5592,10 @@ impl Files {
     }
 
     fn start_renaming_at(self, index: usize) {
-        let path = self.items.peek().get(index).map(|item| item.path.clone());
+        let items = self.items.peek();
+        let named = items.get(index).filter(|item| item.stack.is_empty());
+        let path = named.map(|item| item.path.clone());
+        drop(items);
         if let Some(path) = path {
             self.edit_name(&path);
         }

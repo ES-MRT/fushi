@@ -966,6 +966,10 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
    read them. Folder views and icon positions are keys of the domain, not
    files in the folders, so Fushi never writes a `.DS_Store` into a user's
    folder.
+5. **The desktop's wallpaper.** Change Wallpaper… starts the entry
+   `org.malaysia.Settings.desktop` with `x-malaysia-settings:wallpaper`, the
+   argument Malaysia's own menus give it. No specification says how to open a
+   desktop's wallpaper settings, so without that entry the item is left out.
 
 ## 16. Tools for AI clients
 

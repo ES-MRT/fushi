@@ -51,8 +51,18 @@ is measured before it is copied.
 3. Sort By: None, Snap to Grid, then the sort keys. Clean Up and Clean Up By
    exist only while Sort By is None and Stacks are off
    ([Apple mchlp2209](https://support.apple.com/guide/mac-help/mchlp2209/mac)).
-4. Use Stacks (⌃⌘0) and Group Stacks By (Kind, the four dates, Tags)
+4. Use Stacks (⌃⌘0) and Group Stacks By (None, Kind, the four dates, Tags)
    ([Apple mh35846](https://support.apple.com/en-au/guide/mac-help/mh35846)).
+   Off at first; it starts by Kind. Only files stack: folders stay apart,
+   below the stacks, and a file alone in its group stays an icon. The dates
+   make Today, Yesterday, Previous 7 Days, Previous 30 Days and then years. A
+   click opens a stack, whose files follow it in the next cells, and a second
+   click closes it; ⌥ does it to all. Turning stacks off gives every icon its
+   old place back
+   ([9to5Mac](https://9to5mac.com/2018/10/08/how-to-use-stacks-macos-mojave-video/),
+   [MacRumors](https://www.macrumors.com/how-to/use-stacks-in-macos-mojave/)).
+   Names: `LocalizableMerged.strings` `GROUP_*`, `GV12`, N148.1, N148.4 and
+   VO27 [local].
 5. Positions: files in `~/Desktop/.DS_Store` `Iloc` records, the icon centre
    in points from the top-left
    ([DSStoreFormat](https://metacpan.org/dist/Mac-Finder-DSStore/view/DSStoreFormat.pod));
@@ -167,6 +177,11 @@ is not merged.
    anchored top-right across sizes; new items take the next free cell in
    Finder's order (down, then leftward). Positions per output name, as
    Plasma's per-resolution sets.
+   Sorted or stacked, the desktop fills the same way and the stored cells
+   stay untouched. A stack is an item of the view whose `stack` holds its
+   files (`desktop::stacked`), so every command acts on them; the option is
+   kept with the desktop's View Options, and open stacks close when Fushi
+   restarts.
 7. **Look:** white names with a shadow, the icon's backing and the accent
    pill as Finder's; BK's `CollectionViewStyle` gains the label shadow, its
    values as ctdesign tokens once measured (§7).

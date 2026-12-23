@@ -88,6 +88,13 @@ pub const GROUP_BY_KIND: Action =
     Action::new("group-kind", || tr!("kind")).shortcut(keys(CONTROL_COMMAND, '2'));
 pub const GROUP_BY_TAGS: Action =
     Action::new("group-tags", || tr!("tags")).shortcut(keys(CONTROL_COMMAND, '7'));
+/// The desktop's Group Stacks By adds the dates, with ⌃⌘3 and ⌃⌘5.
+pub const GROUP_BY_LAST_OPENED: Action =
+    Action::new("group-last-opened", || tr!("date-last-opened"))
+        .shortcut(keys(CONTROL_COMMAND, '3'));
+pub const GROUP_BY_MODIFIED: Action =
+    Action::new("group-modified", || tr!("date-modified")).shortcut(keys(CONTROL_COMMAND, '5'));
+pub const GROUP_BY_CREATED: Action = Action::new("group-created", || tr!("date-created"));
 pub const SORT_BY_NONE: Action =
     Action::new("sort-none", || tr!("none")).shortcut(keys(CONTROL_OPTION_COMMAND, '0'));
 pub const SNAP_TO_GRID: Action = Action::new("snap-to-grid", || tr!("snap-to-grid"));

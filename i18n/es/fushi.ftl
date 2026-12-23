@@ -125,6 +125,10 @@ clipboard-text = texto
 clipboard-none = ninguno
 as-columns = Como columnas
 as-gallery = Como galería
+use-stacks = Apilar
+group-stacks-by = Apilar por
+change-wallpaper = Cambiar el fondo de pantalla…
+stack = Contenido apilado
 use-groups = Usar grupos
 sort-by = Ordenar por
 date-last-opened = Fecha de última apertura
@@ -593,6 +597,10 @@ move-items-here = { $count ->
 group-folders = Carpetas
 group-applications = Aplicaciones
 group-documents = Documentos
+group-no-date = Sin fecha
+group-today = Hoy
+group-yesterday = Ayer
+group-previous-days = Últimos { $days } días
 group-no-tags = Sin etiquetas
 group-pdf = Documentos PDF
 group-developer = Desarrollador
@@ -826,6 +834,7 @@ browse-in = { $view ->
     [gallery] Explorar con visualización como galería
    *[icons] Explorar con visualización como íconos
 }
+stack-by-label = Apilar por:
 group-by-label = Agrupar por:
 background = Fondo:
 background-default = Predeterminado

@@ -94,7 +94,7 @@ pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SANDBOXED_PREVIEWS, full_picture, play_video, run_media};
 pub use sys::{SAVED_SEARCH_EXTENSION, backups_dir, opened_dir, saved_searches_dir};
 pub use sys::{date_added, metadata_date, metadata_text, version};
-pub use sys::{has_terminal, open_in_terminal};
+pub use sys::{has_terminal, has_wallpaper_settings, open_in_terminal, open_wallpaper_settings};
 pub use sys::{locked, set_locked, set_stationery, stationery};
 pub use sys::{quick_actions, run_quick_action};
 

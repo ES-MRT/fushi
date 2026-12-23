@@ -40,6 +40,23 @@ pub struct ItemData {
     pub tags: Vec<String>,
     /// The Kind column's text (`platform::kind`), empty until its metadata is read.
     pub kind: String,
+    /// The files a pile on the desktop holds (`desktop::stacked`); empty for everything else.
+    pub stack: Vec<Item>,
+}
+
+/// The items at `indexes`, each once, a pile giving the files it holds.
+pub fn chosen(items: &[Item], indexes: &[usize]) -> Vec<Item> {
+    let mut seen = HashSet::new();
+    indexes
+        .iter()
+        .filter_map(|&index| items.get(index))
+        .flat_map(|item| match item.stack.is_empty() {
+            true => std::slice::from_ref(item),
+            false => &item.stack,
+        })
+        .filter(|item| seen.insert(&item.path))
+        .cloned()
+        .collect()
 }
 
 /// The bytes free for this user on the file system that holds `dir` (POSIX `statvfs`).
@@ -79,6 +96,7 @@ pub fn found(
         created,
         tags: Vec::new(),
         kind: String::new(),
+        stack: Vec::new(),
         path: path.to_path_buf(),
     }))
 }
@@ -118,6 +136,7 @@ pub fn device_item(
         created: None,
         tags: Vec::new(),
         kind,
+        stack: Vec::new(),
     }))
 }
 
@@ -195,6 +214,7 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
                 created: None,
                 tags: Vec::new(),
                 kind: String::new(),
+                stack: Vec::new(),
                 path,
             });
             Some((item, entry))

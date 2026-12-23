@@ -770,6 +770,13 @@ pub fn volumes() -> Vec<Volume> {
         .collect()
 }
 
+/// Fushi never owns the desktop on macOS, so its menu never asks.
+pub fn has_wallpaper_settings() -> bool {
+    false
+}
+
+pub fn open_wallpaper_settings() {}
+
 /// Finder's Quick Actions come from macOS services Fushi does not reach; the menu keeps only «Personalizar…».
 pub fn quick_actions(_paths: &[PathBuf]) -> Vec<crate::platform::QuickAction> {
     Vec::new()

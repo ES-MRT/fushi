@@ -72,6 +72,24 @@ Sort By submenu, icon view (`ArrangeByMenu.strings` / `ArrangeByMenu.nib`):
 
 The empty-space menu has no Services submenu and no Tags row.
 
+## Empty space, the desktop
+
+Source: the strings below, read on macOS 27.2.1, and Apple's pages ([mchlp2209](https://support.apple.com/guide/mac-help/mchlp2209/mac), [mh35846](https://support.apple.com/guide/mac-help/mh35846/mac)). No source transcribes the menu, so its order is a reconstruction and waits for one right click ([desktop.md](../desktop.md) §7).
+
+| # | English | es-419 | Key | Notes |
+|---|---|---|---|---|
+| 1 | New Folder | Nueva carpeta | N156 | Paste follows it, as in a window. |
+| — | separator | | | |
+| 2 | Get Info | Obtener información | N165 | |
+| 3 | Change Wallpaper… | Cambiar el fondo de pantalla… | N164 | Fushi opens Malaysia's System Settings at Wallpaper ([linux-integration.md](../linux-integration.md) §15) and leaves the item out elsewhere. |
+| 4 | Edit Widgets… | Editar widgets… | N164.5 | Fushi leaves it out: nothing on Linux runs it yet. |
+| — | separator | | | |
+| 5 | Use Stacks | Apilar | N148.1 | ✓ when stacks are on. |
+| 6 | Group Stacks By ▸ | Apilar por ▸ | N148.4 | Only while stacks are on. |
+| 7 | Sort By ▸ | Ordenar por ▸ | N149.1 | |
+| 8 | Clean Up, Clean Up By ▸ | Alinear, Alinear por ▸ | N169.3, N169.3.2 | Absent while stacks are on (mchlp2209). |
+| 9 | Show View Options | Mostrar opciones de visualización | N35 | |
+
 ## Empty space, list view
 
 Source: `mshot fxm-vacia 0.2.0.0 … 'Ordenar por'`, screenshot [context-menus-list-empty.png](../reference/finder-behavior/context-menus-list-empty.png).

@@ -28,6 +28,7 @@ use torin::prelude::{Area, Content, Gaps, Position};
 
 use bk::styles::Rgba;
 
+use crate::desktop::{self, StackBy};
 use crate::folder::{self, Item};
 use crate::live::ShownDetails;
 use crate::localize::tr;
@@ -174,7 +175,14 @@ pub fn content(
 ) -> Element {
     let grouped = grouping.is_some();
     let menu = {
-        let (listed, view) = (items.clone(), (mode, grouped, free.is_some()));
+        let (listed, view) = (
+            items.clone(),
+            (
+                mode,
+                grouped,
+                free.as_ref().is_some_and(|free| !free.arranged),
+            ),
+        );
         Rc::new(move |targets: Vec<usize>| {
             context_menu(selection, targets, &listed, &open_with_menu, view, place)
         })
@@ -195,7 +203,7 @@ pub fn content(
                 icon_size,
                 grouping,
                 options,
-                place.desktop,
+                (place.desktop, on_action.clone()),
             )
             .on_selection_frame(selection_frame)
             .context_menu(move |targets| menu(targets), on_action)
@@ -582,6 +590,7 @@ fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right:
         snaps: false,
         preview: true,
         desktop: false,
+        stacks: None,
     };
     // Finder's band, left to right: Rotate Left (⌥ Rotate Right) for pictures it can turn, then More…
     // (column-view.md "Quick Actions by file type"); Markup and Create PDF are Apple's own.
@@ -718,7 +727,7 @@ fn group_title(by: GroupBy, item: &Item) -> String {
     }
 }
 
-fn kind_group_title(group: usize) -> String {
+pub fn kind_group_title(group: usize) -> String {
     match group {
         0 => tr!("group-folders"),
         1 => tr!("group-applications"),
@@ -886,7 +895,7 @@ fn sort_by_keys<K>(items: &mut [Item], keys: &[K], cmp: impl Fn(&K, &K) -> Order
 
 /// A date column's value for `item`: when it was made, last opened or added to its folder. Date Created reads
 /// what the listing already fetched; an item found without metadata (a search hit) is stat'ed.
-fn column_date(item: &Item, column: usize) -> Option<SystemTime> {
+pub fn column_date(item: &Item, column: usize) -> Option<SystemTime> {
     match column {
         DATE_MODIFIED => item.modified,
         DATE_CREATED => item.created.or_else(|| {
@@ -1273,6 +1282,8 @@ pub struct Arrangement {
     pub positions: Positions,
     pub snaps: bool,
     pub on_move: Callback<Positions, ()>,
+    /// Sort By or Use Stacks gives the desktop's cells: no icon moves by hand.
+    pub arranged: bool,
     /// The width left of the first column: the desktop's grid hangs from the right edge, as Finder's.
     pub leading: f32,
 }
@@ -1375,9 +1386,9 @@ fn drag_payload(items: &Rc<Vec<Item>>) -> impl Fn(Vec<usize>) -> DragPayload + '
     let items = items.clone();
     move |chosen: Vec<usize>| {
         DragPayload::Files(
-            chosen
+            folder::chosen(&items, &chosen)
                 .iter()
-                .filter_map(|&index| items.get(index).map(|item| item.path.clone()))
+                .map(|item| item.path.clone())
                 .collect(),
         )
     }
@@ -1389,6 +1400,7 @@ fn drag_preview(items: &Rc<Vec<Item>>, size: f32) -> impl Fn(usize) -> Option<By
     move |index| {
         items
             .get(index)
+            .map(|item| item.stack.first().unwrap_or(item))
             .and_then(|item| icons::icon(&item.path, size))
     }
 }
@@ -1428,11 +1440,12 @@ fn context_menu(
     if targets.is_empty() {
         return background_menu(view, !items.is_empty(), place);
     }
-    let chosen: Vec<&Item> = targets
-        .iter()
-        .filter_map(|&index| items.get(index))
-        .collect();
-    let menu = item_menu(&chosen, place, open_with.call(targets.clone()));
+    let chosen = folder::chosen(items, &targets);
+    let menu = item_menu(
+        &chosen.iter().collect::<Vec<_>>(),
+        place,
+        open_with.call(targets.clone()),
+    );
     selection.set_if_modified(targets);
     menu
 }
@@ -1485,12 +1498,14 @@ pub struct MenuPlace {
     pub preview: bool,
     /// The desktop's grid: its own menus and Finder's desktop names (docs/desktop.md).
     pub desktop: bool,
+    pub stacks: Option<StackBy>,
 }
 
 // Finder's item menu for `chosen`, with Open With when apps are known.
 /// The id prefix of a Quick Action's menu row; the rest is the action's `platform::QuickAction::id`.
 pub const QUICK_ACTION: &str = "quick-action:";
 pub const SET_DESKTOP_PICTURE: &str = "set-desktop-picture";
+pub const CHANGE_WALLPAPER: &str = "change-wallpaper";
 pub const ROTATE_LEFT: &str = "rotate-left";
 pub const ROTATE_RIGHT: &str = "rotate-right";
 
@@ -1704,17 +1719,35 @@ fn background_menu(
         MenuItem::Separator,
         GET_INFO.item(true),
         alternate(SHOW_INSPECTOR, true),
-        MenuItem::Separator,
     ]);
-    // The desktop is always icons, ungrouped.
-    if !place.desktop {
-        menu.extend([MenuItem::submenu(tr!("view"), views), groups]);
+    // The desktop is always icons, and stacks where a window groups.
+    match place.desktop {
+        true => {
+            if platform::has_wallpaper_settings() {
+                menu.push(MenuItem::action(CHANGE_WALLPAPER, tr!("change-wallpaper")));
+            }
+            let stacked = CheckState::Checkbox(place.stacks.is_some());
+            menu.extend([
+                MenuItem::Separator,
+                labeled(USE_GROUPS.item_with(true, stacked), tr!("use-stacks")),
+            ]);
+            if place.stacks.is_some() {
+                let keys = desktop::stack_items(place.stacks);
+                menu.push(MenuItem::submenu(tr!("group-stacks-by"), keys));
+            }
+        }
+        false => menu.extend([
+            MenuItem::Separator,
+            MenuItem::submenu(tr!("view"), views),
+            groups,
+        ]),
     }
     menu.push(MenuItem::submenu(
         tr!("sort-by"),
         sort_checked(icons, free, place),
     ));
-    if icons && has_items {
+    // Finder's desktop has neither item while its files stack (docs/desktop.md §2.3).
+    if icons && has_items && place.stacks.is_none() {
         let orders = CLEAN_UP_ORDERS
             .iter()
             .map(|(action, _)| action.item(free))
@@ -1796,7 +1829,7 @@ fn icon_view(
     icon_size: f32,
     grouping: Option<GroupBy>,
     options: Options,
-    desktop: bool,
+    (desktop, on_action): (bool, Callback<String, ()>),
 ) -> CollectionView {
     let (tile_width, tile_height) = grid_pitch(icon_size, options);
     let mut group = None;
@@ -1845,6 +1878,12 @@ fn icon_view(
             let items = items.clone();
             move |index| {
                 let item = &items[index];
+                if let Some(top) = item.stack.first() {
+                    let open = items
+                        .get(index + 1)
+                        .is_some_and(|next| next.path == top.path);
+                    return stack_icon(item, open, icon_size, options.icon_preview, &on_action);
+                }
                 let image = listed_image(item, icon_size, options.icon_preview);
                 match options.icon_preview && !item.is_dir {
                     true => PageArrows {
@@ -1865,9 +1904,13 @@ fn icon_view(
         .item_info({
             let items = items.clone();
             move |index| {
+                let item = &items[index];
                 options
                     .item_info
-                    .then(|| view_options::item_info(&items[index]))
+                    .then(|| match item.stack.len() {
+                        0 => view_options::item_info(item),
+                        count => Some(tr!("items-count", count = count).to_string()),
+                    })
                     .flatten()
             }
         })
@@ -2606,7 +2649,7 @@ impl Component for Preview {
                 None => text_preview(item, (width, picture))
                     .unwrap_or_else(|| view_image(item, width.min(picture), true).into_element()),
             },
-            _ => stack(items, width.min(picture)),
+            _ => stack(items, width.min(picture), true),
         };
         let created: Vec<SystemTime> = paths
             .iter()
@@ -2746,9 +2789,59 @@ impl Component for Preview {
     }
 }
 
+// A stack on the desktop: its first files fanned with the first in front or, once open, a plate with a down arrow. A
+// click opens or closes it, ⌥ every stack; ⇧ and ⌘ only choose it, as any icon.
+// shortcut: the fan is the preview pane's and the plate is drawn from Finder's description; measure both on a Mac.
+fn stack_icon(
+    item: &Item,
+    open: bool,
+    size: f32,
+    previews: bool,
+    on_action: &Callback<String, ()>,
+) -> Element {
+    let picture = match open {
+        true => rect()
+            .width(Size::px(size))
+            .height(Size::px(size))
+            .center()
+            .corner_radius(size * 0.2)
+            .background_style(ShapeStyle::Color(OPEN_STACK))
+            .child(
+                Image::system(Symbol::ChevronDown)
+                    .size(size * 0.4)
+                    .style(|style| ImageStyle {
+                        foreground: StateValue::new(ShapeStyle::Color(DESKTOP_LABEL)),
+                        ..style
+                    }),
+            )
+            .into_element(),
+        false => {
+            let top: Vec<Item> = item.stack.iter().take(3).rev().cloned().collect();
+            stack(&top, size, previews)
+        }
+    };
+    let (on_action, path) = (on_action.clone(), item.path.to_string_lossy().into_owned());
+    rect()
+        .on_press(move |_| {
+            let held = bk::platform::modifier_flags();
+            if !held.intersects(Modifiers::SHIFT | Modifiers::CONTROL | Modifiers::META) {
+                on_action.call(path.clone());
+            }
+        })
+        .child(picture)
+        .into_element()
+}
+
+const OPEN_STACK: Rgba = Rgba {
+    r: 0.5,
+    g: 0.5,
+    b: 0.5,
+    a: 0.6,
+};
+
 // Finder's picture of several items: the last three fanned, the newest upright in front (measured
 // with three; the tilts are read from the capture).
-fn stack(items: &[Item], side: f32) -> Element {
+fn stack(items: &[Item], side: f32, previews: bool) -> Element {
     const TILTS: [f32; 3] = [-6.0, 5.0, 0.0];
     let shown = &items[items.len().saturating_sub(TILTS.len())..];
     let tilts = &TILTS[TILTS.len() - shown.len()..];
@@ -2769,7 +2862,7 @@ fn stack(items: &[Item], side: f32) -> Element {
                         .height(Size::px(side))
                         .center()
                         .rotate(tilt)
-                        .child(view_image(item, side * STACKED, true))
+                        .child(view_image(item, side * STACKED, previews))
                         .into_element()
                 }),
         )
@@ -3320,6 +3413,7 @@ mod tests {
             created: None,
             tags: Vec::new(),
             kind: String::new(),
+            stack: Vec::new(),
         })
     }
 
@@ -3530,6 +3624,7 @@ mod tests {
             snaps: false,
             preview: false,
             desktop: false,
+            stacks: None,
         }
     }
 
@@ -3826,6 +3921,7 @@ mod tests {
                 created,
                 tags: Vec::new(),
                 kind: String::new(),
+                stack: Vec::new(),
             })
         };
         let day = |days: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(days * 86_400);
