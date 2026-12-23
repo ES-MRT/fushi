@@ -974,6 +974,7 @@ impl Component for FinderWindow {
         });
         use_side_effect({
             let mut shown = None::<Location>;
+            let trash_folder = sidebar::place_of(&places, PlaceKind::Trash);
             move || {
                 let (mut place, mut selection, mut recent_folders) =
                     (place, selection, recent_folders);
@@ -988,11 +989,10 @@ impl Component for FinderWindow {
                     let mut expanded = expanded;
                     expanded.set(HashSet::new());
                 }
-                // Recents and the other places that are not folders stay out of Go ▸ Recent Folders.
-                if let Some(folder) = current
-                    .as_local()
-                    .filter(|folder| !desktop && folder.is_dir())
-                {
+                // Recents, the Trash and the other places that are not folders stay out of Go ▸ Recent Folders.
+                if let Some(folder) = current.as_local().filter(|folder| {
+                    !desktop && folder.is_dir() && trash_folder.as_deref() != Some(*folder)
+                }) {
                     let mut recent = recent_folders.peek().clone();
                     recent.retain(|listed| listed != folder);
                     recent.insert(0, folder.to_path_buf());

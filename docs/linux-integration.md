@@ -170,7 +170,7 @@ place is empty.
   folder it shows as `inode/directory`, as KIO does for Dolphin
   ([KRecentDocument](https://invent.kde.org/frameworks/kio/-/blob/master/src/core/krecentdocument.cpp)):
   the Dock lists those in Fushi's menu, as Finder's Dock menu lists its recent
-  folders. Go ▸ Recent Folders ▸ Clear Menu takes them out, and the Recents
+  folders. The Trash is not added. Go ▸ Recent Folders ▸ Clear Menu takes them out, and the Recents
   place leaves folders out, as Finder's does.
 
 **Trash item.** Count entries of every `info/` directory (section 2). The icon
