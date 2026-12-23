@@ -1958,6 +1958,7 @@ impl Component for FinderWindow {
                     files.rotate(id == views::ROTATE_RIGHT)
                 }
                 _ if id == views::CHANGE_WALLPAPER => platform::open_wallpaper_settings(),
+                _ if id == views::EDIT_WIDGETS => platform::edit_widgets(),
                 _ if id == views::SET_DESKTOP_PICTURE => {
                     if let [picture] = files.selected().as_slice() {
                         bk::prelude::spawn_global(bk::portal::set_desktop_image(picture.clone()));

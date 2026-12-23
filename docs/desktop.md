@@ -211,10 +211,9 @@ order waits on one right click by the owner (§7).
 
 1. **Measured look (§7):** ctdesign tokens for the label shadow and
    desktop selection; the context menus as captured.
-2. **Edit Widgets…** in the desktop's menu, once Malaysia offers a way to
-   start it.
-3. **Stacks, what is left:** the pile's and the open stack's exact look, the
+2. **Stacks, what is left:** the pile's and the open stack's exact look, the
    Screenshots stack, «Sort Stacks By», and the two-finger scrub over a stack.
 
-Left out: desktop widgets (WindowManager owns them, not Finder), iCloud
-Desktop, Import from iPhone, and Stage Manager's own hide setting.
+Left out: the widgets themselves (WindowManager owns them, not Finder; Fushi
+only has Edit Widgets…), iCloud Desktop, Import from iPhone, and Stage
+Manager's own hide setting.

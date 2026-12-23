@@ -970,6 +970,9 @@ Finder keeps its settings in one domain, `com.apple.finder`, written through
    `org.malaysia.Settings.desktop` with `x-malaysia-settings:wallpaper`, the
    argument Malaysia's own menus give it. No specification says how to open a
    desktop's wallpaper settings, so without that entry the item is left out.
+6. **The desktop's widgets.** Edit Widgets… runs `malaysia-shell widgets
+   --edit`, which opens the gallery of Malaysia's shell. Without that program
+   the item is left out.
 
 ## 16. Tools for AI clients
 

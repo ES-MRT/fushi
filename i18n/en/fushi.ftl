@@ -128,6 +128,7 @@ as-gallery = as Gallery
 use-stacks = Use Stacks
 group-stacks-by = Group Stacks By
 change-wallpaper = Change Wallpaper…
+edit-widgets = Edit Widgets…
 stack = Stack
 use-groups = Use Groups
 sort-by = Sort By

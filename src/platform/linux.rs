@@ -1354,6 +1354,19 @@ pub fn open_wallpaper_settings() {
     }
 }
 
+const WIDGETS: &str = "malaysia-shell";
+
+/// Malaysia's shell draws the desktop's widgets; elsewhere the desktop's menu leaves the item out.
+pub fn has_widgets() -> bool {
+    installed(WIDGETS)
+}
+
+pub fn edit_widgets() {
+    if let Ok(mut child) = Command::new(WIDGETS).args(["widgets", "--edit"]).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 /// Makes `app` the default for `path`'s type in the user's `mimeapps.list`, as Get Info's Change All… does; Linux
 /// has no per-file choice (docs/linux-integration.md §10).
 pub fn set_default_app(path: &Path, app: &App) -> io::Result<()> {

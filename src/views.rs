@@ -1506,6 +1506,7 @@ pub struct MenuPlace {
 pub const QUICK_ACTION: &str = "quick-action:";
 pub const SET_DESKTOP_PICTURE: &str = "set-desktop-picture";
 pub const CHANGE_WALLPAPER: &str = "change-wallpaper";
+pub const EDIT_WIDGETS: &str = "edit-widgets";
 pub const ROTATE_LEFT: &str = "rotate-left";
 pub const ROTATE_RIGHT: &str = "rotate-right";
 
@@ -1725,6 +1726,9 @@ fn background_menu(
         true => {
             if platform::has_wallpaper_settings() {
                 menu.push(MenuItem::action(CHANGE_WALLPAPER, tr!("change-wallpaper")));
+            }
+            if platform::has_widgets() {
+                menu.push(MenuItem::action(EDIT_WIDGETS, tr!("edit-widgets")));
             }
             let stacked = CheckState::Checkbox(place.stacks.is_some());
             menu.extend([

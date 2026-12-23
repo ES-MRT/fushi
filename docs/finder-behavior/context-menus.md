@@ -82,7 +82,7 @@ Source: the strings below, read on macOS 27.2.1, and Apple's pages ([mchlp2209](
 | — | separator | | | |
 | 2 | Get Info | Obtener información | N165 | |
 | 3 | Change Wallpaper… | Cambiar el fondo de pantalla… | N164 | Fushi opens Malaysia's System Settings at Wallpaper ([linux-integration.md](../linux-integration.md) §15) and leaves the item out elsewhere. |
-| 4 | Edit Widgets… | Editar widgets… | N164.5 | Fushi leaves it out: nothing on Linux runs it yet. |
+| 4 | Edit Widgets… | Editar widgets… | N164.5 | Fushi opens Malaysia's widget gallery ([linux-integration.md](../linux-integration.md) §15) and leaves the item out elsewhere. |
 | — | separator | | | |
 | 5 | Use Stacks | Apilar | N148.1 | ✓ when stacks are on. |
 | 6 | Group Stacks By ▸ | Apilar por ▸ | N148.4 | Only while stacks are on. |

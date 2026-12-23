@@ -128,6 +128,7 @@ as-gallery = Como galería
 use-stacks = Apilar
 group-stacks-by = Apilar por
 change-wallpaper = Cambiar el fondo de pantalla…
+edit-widgets = Editar widgets…
 stack = Contenido apilado
 use-groups = Usar grupos
 sort-by = Ordenar por

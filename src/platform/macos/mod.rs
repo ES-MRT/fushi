@@ -777,6 +777,12 @@ pub fn has_wallpaper_settings() -> bool {
 
 pub fn open_wallpaper_settings() {}
 
+pub fn has_widgets() -> bool {
+    false
+}
+
+pub fn edit_widgets() {}
+
 /// Finder's Quick Actions come from macOS services Fushi does not reach; the menu keeps only «Personalizar…».
 pub fn quick_actions(_paths: &[PathBuf]) -> Vec<crate::platform::QuickAction> {
     Vec::new()
