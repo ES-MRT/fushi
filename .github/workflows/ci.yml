@@ -16,12 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Freya ships no prebuilt Skia for BK's Linux features, so clang, python3, ninja, git and curl build it; BK links
-      # Wayland, xkbcommon, fontconfig and freetype.
+      # Wayland, xkbcommon, fontconfig and freetype, and Fushi links libheif (HEIF pictures).
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev git curl python3 ninja-build pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev git curl python3 ninja-build pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libheif-dev
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
