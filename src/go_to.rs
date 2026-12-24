@@ -300,6 +300,7 @@ impl Component for GoToPanel {
                             .width(Size::fill())
                             .auto_focus(true)
                             .on_navigate(on_key)
+                            .tab_navigates(true)
                             .style(|style| SearchFieldStyle {
                                 icon_size: 0.0,
                                 icon_gap: 0.0,
@@ -356,6 +357,8 @@ pub fn shown_name(typed: &str, home: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -401,6 +404,33 @@ mod tests {
         );
         assert_eq!(breadcrumb(Path::new("/"), 58), ["/"]);
         assert_eq!(breadcrumb(Path::new("/etc"), 2), ["etc"]);
+    }
+
+    #[test]
+    fn tab_in_the_panel_completes_the_typed_path_and_return_goes_there() {
+        thread_local! {
+            static WENT: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+        }
+        let dir = std::env::temp_dir().join(format!("fushi-goto-tab-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Documentos")).unwrap();
+        let current = dir.clone();
+        let app = Application::new(crate::ID).window("Go to Folder", move || {
+            GoToPanel(GoToFolder {
+                current: current.clone(),
+                go: Callback::new(|went| WENT.set(Some(went))),
+            })
+        });
+        let mut window =
+            bk::testing::TestWindow::new(app, torin::prelude::Size2D::new(600.0, 300.0));
+        // The field takes the focus a frame after it mounts.
+        window.runner.sync_and_update();
+        window.runner.write_text(format!("{}/doc", dir.display()));
+        for key in [NamedKey::Tab, NamedKey::Enter] {
+            window.runner.press_key(Key::Named(key));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let completed = format!("{}/Documentos/", dir.display());
+        assert_eq!(WENT.take(), Some((dir.join("Documentos"), completed)));
     }
 
     #[test]

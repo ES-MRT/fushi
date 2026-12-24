@@ -46,5 +46,18 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
             window.perform(step.id);
         }
     }
+    // Tab stays in the list, where it picks the next name as Finder's, and does not walk on: `Table::tab_selects`.
+    window.perform(AS_LIST.id);
+    let list = window.runner.find(|_, element| {
+        let list = element.accessibility();
+        (list.builder.role() == AccessibilityRole::Tree).then_some(list.a11y_id)
+    });
+    // The list takes the default focus two frames after it mounts.
+    for _ in 0..2 {
+        window.runner.sync_and_update();
+    }
+    assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
+    window.runner.press_key(Key::Named(NamedKey::Tab));
+    assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
     let _ = fs::remove_dir_all(folder);
 }

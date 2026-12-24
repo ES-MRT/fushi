@@ -2021,6 +2021,7 @@ fn list_view(
                 tr!("date-added"),
             ],
         )
+        .tab_selects(true)
         .style(move |style| TableStyle {
             row_height,
             icon_size,
