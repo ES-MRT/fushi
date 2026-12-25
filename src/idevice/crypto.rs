@@ -4,8 +4,6 @@
 
 use std::io::Read;
 
-// ---------- hashes ----------
-
 /// Merkle-Damgard padding with a 64-bit bit length (big-endian for SHA, little-endian for MD5).
 fn md_blocks(data: &[u8], little_endian: bool, mut compress: impl FnMut(&[u8; 64])) {
     let bits = (data.len() as u64).wrapping_mul(8);
@@ -159,8 +157,6 @@ pub fn md5(data: &[u8]) -> [u8; 16] {
     out
 }
 
-// ---------- HMAC and PRF ----------
-
 /// HMAC (RFC 2104) over a 64-byte-block hash.
 fn hmac<const N: usize>(hash: fn(&[u8]) -> [u8; N], key: &[u8], data: &[u8]) -> [u8; N] {
     let mut k = [0u8; 64];
@@ -221,8 +217,6 @@ pub fn prf10(secret: &[u8], label: &[u8], seed: &[u8], len: usize) -> Vec<u8> {
     let b = p_hash(hmac_sha1, &secret[secret.len() - half..], &seed, len);
     a.iter().zip(&b).map(|(x, y)| x ^ y).collect()
 }
-
-// ---------- AES ----------
 
 fn xtime(a: u8) -> u8 {
     (a << 1) ^ if a & 0x80 != 0 { 0x1b } else { 0 }
@@ -404,8 +398,6 @@ pub fn cbc_decrypt(aes: &Aes, iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-// ---------- big integers: little-endian u64 limbs ----------
-
 fn from_be(bytes: &[u8]) -> Vec<u64> {
     let mut limbs: Vec<u64> = bytes
         .rchunks(8)
@@ -576,8 +568,6 @@ fn strip(bytes: &[u8]) -> &[u8] {
     &bytes[bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len())..]
 }
 
-// ---------- RSA ----------
-
 /// An RSA public key (big-endian, no leading zeros required).
 pub struct RsaPublic {
     pub n: Vec<u8>,
@@ -603,7 +593,7 @@ impl RsaPublic {
         Some(self.raw(&[&[0, 2], &ps[..], &[0], message].concat()))
     }
 
-    /// Raw m^e mod n, output padded to the modulus length (used by tests to verify signatures).
+    /// Raw m^e mod n, output padded to the modulus length.
     pub fn raw(&self, input: &[u8]) -> Vec<u8> {
         to_be(
             &mod_exp(&from_be(input), &self.e, &from_be(&self.n)),
@@ -623,7 +613,7 @@ pub struct RsaPrivate {
 }
 
 impl RsaPrivate {
-    /// RSASSA-PKCS1-v1_5 type-1 padding of `t` then m^d mod n (CRT if you like); `t` is a DigestInfo (TLS 1.2) or the raw 36-byte MD5||SHA1 (TLS 1.0).
+    /// RSASSA-PKCS1-v1_5 type-1 padding of `t` then m^d mod n; `t` is a DigestInfo (TLS 1.2) or the raw 36-byte MD5||SHA1 (TLS 1.0).
     pub fn sign(&self, t: &[u8]) -> Option<Vec<u8>> {
         let k = strip(&self.n).len();
         if t.len() + 11 > k {
@@ -665,8 +655,6 @@ pub fn digest_info_sha1(hash: &[u8; 20]) -> Vec<u8> {
     ];
     [&prefix[..], hash].concat()
 }
-
-// ---------- DER / PEM ----------
 
 /// One TLV: (tag, contents, rest). Definite lengths only.
 fn tlv(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {

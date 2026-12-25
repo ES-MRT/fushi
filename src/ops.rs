@@ -315,7 +315,7 @@ fn archive_stem(path: &Path) -> Option<String> {
 }
 
 /// Expands the archive `archive` beside itself as Finder's Archive Utility does: its one top item under a free name,
-/// or a folder named after the archive for several. A failure, or `keep_going` answering false, leaves nothing but the
+/// or a folder named after the archive for several or for one hidden item. A failure, or `keep_going` answering false, leaves nothing but the
 /// archive.
 pub fn expand(archive: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let folder = archive.parent().ok_or(io::ErrorKind::InvalidInput)?;

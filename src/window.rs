@@ -3714,7 +3714,6 @@ fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
         .collect()
 }
 
-// A place that opens by its URI (the Network item, a network place): it is no file, so it has no size, date or tags.
 // Why a device folder shows nothing, and what the person can do about it.
 fn device_problem(access: &crate::idevice::Access, name: &str) -> Element {
     use crate::idevice::Access;
@@ -3768,6 +3767,7 @@ pub(crate) fn device_copy_failure(
     (title.to_owned(), io::Error::new(error.kind(), ""))
 }
 
+// A place that opens by its URI (the Network item, a network place): it is no file, so it has no size, date or tags.
 fn place_item(name: &str, target: &str) -> Item {
     Item::from(ItemData {
         name: name.to_owned(),
@@ -3902,11 +3902,11 @@ fn open_with_target(items: &[Item], selection: &[usize]) -> Option<PathBuf> {
         .map(|item| item.path.clone())
 }
 
-/// Finder's Open With submenu: the default app with its suffix, a separator, the others by name, then Other….
-// App Store… is Apple's, so it is not listed.
 // Finder lists Open With's apps with their 16 pt icons.
 const MENU_APP_ICON: f32 = 16.0;
 
+/// Finder's Open With submenu: the default app with its suffix, a separator, the others by name, then Other….
+// App Store… is Apple's, so it is not listed.
 fn open_with_items(apps: &[App]) -> Vec<MenuItem> {
     let item = |(index, app): (usize, &App)| {
         let label = match app.is_default {
@@ -4881,7 +4881,6 @@ impl Files {
     }
 
     /// FileManager1 and a second `fushi`: a window per folder, with the items selected, or their Info windows.
-    // shortcut: the request's activation token is not used yet.
     pub fn show(self, request: ShowRequest, open_window: &OpenWindowAction) {
         match request.show {
             Show::Folders => {

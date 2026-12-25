@@ -85,7 +85,6 @@ pub const LIST_COLUMN_WIDTHS: [(usize, f32); 9] = [
     (COMMENTS, 300.0),
     (TAGS, 100.0),
 ];
-// Finder's Kind cell at its default width: 115 pt less 6 pt of inset on each side.
 // Finder's column view, measured: 245 pt columns and rows 24 pt apart with 18 pt icons at text 13, each 2 pt more
 // for every 3 pt of text (column-view.md "Rows"); in a row's band the icon starts 6 pt in, its name 4 pt after it,
 // and a 10 pt chevron's box ends 2 pt before the band's end. The preview column's content is 203 pt wide, its
@@ -435,8 +434,6 @@ pub fn content(
     }
 }
 
-/// A view laid out with the insets of the bars floating over it, for views that do not scroll by
-/// themselves (a BK `ScrollView` pads its content by them on its own).
 /// Keeps the width the preview pane covers of the window's views, for what the window measures around them.
 #[derive(PartialEq)]
 pub struct CoveredWidth(pub State<f32>);
@@ -578,8 +575,7 @@ impl Component for PreviewPane {
     }
 }
 
-// Finder's Quick Actions band at the foot of the pane: opaque in the content's color, «Más…» (More…)
-// centered. Fushi has no Quick Actions, so «Más…» opens the item's own actions.
+// Finder's Quick Actions band at the foot of the pane, opaque in the content's color; «Más…» opens the item's menu.
 fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right: bool) -> Element {
     // shortcut: the pane reads no place, so in the Trash its menu shows a folder's entries; pass the window's
     // place when the pane matters there.
@@ -641,8 +637,6 @@ fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right:
 }
 
 // One of the band's actions: its glyph over its name, which Finder wraps on two lines within 74 pt.
-// shortcut: Finder's glyphs are SF's `rotate.left` and `rotate.right`; BK has neither yet, so the band shows
-// `arrow.counterclockwise` and `arrow.clockwise`.
 fn quick_action(symbol: Symbol, title: String, press: impl Fn() + 'static) -> Element {
     VStack::new()
         .center()
@@ -1501,7 +1495,6 @@ pub struct MenuPlace {
     pub stacks: Option<StackBy>,
 }
 
-// Finder's item menu for `chosen`, with Open With when apps are known.
 /// The id prefix of a Quick Action's menu row; the rest is the action's `platform::QuickAction::id`.
 pub const QUICK_ACTION: &str = "quick-action:";
 pub const SET_DESKTOP_PICTURE: &str = "set-desktop-picture";
@@ -1551,6 +1544,7 @@ fn desktop_picture(paths: &[&Path]) -> Option<PathBuf> {
     .then(|| path.to_path_buf())
 }
 
+// Finder's item menu for `chosen`, with Open With when apps are known.
 fn item_menu(chosen: &[&Item], place: MenuPlace, open_with: Vec<MenuItem>) -> Vec<MenuItem> {
     let Abilities {
         write,
@@ -2327,7 +2321,6 @@ fn disclosure_rows(
         .collect()
 }
 
-// A folder the list and column views open; a package (an app, a bundle) is one item there, as in Finder.
 /// A folder that opens as one: not a package, which opens as a document.
 pub fn is_folder(item: &Item) -> bool {
     item.is_dir && !platform::is_package(&item.path)

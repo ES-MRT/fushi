@@ -1,6 +1,6 @@
 //! A full backup of a device to this computer, over mobilebackup2, as idevicebackup2 and Finder make it
 //! (docs/ios-devices.md): the host writes Info.plist, then serves the device's DeviceLink messages, which write the
-//! backup's files into `<root>/<udid>/`. Only the backup folder is written; nothing on the device changes.
+//! backup's files into `<root>/<udid>/`. A backup writes only its folder: nothing on the device changes.
 
 use std::fs;
 use std::io::{self, Read, Write};

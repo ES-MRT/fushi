@@ -321,8 +321,6 @@ fn heard(attachment: Attachment) {
     }
 }
 
-// Describes `device`, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
-// attached: a locked device shows its files once the person unlocks it.
 fn set_links(registry: &mut Registry, udid: &str, links: Vec<Link>) {
     for phone in registry
         .phones
@@ -334,6 +332,8 @@ fn set_links(registry: &mut Registry, udid: &str, links: Vec<Link>) {
     publish(registry);
 }
 
+// Describes the device, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
+// attached: a locked device shows its files once the person unlocks it.
 fn keep_described(udid: String) {
     loop {
         let mut phone = describe(&udid);

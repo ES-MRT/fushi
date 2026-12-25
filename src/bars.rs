@@ -168,7 +168,6 @@ fn finder_path_style(style: PathControlStyle) -> PathControlStyle {
 const ICON_SLIDER_WIDTH: f32 = 82.0;
 pub const ICON_SIZES: std::ops::RangeInclusive<f32> = 16.0..=512.0;
 
-// The slider shows in icon view only; it edits the icon size the icon view reads.
 // Finder's search scope bar (micro-animations.md §1): "Search:", then This Mac and the window's folder; the chosen one (`scope`: 0 This Mac, 1 the folder) is toggled.
 // When it narrows, Finder's NSStackView detaches views by visibility priority (SearchScopeSlice.nib, toolbar-buttons.md §7): the scope buttons give way to a pop-up of at most 85 pt, then Save goes, then "Search:"; + stays.
 pub fn scope_bar(

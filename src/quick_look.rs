@@ -1002,7 +1002,6 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-// RTF 1.9.1's destinations that hold no document text: font, color and style tables, metadata, pictures.
 fn titled((wanted, element): ((f32, f32), Element)) -> ((f32, f32), Element, bool) {
     (wanted, element, true)
 }
