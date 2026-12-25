@@ -556,12 +556,13 @@ impl Component for InfoWindow {
                     }
                 }
                 _ if id == COPY.id || id == CUT.id => {
-                    if let Some(png) =
-                        icons::icon(&path, 512.0).filter(|bytes| bytes.starts_with(PNG))
-                    {
-                        Pasteboard::general().copy(&DragPayload::Image(png.to_vec()));
-                    }
-                    if id == CUT.id {
+                    let copied = icons::icon(&path, 512.0)
+                        .filter(|bytes| bytes.starts_with(PNG))
+                        .is_some_and(|png| {
+                            Pasteboard::general().copy(&DragPayload::Image(png.to_vec()))
+                        });
+                    // Cut drops the picture only once the board holds it: Linux's board takes no picture yet.
+                    if id == CUT.id && copied {
                         set_image(&path, None);
                     }
                 }
