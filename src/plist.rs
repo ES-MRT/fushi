@@ -320,6 +320,7 @@ fn parse_binary(bytes: &[u8]) -> Option<Value> {
         offsets,
         ref_size,
         visits: Cell::new(bytes.len()),
+        copies: Cell::new(bytes.len().saturating_add(64 << 20)),
     };
     reader.object(top, 0)
 }
@@ -335,6 +336,8 @@ struct Binary<'a> {
     // Apple's writer shares no array or dictionary (_flattenPlist), so a real file visits each reference once; a
     // crafted one whose containers share children would expand exponentially.
     visits: Cell<usize>,
+    // Strings and data are shared, and each reference copies them: the copies pass the file's size by 64 MB at most.
+    copies: Cell<usize>,
 }
 
 impl Binary<'_> {
@@ -374,14 +377,17 @@ impl Binary<'_> {
             3 => Value::Date(f64::from_bits(be(slice(at + 1, 8)?))),
             4 => {
                 let (len, from) = length()?;
+                self.copy(len)?;
                 Value::Data(slice(from, len)?.to_vec())
             }
             5 => {
                 let (len, from) = length()?;
+                self.copy(len)?;
                 Value::String(String::from_utf8_lossy(slice(from, len)?).into_owned())
             }
             6 => {
                 let (len, from) = length()?;
+                self.copy(len.checked_mul(2)?)?;
                 let units: Vec<u16> = slice(from, len.checked_mul(2)?)?
                     .chunks(2)
                     .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
@@ -413,6 +419,11 @@ impl Binary<'_> {
             }
             _ => return None,
         })
+    }
+
+    fn copy(&self, len: usize) -> Option<()> {
+        self.copies.set(self.copies.get().checked_sub(len)?);
+        Some(())
     }
 
     fn reference(&self, from: usize, i: usize) -> Option<usize> {
@@ -549,5 +560,19 @@ mod tests {
         let mut objects: Vec<Vec<u8>> = (1..=41u8).map(|next| vec![0xA2, next, next]).collect();
         objects.push(vec![0x09]);
         assert_eq!(parse(&binary(&objects, 1, objects.len() as u64)), None);
+    }
+
+    #[test]
+    fn one_large_object_is_not_copied_per_reference() {
+        // An array of `refs` references to one megabyte of data.
+        let shared = |refs: u8| {
+            let mut array = vec![0xAF, 0x10, refs];
+            array.resize(3 + refs as usize, 1);
+            let mut data = vec![0x4F, 0x12, 0, 0x10, 0, 0];
+            data.resize(6 + (1 << 20), 0);
+            parse(&binary(&[array, data], 1, 2))
+        };
+        assert!(matches!(shared(3), Some(Value::Array(items)) if items.len() == 3));
+        assert_eq!(shared(70), None);
     }
 }
