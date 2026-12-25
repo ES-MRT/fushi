@@ -400,7 +400,7 @@
     {
       "name": "expand",
       "title": "Expand an archive",
-      "description": "Expands a .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz or .txz archive beside itself, as Finder's Archive Utility: its one top item under a free name, or a folder named after the archive when it holds several. A failure leaves nothing but the archive, which always stays. Returns the expanded item's path.",
+      "description": "Expands a .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz or .txz archive beside itself, as Finder's Archive Utility: its one top item under a free name, or a folder named after the archive when it holds several or that one item is hidden. A failure leaves nothing but the archive, which always stays. Returns the expanded item's path.",
       "inputSchema": {
         "type": "object",
         "properties": { "path": { "type": "string" } },

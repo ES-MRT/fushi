@@ -381,8 +381,13 @@ fn place_expanded(staging: &Path, folder: &Path, stem: &str) -> io::Result<PathB
     let top: Vec<PathBuf> = fs::read_dir(staging)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<io::Result<_>>()?;
+    let hidden = |path: &PathBuf| {
+        path.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+    };
     match top.as_slice() {
-        [only] => {
+        // A lone hidden item would land unseen beside the archive, where a `.profile` runs code: it gets the folder.
+        [only] if !hidden(only) => {
             let name = only
                 .file_name()
                 .ok_or(io::ErrorKind::InvalidInput)?
@@ -1076,6 +1081,17 @@ mod tests {
             fs::read_to_string(dir.join("Archivo/otra.txt")).unwrap(),
             "o"
         );
+        fs::create_dir(dir.join("de")).unwrap();
+        fs::write(dir.join("de/.profile"), "p").unwrap();
+        crate::zip::compress(&[dir.join("de/.profile")], &dir.join("Oculto.zip"), &|_| {
+            true
+        })
+        .unwrap();
+        assert_eq!(
+            expand(&dir.join("Oculto.zip"), &|| true).unwrap(),
+            dir.join("Oculto")
+        );
+        assert!(dir.join("Oculto/.profile").exists());
         let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
