@@ -2416,11 +2416,22 @@ pub fn listed_len(folder: &Path, show_hidden: bool) -> Option<usize> {
 pub fn forget_listings(stale: impl Fn(&Path) -> bool) {
     let mut listings = lock(&LISTINGS);
     LISTINGS_FORGOTTEN.fetch_add(1, atomic::Ordering::Relaxed);
-    for ((folder, _), cached) in listings.iter_mut() {
-        cached.fresh &= !stale(folder);
-    }
+    let forgot = mark_stale(&mut listings, stale);
     drop(listings);
-    platform::wake_all(&LISTING_WAKERS);
+    // A listing on its way lands stale and wakes the views itself: a change no shown folder saw redraws no window.
+    if forgot {
+        platform::wake_all(&LISTING_WAKERS);
+    }
+}
+
+fn mark_stale(listings: &mut HashMap<ListingKey, Cached>, stale: impl Fn(&Path) -> bool) -> bool {
+    let mut forgot = false;
+    for ((folder, _), cached) in listings.iter_mut() {
+        if cached.fresh && stale(folder) {
+            (cached.fresh, forgot) = (false, true);
+        }
+    }
+    forgot
 }
 
 /// Goes up each time a disclosed or column folder's listing lands: the memos that read those folders read it too.
@@ -3411,6 +3422,25 @@ mod tests {
         );
         assert_eq!(chain_exit(&[1, 2, 3, 4], &prefix), None);
         assert_eq!(chain_exit(&[], &prefix), None);
+    }
+
+    #[test]
+    fn only_a_fresh_listing_that_changed_wakes_the_views() {
+        let cached = || Cached {
+            items: Vec::new(),
+            fresh: true,
+            sorted: None,
+            used: Instant::now(),
+        };
+        let mut listings = HashMap::from([
+            ((PathBuf::from("/a"), false), cached()),
+            ((PathBuf::from("/b"), false), cached()),
+        ]);
+        assert!(!mark_stale(&mut listings, |folder| folder == Path::new("/c")));
+        assert!(mark_stale(&mut listings, |folder| folder == Path::new("/a")));
+        assert!(!listings[&(PathBuf::from("/a"), false)].fresh);
+        assert!(listings[&(PathBuf::from("/b"), false)].fresh);
+        assert!(!mark_stale(&mut listings, |folder| folder == Path::new("/a")));
     }
 
     fn item(name: &str, is_dir: bool, size: u64, age: u64) -> Item {
