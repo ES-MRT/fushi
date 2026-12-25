@@ -414,6 +414,7 @@ pub fn transfer(args: &Args, moving: bool) -> Reply {
             return Err(about("into-itself", from.display()));
         }
         let target = destination.join(name_of(from)?);
+        changeable(&target)?;
         let here = from
             .parent()
             .is_some_and(|parent| ops::same_file(parent, &destination));
@@ -811,6 +812,13 @@ mod tests {
         );
         assert!(into_itself.is_err());
         assert!(dir.join("into/a.txt").exists());
+        fs::write(dir.join(".profile"), "new").unwrap();
+        let hidden = transfer(
+            &args(json!({ "paths": [dir.join(".profile")], "destination": dir.join("into") })),
+            false,
+        );
+        assert!(hidden.is_err());
+        assert!(!dir.join("into/.profile").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
