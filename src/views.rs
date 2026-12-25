@@ -2878,14 +2878,16 @@ fn stack(items: &[Item], side: f32, previews: bool) -> Element {
 pub const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 // Finder previews a picture itself, fitted to the box, not its thumbnail.
-// shortcut: pictures are told by their extension and read whole; read the MIME type and cap the size when large
-// files show the cost.
+// shortcut: pictures are told by their extension; read the MIME type when one without it must preview.
 fn picture_bytes(item: &Item) -> Option<Vec<u8>> {
     let extension = item.path.extension()?.to_str()?.to_ascii_lowercase();
     PICTURES
         .contains(&extension.as_str())
-        .then(|| fs::read(&item.path).ok())
+        .then(|| crate::quick_look::picture_bytes(&item.path))
         .flatten()
+        .filter(|bytes| {
+            bk::symbol::pixel_size(bytes).is_some_and(|size| crate::quick_look::decodes(&size))
+        })
 }
 
 // Finder previews a plain text file as its text in a framed dark box, in an 11 pt monospaced face.

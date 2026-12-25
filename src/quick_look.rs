@@ -774,6 +774,11 @@ pub fn picture_bytes(path: &Path) -> Option<Vec<u8>> {
     folder::head(path, PICTURE_BYTES + 1).filter(|bytes| bytes.len() as u64 <= PICTURE_BYTES)
 }
 
+/// Whether a picture of this pixel size decodes whole, within `PICTURE_PIXELS`.
+pub fn decodes(&(wide, high): &(u32, u32)) -> bool {
+    u64::from(wide) * u64::from(high) <= PICTURE_PIXELS
+}
+
 /// A picture's pixel size from its header.
 pub fn pixel_size(path: &Path) -> Option<(u32, u32)> {
     bk::symbol::pixel_size(&folder::head(path, HEADER_BYTES)?)
@@ -787,7 +792,7 @@ fn preview_of(item: &Item) -> Preview {
     }
     let picture = |bytes: Vec<u8>| {
         bk::symbol::pixel_size(&bytes)
-            .filter(|(wide, high)| u64::from(*wide) * u64::from(*high) <= PICTURE_PIXELS)
+            .filter(decodes)
             .map(|pixels| Preview::Picture(bytes, pixels))
     };
     let read = || {
@@ -1180,6 +1185,12 @@ fn generic_lines(item: &Item, ink: ShapeStyle, secondary: ShapeStyle) -> VStack 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_past_the_pixel_cap_is_not_decoded() {
+        assert!(decodes(&(8192, 8192)));
+        assert!(!decodes(&(30_000, 30_000)));
+    }
 
     #[test]
     fn text_cut_inside_a_character_keeps_what_comes_before() {

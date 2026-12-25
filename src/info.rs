@@ -447,6 +447,7 @@ fn preview(path: &Path) -> Element {
     let picture = file
         .then(|| quick_look::pixel_size(path))
         .flatten()
+        .filter(quick_look::decodes)
         .and_then(|_| quick_look::picture_bytes(path))
         .map(Bytes::from)
         .or_else(|| icons::picture(path, PREVIEW_WIDTH, false));
