@@ -15,6 +15,8 @@ pub const ID: &str = "go-to-folder";
 // Finder's panel in macOS 27 is 360 × 145 pt with five recent paths listed (fushi-lab research/goto-folder).
 pub const PANEL_SIZE: (u32, u32) = (360, 145);
 const ROWS_SHOWN: usize = 5;
+// A row per folder of /nix/store froze the panel for minutes; Tab still completes over all of them.
+const ROWS_LISTED: usize = 100;
 const ROW_ROOM: usize = 62;
 const SEPARATOR: &str = "›";
 // The separator and the gap on each side of it, in characters.
@@ -229,7 +231,7 @@ impl Component for GoToPanel {
                 NamedKey::ArrowDown | NamedKey::ArrowUp if !rows.is_empty() => {
                     let next = match (key, *chosen.peek()) {
                         (NamedKey::ArrowDown, at) => {
-                            Some(at.map_or(0, |at| (at + 1).min(rows.len() - 1)))
+                            Some(at.map_or(0, |at| (at + 1).min(rows.len().min(ROWS_LISTED) - 1)))
                         }
                         (_, at) => at.and_then(|at| at.checked_sub(1)),
                     };
@@ -252,7 +254,8 @@ impl Component for GoToPanel {
             }
         });
         let shown = *chosen.read();
-        let list = rows.iter().enumerate().map(|(index, path)| {
+        let drawn = rows.iter().take(ROWS_LISTED);
+        let list = drawn.enumerate().map(|(index, path)| {
             let (leave, path) = (leave.clone(), path.clone());
             let names = breadcrumb(&path, ROW_ROOM);
             let last = names.len() - 1;
