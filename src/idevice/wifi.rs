@@ -129,8 +129,11 @@ fn browse_once(socket: &UdpSocket, target: SocketAddr) -> io::Result<Vec<(String
     Ok(found)
 }
 
-// The Wi-Fi addresses of the devices seen on USB, kept as `<address> <udid>` lines.
+// Devices seen on USB, as `<address> <udid>` lines; tests keep their own list, so `cargo test` browses for none.
 fn known_path() -> PathBuf {
+    if cfg!(test) && std::env::var_os("FUSHI_BACKUP_DIR").is_none() {
+        return std::env::temp_dir().join(format!("fushi-wifi-devices-{}", std::process::id()));
+    }
     super::backups_root().with_file_name("wifi-devices")
 }
 
@@ -334,6 +337,14 @@ mod tests {
         usb.iter()
             .for_each(|route| lockdown::reach(&phone.udid, *route, true));
         println!("lockdownd's session over Wi-Fi: {:?}", read.unwrap());
+    }
+
+    #[test]
+    fn tests_keep_a_list_of_their_own() {
+        assert!(
+            std::env::var_os("FUSHI_BACKUP_DIR").is_some()
+                || known_path().starts_with(std::env::temp_dir())
+        );
     }
 
     #[test]

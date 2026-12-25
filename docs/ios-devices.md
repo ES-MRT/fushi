@@ -37,8 +37,8 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
   `USBMUXD_SOCKET_ADDRESS=UNIX:<path>` names, as libusbmuxd reads it
   (source 2). macOS runs usbmuxd itself;
   on Linux the `usbmuxd` package starts it when a device is plugged in.
-  Tests default to a socket of their own, so `cargo test` never reaches a
-  real device.
+  Tests default to a socket and a Wi-Fi list of their own, so `cargo test`
+  never reaches a real device.
   Fushi finds Wi-Fi devices itself (`wifi.rs`, below): the Linux `usbmuxd`
   daemon lists USB devices only, and Apple's on macOS did not find an
   iPhone 4 on Wi-Fi alone (measured below).
