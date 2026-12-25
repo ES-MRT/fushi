@@ -429,7 +429,8 @@ thread_local! {
 // shortcut: another app's change to the file shows at the next launch; watch the file's folder if that matters.
 pub fn use_favorites() -> State<Vec<PathBuf>> {
     let key = use_hook(|| NEXT_WATCHER.replace(NEXT_WATCHER.get() + 1));
-    let favorites = use_published(read_favorites(), move |publisher| {
+    // The file is read once per window: the initial value counts at the first render only.
+    let favorites = use_published(use_hook(read_favorites), move |publisher| {
         WATCHERS.with(|watchers| watchers.borrow_mut().insert(key, publisher));
     });
     use_drop(move || {
