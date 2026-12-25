@@ -109,7 +109,8 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    device asks for, writes the files it uploads, and makes, moves, copies and
    removes inside the backup folder only (`inside` refuses `..` and absolute
    paths). A backup counts once its `Status.plist` says `SnapshotState`
-   `finished`; its `Date` is the page's last backup. The root is
+   `finished`; its `Date` is the page's last backup. A device's backup
+   folder is its owner's alone (mode 0700). The root is
    `platform::backups_dir` (`$XDG_DATA_HOME/fushi/backups` on Linux, Fushi's
    own folder under `~/Library/Application Support` on macOS), or
    `FUSHI_BACKUP_DIR` when set.

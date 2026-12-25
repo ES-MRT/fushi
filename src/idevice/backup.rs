@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -568,11 +569,20 @@ pub fn change_password(
     serve(link, root, &mut |_| true)
 }
 
+// A backup holds the device's messages and photos: the folders made for it are its owner's alone, an older one too.
+fn private_folder(folder: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+}
+
 /// Backs up the device with `udid` into `root/<udid>`; `progress` gets the percent done.
 pub fn run(udid: &str, root: &Path, progress: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
     let (mut connection, values) = super::services::Backup2::connect(udid)?;
     let folder = root.join(udid);
-    fs::create_dir_all(&folder)?;
+    private_folder(&folder)?;
     fs::write(
         folder.join("Info.plist"),
         plist::to_xml(&info_plist(udid, &values)),
@@ -675,6 +685,21 @@ mod tests {
         });
         assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(asked, 3);
+    }
+
+    #[test]
+    fn a_backup_folder_is_its_owners_alone() {
+        let root = scratch("private");
+        let mode = |name: &str| {
+            let folder = fs::metadata(root.join(name)).unwrap();
+            folder.permissions().mode() & 0o777
+        };
+        fs::create_dir(root.join("old")).unwrap();
+        fs::set_permissions(root.join("old"), fs::Permissions::from_mode(0o755)).unwrap();
+        private_folder(&root.join("old")).unwrap();
+        private_folder(&root.join("new/UDID")).unwrap();
+        assert_eq!([mode("old"), mode("new"), mode("new/UDID")], [0o700; 3]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
