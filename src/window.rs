@@ -2894,7 +2894,11 @@ impl Component for FinderWindow {
                 (true, _) => views::Abilities::TRASH,
                 // Fushi only reads an iOS device: copies come off it, nothing changes on it.
                 (_, true) => views::Abilities::READ_ONLY,
-                (false, false) => views::Abilities::FOLDER,
+                // Recents, a tag and the like are no folder: New Folder and Compress are off, as in the menu bar.
+                (false, false) => views::Abilities {
+                    folder: real_folder,
+                    ..views::Abilities::FOLDER
+                },
             },
             pasteable: if pasteable_here { pasteable } else { 0 },
             sort: shown_sort,

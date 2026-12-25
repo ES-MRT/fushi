@@ -1449,8 +1449,10 @@ fn context_menu(
 /// archive or a share without a Trash will bring its own set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Abilities {
-    /// Items are created, changed and pasted here.
+    /// Items are changed here, and created and pasted where `folder` holds.
     pub write: bool,
+    /// The place is a folder, where a new item lands; Recents or a tag lists the items of other folders.
+    pub folder: bool,
     /// Items go to the Trash; where they cannot, Delete Immediately stands in when `write` holds.
     pub trash: bool,
     /// Items go back where they were deleted from.
@@ -1462,12 +1464,14 @@ pub struct Abilities {
 impl Abilities {
     pub const FOLDER: Self = Self {
         write: true,
+        folder: true,
         trash: true,
         restore: false,
         tags: true,
     };
     pub const TRASH: Self = Self {
         write: false,
+        folder: false,
         trash: false,
         restore: true,
         tags: false,
@@ -1475,6 +1479,7 @@ impl Abilities {
     /// An iOS device's media folder: Fushi reads and copies from it only.
     pub const READ_ONLY: Self = Self {
         write: false,
+        folder: false,
         trash: false,
         restore: false,
         tags: false,
@@ -1548,10 +1553,12 @@ fn desktop_picture(paths: &[&Path]) -> Option<PathBuf> {
 fn item_menu(chosen: &[&Item], place: MenuPlace, open_with: Vec<MenuItem>) -> Vec<MenuItem> {
     let Abilities {
         write,
+        folder: lands,
         trash,
         restore,
         tags,
     } = place.abilities;
+    let lands = write && lands;
     let (count, one) = (chosen.len(), chosen.len() == 1);
     let name = chosen
         .first()
@@ -1576,7 +1583,7 @@ fn item_menu(chosen: &[&Item], place: MenuPlace, open_with: Vec<MenuItem>) -> Ve
     }
     if !one {
         let title = tr!("new-folder-with", count = count, name = name.as_str());
-        menu.push(labeled(NEW_FOLDER_WITH_SELECTION.item(write), title));
+        menu.push(labeled(NEW_FOLDER_WITH_SELECTION.item(lands), title));
     }
     match () {
         _ if folder => menu.extend([
@@ -1618,7 +1625,7 @@ fn item_menu(chosen: &[&Item], place: MenuPlace, open_with: Vec<MenuItem>) -> Ve
     if !zipped {
         let generic = if one { count } else { 0 };
         let title = tr!("compress-items", count = generic, name = name.as_str());
-        menu.push(labeled(COMPRESS.item(write), title));
+        menu.push(labeled(COMPRESS.item(lands), title));
         let title = tr!("compress-password", count = generic, name = name.as_str());
         menu.push(labeled(alternate(COMPRESS_PASSWORD, false), title));
     }
@@ -1690,7 +1697,7 @@ fn background_menu(
     let checked = |action: Action, on: bool| action.item_with(true, CheckState::Checkbox(on));
     // Finder's gallery shows no groups, so its Use Groups is off.
     let groups = USE_GROUPS.item_with(mode != ViewMode::Gallery, CheckState::Checkbox(grouped));
-    let mut menu = vec![NEW_FOLDER.item(write)];
+    let mut menu = vec![NEW_FOLDER.item(write && place.abilities.folder)];
     if write && place.pasteable > 0 {
         let count = place.pasteable;
         menu.extend([
@@ -3733,6 +3740,17 @@ mod tests {
         let other = item("otra.txt", false, 1, 1);
         let several = item_menu(&[&file, &other], place(Abilities::FOLDER), Vec::new());
         assert_eq!(enabled(&several, NEW_FOLDER_WITH_SELECTION.id), Some(true));
+        // Recents and a tag are no folder: nothing new lands there, and their items still change.
+        let listed = Abilities {
+            folder: false,
+            ..Abilities::FOLDER
+        };
+        let recents = item_menu(&[&file, &other], place(listed), Vec::new());
+        assert_eq!(enabled(&recents, NEW_FOLDER_WITH_SELECTION.id), Some(false));
+        assert_eq!(enabled(&recents, COMPRESS.id), Some(false));
+        assert_eq!(enabled(&recents, RENAME.id), Some(true));
+        let background = background_menu((ViewMode::List, false, false), true, place(listed));
+        assert_eq!(enabled(&background, NEW_FOLDER.id), Some(false));
     }
 
     #[test]
