@@ -53,6 +53,10 @@ pub fn create_free(
     name: impl Fn(u32) -> String,
     create: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
+    // A place with no folder of its own (Recents, a tag) gives no path, and the name alone is the working directory's.
+    if dir.as_os_str().is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut n = 1;
     loop {
         let path = dir.join(name(n));
@@ -771,6 +775,7 @@ mod tests {
             fs::read_to_string(dir.join("carpeta sin título 3")).unwrap(),
             "keep"
         );
+        assert!(create_free(Path::new(""), name, |_| Ok(())).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
