@@ -561,6 +561,9 @@ mod tests {
                 .enumerate()
                 .all(|(at, byte)| *byte == byte_at(at as u64))
         );
+        let dated = std::fs::metadata(&target).unwrap().modified().unwrap();
+        let device = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(dated, device);
         fake().unplug();
         std::fs::remove_dir_all(&scratch).unwrap();
     }

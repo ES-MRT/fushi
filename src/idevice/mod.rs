@@ -596,7 +596,8 @@ fn copy_into(
     done: &mut u64,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<()> {
-    if files.info(path)?.is_dir {
+    let info = files.info(path)?;
+    if info.is_dir {
         fs::create_dir(target)?;
         let copied = entries(files, path).and_then(|entries| {
             entries.iter().try_for_each(|entry| {
@@ -621,6 +622,10 @@ fn copy_into(
     match files.read_file(path, &mut file, &mut |n| progress(start + n)) {
         Ok(n) => {
             *done += n;
+            // The device's own date stays, as Finder keeps it: a photo copied out is not dated today.
+            if let Some(modified) = info.modified {
+                let _ = file.set_modified(std::time::UNIX_EPOCH + Duration::from_nanos(modified));
+            }
             Ok(())
         }
         Err(error) => {
