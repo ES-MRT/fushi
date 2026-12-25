@@ -2,7 +2,8 @@
 //! pixels turn (`bk::symbol::rotated_png`).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Whether Rotate takes `path`: a JPEG or a PNG, by its extension.
@@ -14,6 +15,8 @@ pub fn rotatable(path: &Path) -> bool {
 /// the file's name in one rename, so a full disk leaves the original whole as Finder's Rotate does; the tags
 /// (the `user.*` attributes a rename's inode change would drop) ride along onto the staged copy.
 pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
+    // The rename would leave a copy where an alias was: the picture the alias names is the one that turns.
+    let path = &fs::canonicalize(path)?;
     let bytes = fs::read(path)?;
     let turned = match extension(path).as_deref() {
         Some("jpg" | "jpeg") => jpeg_turned(&bytes, clockwise),
@@ -23,11 +26,17 @@ pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
     .ok_or(io::ErrorKind::InvalidData)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let staged = path.with_file_name(format!(".{}.rotating", name.to_string_lossy()));
-    fs::write(&staged, &turned)?;
+    // The staged file is new: it is private until it takes the picture's own permissions.
+    let mut staging = fs::OpenOptions::new();
+    staging.write(true).create(true).truncate(true).mode(0o600);
+    staging.open(&staged)?.write_all(&turned)?;
     let tags = crate::platform::copy_attributes(path, &staged);
-    let replaced = fs::rename(&staged, path).inspect_err(|_| {
-        let _ = fs::remove_file(&staged);
-    });
+    let replaced = fs::metadata(path)
+        .and_then(|picture| fs::set_permissions(&staged, picture.permissions()))
+        .and_then(|()| fs::rename(&staged, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staged);
+        });
     tags?;
     replaced
 }
@@ -118,6 +127,7 @@ fn orientation_at(bytes: &[u8], tiff: usize) -> Option<(usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn orientation(jpeg: &[u8]) -> u16 {
         let (value, little) = orientation_at(jpeg, 12).unwrap();
@@ -139,6 +149,14 @@ mod tests {
         rotate(&photo, false).unwrap();
         assert_eq!(orientation(&fs::read(&photo).unwrap()), 8);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::set_permissions(&photo, fs::Permissions::from_mode(0o600)).unwrap();
+        let alias = dir.join("alias.jpg");
+        std::os::unix::fs::symlink(&photo, &alias).unwrap();
+        rotate(&alias, true).unwrap();
+        assert_eq!(orientation(&fs::read(&photo).unwrap()), 1);
+        let mode = fs::metadata(&photo).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(fs::symlink_metadata(&alias).unwrap().is_symlink());
         fs::remove_dir_all(dir).unwrap();
     }
 
