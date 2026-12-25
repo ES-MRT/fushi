@@ -59,5 +59,14 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
     assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
     window.runner.press_key(Key::Named(NamedKey::Tab));
     assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
+    // The gallery picks the next name itself, and Tab does not walk on from it either.
+    window.perform(AS_GALLERY.id);
+    for _ in 0..2 {
+        window.runner.sync_and_update();
+    }
+    let gallery = window.runner.sync_and_update().focus;
+    assert_ne!(Some(gallery), list.flatten());
+    window.runner.press_key(Key::Named(NamedKey::Tab));
+    assert_eq!(window.runner.sync_and_update().focus, gallery);
     let _ = fs::remove_dir_all(folder);
 }

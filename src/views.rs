@@ -3292,6 +3292,10 @@ fn gallery_view(
             match (&event.key, at) {
                 (Key::Named(NamedKey::ArrowDown), Some(at)) if command => step_open(vec![at]),
                 (Key::Named(key), _) if !command => {
+                    // Tab picks the next name and the focus stays, as in the kit's views.
+                    if *key == NamedKey::Tab {
+                        event.prevent_default();
+                    }
                     let chosen = selection.peek().clone();
                     if let Some(next) = gallery_step(*key, event.modifiers, &chosen, &names) {
                         selection.set(next);
