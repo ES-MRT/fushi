@@ -47,7 +47,7 @@ fn extension(path: &Path) -> Option<String> {
 
 /// The EXIF orientation (1–8) after a quarter turn: the four turns of the upright and of the mirrored pictures.
 fn turned(orientation: u16, clockwise: bool) -> u16 {
-    const CLOCKWISE: [u16; 9] = [1, 6, 7, 8, 5, 2, 3, 4, 1];
+    const CLOCKWISE: [u16; 9] = [6, 6, 7, 8, 5, 2, 3, 4, 1];
     match clockwise {
         true => CLOCKWISE.get(orientation as usize).copied().unwrap_or(6),
         false => (1..=8)
@@ -169,6 +169,7 @@ mod tests {
         }
         assert_eq!(turned(1, true), 6);
         assert_eq!(turned(1, false), 8);
+        assert_eq!((turned(0, true), turned(0, false)), (6, 8));
     }
 
     #[test]
