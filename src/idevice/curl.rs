@@ -111,6 +111,10 @@ pub fn fetch(request: &Request) -> io::Result<Vec<u8>> {
     let mut url = request.url.to_owned();
     for _ in 0..5 {
         let Some(rest) = url.strip_prefix("http://") else {
+            // A redirect or the catalog names this address: libcurl would also read `file:` or speak `gopher:`.
+            if !url.starts_with("https://") {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             return libcurl(&Request {
                 url: &url,
                 ..*request
@@ -303,6 +307,14 @@ fn libcurl(request: &Request) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_web_is_fetched() {
+        for url in ["file:///dev/null", "gopher://127.0.0.1:1/"] {
+            let refused = fetch(&Request::get(url)).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{url}");
+        }
+    }
 
     #[test]
     fn a_ranged_get_and_a_post_say_what_they_ask() {
