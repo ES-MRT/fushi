@@ -60,6 +60,10 @@ fn u16_at(packet: &[u8], at: usize) -> Option<usize> {
 /// The Wi-Fi addresses an answer names: the service's instances are `<Wi-Fi address>@<IPv6 address>`.
 fn macs(packet: &[u8]) -> Vec<String> {
     let mut found = Vec::new();
+    // Another computer's question lists the devices it knows as answers, and comes from that computer's address.
+    if packet.get(2).is_none_or(|flags| flags & 0x80 == 0) {
+        return found;
+    }
     let (Some(questions), Some(records)) = (u16_at(packet, 4), u16_at(packet, 6)) else {
         return found;
     };
@@ -352,6 +356,9 @@ mod tests {
         assert_eq!(macs(&answer("AA:BB:CC:00:11:22")), ["aa:bb:cc:00:11:22"]);
         assert!(macs(&answer("x")[..30]).is_empty());
         assert!(macs(&query()).is_empty());
+        let mut asked = answer("aa:bb:cc:00:11:22");
+        asked[2] = 0;
+        assert!(macs(&asked).is_empty());
         let mut goodbye = answer("aa:bb:cc:00:11:22");
         let ttl = query().len() + 6;
         goodbye[ttl..ttl + 4].fill(0);
