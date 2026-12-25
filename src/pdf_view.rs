@@ -734,12 +734,17 @@ fn waker(wake: Option<Wake>) -> impl Fn() + Send + 'static {
     }
 }
 
+// shortcut: a page is cut at PDF's 14,400 pt cap, where a crafted one asked for billions of tiles; scale a real one.
+fn bounded((wide, high): (f32, f32)) -> (f32, f32) {
+    (wide.min(14_400.0), high.min(14_400.0))
+}
+
 // Keeps the reader or the lock where the UI finds it, and says which.
 fn settle(slot: &Mutex<Slot>, opened: Opened, asked: bool) -> Status {
     let mut slot = lock(slot);
     match opened {
         Opened::Ready(reader) => {
-            let sizes = reader.page_sizes().to_vec();
+            let sizes = reader.page_sizes().iter().copied().map(bounded).collect();
             slot.reader = Some(reader);
             Status::Ready(sizes)
         }
@@ -816,4 +821,16 @@ fn locked_view(
 // SecureField's submit hands a zeroizing string, a type Fushi does not name.
 fn typed<T: std::ops::Deref<Target = String>>(then: impl Fn(String)) -> impl Fn(T) {
     move |typed: T| then(typed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crafted_page_asks_for_few_tiles() {
+        assert_eq!(bounded((612.0, 792.0)), (612.0, 792.0));
+        let (columns, rows) = tile_count(bounded((1e9, 1e9)), simple::pdf::MAX_ZOOM_LEVEL);
+        assert!(columns <= 1800 && rows <= 1800);
+    }
 }
