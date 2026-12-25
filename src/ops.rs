@@ -515,7 +515,11 @@ pub fn replace_item(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let staged = staged_name(target, "placing")?;
-    put(&staged)?;
+    // A move that copied and then could not clear its source leaves the whole copy here, hidden: the error names it.
+    put(&staged).map_err(|error| match staged.symlink_metadata() {
+        Ok(_) => io::Error::new(error.kind(), format!("{error}: {}", staged.display())),
+        Err(_) => error,
+    })?;
     let undo = |error: io::Error| {
         let back = match moving {
             true => move_item(&staged, from, &|_| true),
@@ -1188,6 +1192,13 @@ mod tests {
             "left"
         );
         assert!(!dir.join(".item.placing-2").exists());
+        let stuck = |to: &Path| -> io::Result<()> {
+            fs::write(to, "whole")?;
+            Err(io::ErrorKind::PermissionDenied.into())
+        };
+        let failed = replace_item(&dir.join("kept"), &target, true, stuck, trash).unwrap_err();
+        assert!(failed.to_string().contains(".item.placing-2"));
+        assert!(dir.join(".item.placing-2").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
