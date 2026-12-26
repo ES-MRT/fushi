@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod accounts;
 pub mod bookmarks;
 mod burst;
 #[cfg(target_os = "linux")]
@@ -145,6 +147,12 @@ pub struct Volume {
     pub ejectable: bool,
     /// The UDisks2 block object on Linux, empty for a mount UDisks2 does not manage; the mount path on macOS.
     pub id: String,
+}
+
+/// Whether a volume's folder is the storage of a cloud account, as GVfs names it (`onedrive:host=…,user=…`).
+pub fn cloud_storage(path: &std::path::Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("onedrive:"))
 }
 
 /// What another app asks through `org.freedesktop.FileManager1`, or a folder a second `fushi` hands over.

@@ -68,9 +68,13 @@ fn spec(name: &str) -> Option<(&str, Vec<(&str, &str)>)> {
     ))
 }
 
-/// The name a share folder shows, as Finder names a server's volume: an SMB share's name, else its host.
+/// The name a share folder shows, as Finder names a server's volume: a cloud account's service, an SMB share's name,
+/// else its host.
 pub fn share_label(name: &str) -> Option<String> {
-    let (_, keys) = spec(name)?;
+    let (kind, keys) = spec(name)?;
+    if kind == "onedrive" {
+        return Some("OneDrive".to_owned());
+    }
     let find = |wanted: &str| {
         keys.iter()
             .find(|(key, _)| *key == wanted)
@@ -167,6 +171,12 @@ mod tests {
         assert_eq!(share_uri(smb).as_deref(), Some("smb://ana@nas/docs"));
         let dav = "dav:host=example.org,ssl=true,prefix=/files";
         assert_eq!(share_uri(dav).as_deref(), Some("davs://example.org/files"));
+        let onedrive = "onedrive:host=example.org,user=ana";
+        assert_eq!(share_label(onedrive).as_deref(), Some("OneDrive"));
+        assert_eq!(
+            share_uri(onedrive).as_deref(),
+            Some("onedrive://ana@example.org/")
+        );
         assert_eq!(share_label("not a share"), None);
     }
 

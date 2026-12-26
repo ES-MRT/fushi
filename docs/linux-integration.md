@@ -813,7 +813,17 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
    GVfs mount adds no mountinfo line.
 6. **Eject.** `gio mount -u <uri>`, the URI rebuilt from the folder name
    (`gvfs::share_uri`).
-7. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
+7. **Online accounts.** `src/platform/accounts.rs` reads the accounts of GNOME
+   Online Accounts on the session bus and mounts the `Uri` of each one that has
+   the `org.gnome.OnlineAccounts.Files` interface ([goa-files]) with
+   `gio mount`: OneDrive, Nextcloud and WebDAV. GVfs takes the credentials from
+   the account. They show as step 5 says, OneDrive by that name and with a
+   cloud. Fushi mounts them when a window opens and when an account or its
+   Files switch changes, and unmounts one whose account is removed; one ejected
+   stays so until Fushi starts again. Accounts are added in the system's
+   settings. Google Drive is not among them: GNOME Online Accounts 3.58 turned
+   its files off and GVfs 1.59 deprecated its backend ([goa-news], [gvfs-news]).
+8. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
    asks and mounts.
 
 **Not yet.** A keyring for passwords, and the URI's path inside the share (the
@@ -824,7 +834,8 @@ app storage (`recent_servers`, `favorite_servers`).
 
 - **AirDrop.** Linux has none. KDE Connect and LocalSend are separate apps
   ([kdeconnect], [localsend]). Fushi omits it (`AGENTS.md` rule 6).
-- **iCloud Drive.** Linux has none. Fushi omits it.
+- **iCloud Drive.** Linux has none. Fushi omits it. OneDrive, Nextcloud and
+  WebDAV come from the online accounts (section 11).
 - **Share.** The desktop portals have no share sheet; their interfaces are
   listed in [P-index]. The Email portal (version 4) takes
   `ComposeEmail(s parent_window, a{sv} options)` with `attachment_fds`
@@ -1207,6 +1218,9 @@ and in the compositor.
 [gvfs]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/master/README.md
 [gtk-settings]: https://docs.gtk.org/gtk4/property.Settings.gtk-icon-theme-name.html
 [gvfsd-fuse]: https://man.archlinux.org/man/gvfsd-fuse.1
+[goa-files]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/data/dbus-interfaces.xml
+[goa-news]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/NEWS
+[gvfs-news]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/NEWS
 [gio-mount]: https://gitlab.gnome.org/GNOME/glib/-/blob/main/gio/gio-tool-mount.c
 [G-unixmounts]: https://gitlab.gnome.org/GNOME/glib/-/blob/main/gio/gunixmounts.c
 [G-gconvert]: https://gitlab.gnome.org/GNOME/glib/-/blob/main/glib/gconvert.c

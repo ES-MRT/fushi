@@ -19,7 +19,7 @@ use crate::platform::desktop_entry::{self, DesktopEntry};
 pub use crate::platform::inotify::{Watcher, wait_for};
 use crate::platform::volumes::user_visible;
 use crate::platform::{
-    App, Ask, ShowRequest, Volume, file_chooser, file_manager1, gvfs, inotify, mimeapps,
+    App, Ask, ShowRequest, Volume, accounts, file_chooser, file_manager1, gvfs, inotify, mimeapps,
     search as walk, tools1, xdg,
 };
 use ctappearance::icon_theme::{self, Icons};
@@ -1558,7 +1558,9 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
             system_bus().and_then(|bus| disks::follow(&bus, tell_disk_listeners))
         });
         std::thread::spawn(|| follow_gvfs(tell_disk_listeners));
+        std::thread::spawn(accounts::follow);
     });
+    std::thread::spawn(accounts::mount);
     std::thread::spawn(move || {
         let _alive = alive;
         changed(volumes());

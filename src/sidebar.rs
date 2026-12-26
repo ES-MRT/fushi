@@ -197,6 +197,7 @@ pub fn sidebar(
     let drives = mounted.into_iter().map(|(volume, path)| {
         let on_eject = on_eject.clone();
         let symbol = match (volume.id.is_empty(), volume.ejectable) {
+            (true, _) if platform::cloud_storage(&path) => Symbol::ICloud,
             (true, _) => Symbol::Network,
             (false, true) => Symbol::ExternalDrive,
             (false, false) => Symbol::InternalDrive,
