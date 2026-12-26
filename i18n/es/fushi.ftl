@@ -234,6 +234,7 @@ panel-sync = Sincronizar el otro panel
 linux-extras = Extras de Linux
 enable-split-view = Habilitar vista dividida
 enable-split-view-hint = Agrega «Mostrar vista dividida» (F3) y el submenú Panel al menú Visualización. Apagado, los menús son idénticos a los de Finder.
+panels-float = Paneles Abrir y Guardar en una ventana aparte
 hide-progress-window = Ocultar ventana de progreso
 progress-title = Copiar
 progress-status = { $done } de { $total } – { $left }

@@ -162,6 +162,8 @@ pub struct Preferences {
     /// Settings ▸ General «Suggest file names» (macOS 27), on in a new account.
     pub suggest_file_names: bool,
     pub split_view: bool,
+    /// The Open and Save panels other apps ask for stay windows of their own, not sheets of the app's.
+    pub panels_float: bool,
     /// Settings ▸ Visualización: the view of every folder that has none of its own.
     pub view_defaults: FolderView,
     /// «Restablecer todas las carpetas…» bumps it; each window then drops the folders' own views.
@@ -224,6 +226,7 @@ impl Default for Preferences {
             open_folders_in_tabs: true,
             suggest_file_names: true,
             split_view: false,
+            panels_float: false,
             tint_folders: true,
             column_view: ColumnView::default(),
             // A new folder opens as icons in a free arrangement; the list and column views sort it by name.
@@ -1684,6 +1687,7 @@ impl Component for ViewPane {
         let asking = use_state(|| false);
         let d = Preferences::default();
         let split = use_app_storage("split_view", d.split_view);
+        let panels_float = use_app_storage("panels_float", d.panels_float);
         let pane_views = use_app_storage("split_pane_views", d.split_pane_views);
         let left_view = use_app_storage("split_left_view", d.split_left_view);
         let right_view = use_app_storage("split_right_view", d.split_right_view);
@@ -1784,6 +1788,11 @@ impl Component for ViewPane {
                     mode_popup(tr!("right-pane-view"), right),
                 )
             }))
+            .child(row(
+                28.0,
+                20.0,
+                Checkbox::new(tr!("panels-float"), panels_float),
+            ))
             .child(row(
                 40.0,
                 20.0,

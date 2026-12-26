@@ -85,7 +85,7 @@ impl Options {
         (!names.is_empty() && names.iter().all(plain)).then_some(names)
     }
 
-    fn request(self, app: String, title: String, save: Option<Save>) -> Request {
+    fn request(self, app: String, parent: String, title: String, save: Option<Save>) -> Request {
         let (filters, filter) = self.filters();
         let beside = self
             .current_file
@@ -94,6 +94,7 @@ impl Options {
             .and_then(|file| Some(file.parent()?.to_path_buf()));
         Request {
             app,
+            parent,
             title,
             // GTK and Qt mark the access key with an underscore.
             accept_label: self
@@ -176,14 +177,13 @@ impl FileChooser {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl FileChooser {
-    // shortcut: the panel does not attach to `parent_window`; it needs the kit to import an xdg-foreign handle.
     #[zbus(out_args("response", "results"))]
     async fn open_file(
         &self,
         #[zbus(object_server)] server: &ObjectServer,
         handle: OwnedObjectPath,
         app_id: String,
-        _parent_window: String,
+        parent_window: String,
         title: String,
         options: Options,
     ) -> zbus::fdo::Result<(u32, Results)> {
@@ -191,7 +191,7 @@ impl FileChooser {
         self.ask(
             server,
             handle,
-            options.request(app_id, title, None),
+            options.request(app_id, parent_window, title, None),
             filters,
         )
         .await
@@ -203,13 +203,13 @@ impl FileChooser {
         #[zbus(object_server)] server: &ObjectServer,
         handle: OwnedObjectPath,
         app_id: String,
-        _parent_window: String,
+        parent_window: String,
         title: String,
         options: Options,
     ) -> zbus::fdo::Result<(u32, Results)> {
         let (filters, _) = options.filters();
         let save = options.save();
-        let request = options.request(app_id, title, Some(save));
+        let request = options.request(app_id, parent_window, title, Some(save));
         self.ask(server, handle, request, filters).await
     }
 
@@ -219,14 +219,14 @@ impl FileChooser {
         #[zbus(object_server)] server: &ObjectServer,
         handle: OwnedObjectPath,
         app_id: String,
-        _parent_window: String,
+        parent_window: String,
         title: String,
         options: Options,
     ) -> zbus::fdo::Result<(u32, Results)> {
         let names = options.names().ok_or_else(|| {
             zbus::fdo::Error::InvalidArgs("`files` holds the names of the files to save".into())
         })?;
-        let request = options.request(app_id, title, Some(Save::Files(names)));
+        let request = options.request(app_id, parent_window, title, Some(Save::Files(names)));
         self.ask(server, handle, request, Vec::new()).await
     }
 }
@@ -309,7 +309,7 @@ mod tests {
                 PATH,
                 Some("org.freedesktop.impl.portal.FileChooser"),
                 method,
-                &(handle, "org.app", "", "Open", options),
+                &(handle, "org.app", "wayland:a", "Open", options),
             )?
             .body()
             .deserialize()
@@ -323,6 +323,7 @@ mod tests {
                 let id = asked.recv().unwrap();
                 let request = file_requests::request(id).unwrap();
                 file_requests::finish(id, None);
+                assert_eq!(request.parent, "wayland:a");
                 (request.save.unwrap(), request.folder, request.folders)
             })
         });

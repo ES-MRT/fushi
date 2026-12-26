@@ -305,6 +305,11 @@ impl Component for OpenPanel {
         let home = use_hook(window::home);
         let places = use_hook(|| window::all_places(&home));
         let preferences = use_defaults::<Preferences>(ID);
+        use_hook(|| {
+            if !preferences.peek().panels_float {
+                WindowControls::get().attach_to(&request.parent);
+            }
+        });
         icons::set_tints(preferences.read().folder_tints());
         tags::set_colored(preferences.read().tag_colors());
         let last_folders = use_app_storage("last_folders", BTreeMap::<String, PathBuf>::new());

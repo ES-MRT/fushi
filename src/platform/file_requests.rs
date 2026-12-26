@@ -13,6 +13,8 @@ use bk::app::Publisher;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
     pub app: String,
+    /// The app's window, as the portals name it; empty when it gives none.
+    pub parent: String,
     pub title: String,
     pub accept_label: Option<String>,
     pub multiple: bool,

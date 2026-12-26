@@ -234,6 +234,7 @@ panel-sync = Sync Other Pane
 linux-extras = Linux Extras
 enable-split-view = Enable Split View
 enable-split-view-hint = Adds “Show Split View” (F3) and the Pane submenu to the View menu. Off, the menus match Finder's.
+panels-float = Open and Save panels in a separate window
 hide-progress-window = Hide Progress Window
 progress-title = Copy
 progress-status = { $done } of { $total } – { $left }

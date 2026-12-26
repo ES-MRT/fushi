@@ -1151,7 +1151,13 @@ return the chosen URIs. The app writes the files itself. While a call runs, an
 7. The buttons answer with the URIs, the choices and the filter. Cancel, Escape
    and a closed window answer "cancelled"; a request the app takes back closes
    its window.
-8. Started by D-Bus with `--gapplication-service`, the process ends about ten
+8. The panel is a sheet of the window that asks (`parent_window`): centered on
+   it, it moves with it, and the compositor dims that window and keeps clicks
+   from it. Without a window, on X11, or without `xdg-foreign`, the panel is a
+   window on its own. Settings ▸ View ▸ Linux Extras ▸ «Open and Save panels in a
+   separate window», off, always leaves it on its own (`panels_float`); it
+   applies from the next panel.
+9. Started by D-Bus with `--gapplication-service`, the process ends about ten
    seconds after its last window closes.
 
 **Installed files.** `data/fushi.portal` in
@@ -1160,9 +1166,8 @@ return the chosen URIs. The app writes the files itself. While a call runs, an
 `share/dbus-1/services`. The desktop chooses the panel in its `portals.conf`
 with `org.freedesktop.impl.portal.FileChooser=fushi`.
 
-**Left out.** The columns view; attaching the panel to the app's window through
-`parent_window`, which needs xdg-foreign in the kit and in the compositor; the
-tags of a file that takes longer than nine seconds to be written.
+**Left out.** The columns view; the tags of a file that takes longer than nine
+seconds to be written.
 
 ## Sources
 
