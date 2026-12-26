@@ -60,7 +60,8 @@
             });
             postInstall = ''
               install -Dm644 data/org.malaysia.Fushi.desktop -t $out/share/applications
-              install -Dm644 data/org.malaysia.Fushi.service data/org.freedesktop.FileManager1.service data/org.malaysia.Fushi.Tools.service -t $out/share/dbus-1/services
+              install -Dm644 data/org.malaysia.Fushi.service data/org.freedesktop.FileManager1.service data/org.malaysia.Fushi.Tools.service data/org.freedesktop.impl.portal.desktop.fushi.service -t $out/share/dbus-1/services
+              install -Dm644 data/fushi.portal -t $out/share/xdg-desktop-portal/portals
               install -Dm644 data/org.malaysia.Fushi.provider -t $out/share/malaysia/tool-providers
               install -Dm644 data/fushi.service -t $out/share/systemd/user
               install -Dm644 data/org.malaysia.Fushi.metainfo.xml -t $out/share/metainfo

@@ -1,0 +1,5 @@
+# Installed as /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.fushi.service: xdg-desktop-portal asks for
+# a file through this name, which starts the panels as a process of their own. It ends when no panel is open.
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.fushi
+Exec=/usr/bin/fushi --panel --gapplication-service

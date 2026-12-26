@@ -62,7 +62,7 @@ specs.
 | 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
 | 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve the tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
-| 17 | Open panel of other apps | `org.freedesktop.impl.portal.FileChooser` | Nautilus itself, since GNOME 47 ([N-repo]) / its own portal service ([K-portal]) / – | Serve `OpenFile` from `fushi --panel`; nothing starts it yet |
+| 17 | Open and save panels of other apps | `org.freedesktop.impl.portal.FileChooser` | Nautilus itself, since GNOME 47 ([N-repo]) / its own portal service ([K-portal]) / – | Serve the portal from `fushi --panel`; the desktop chooses it in its `portals.conf` |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -1117,14 +1117,15 @@ beside the folder a tool asked for, as a FileManager1 call does.
 Malaysia's aggregator gives up on a call after 60 s. A copy that runs longer
 still finishes, but its result does not reach the client.
 
-## 17. The open panel of other apps
+## 17. The open and save panels of other apps
 
-**Spec.** The desktop portal hands an app's Open dialog to a backend: a D-Bus
-service with `org.freedesktop.impl.portal.FileChooser` at
-`/org/freedesktop/portal/desktop`. `OpenFile` carries the filters, the extra
-choices and the starting folder, and returns the chosen URIs. While it runs, an
-`org.freedesktop.impl.portal.Request` at the call's handle lets the portal
-close it ([P-impl-filechooser]).
+**Spec.** The desktop portal hands an app's Open and Save dialogs to a backend:
+a D-Bus service with `org.freedesktop.impl.portal.FileChooser` at
+`/org/freedesktop/portal/desktop`. `OpenFile`, `SaveFile` and `SaveFiles` carry
+the filters, the extra choices, the starting folder and the proposed names, and
+return the chosen URIs. The app writes the files itself. While a call runs, an
+`org.freedesktop.impl.portal.Request` at its handle lets the portal close it
+([P-impl-filechooser]).
 
 **Fushi.**
 
@@ -1132,23 +1133,36 @@ close it ([P-impl-filechooser]).
    (`src/open_panel.rs`), so a failure in it never closes the desktop. It owns
    `org.freedesktop.impl.portal.desktop.fushi`
    (`src/platform/file_chooser.rs`).
-2. Each `OpenFile` waits in `src/platform/file_requests.rs` and opens a window
-   with the look of macOS 27.3's open panel: Fushi's sidebar, icon and list
-   views, search, and Show Options with the app's filters and choices.
+2. Each call waits in `src/platform/file_requests.rs` and opens a window with
+   the look of macOS 27.3's panels: Fushi's sidebar, icon and list views and
+   search. The open panel has Show Options with the app's filters and choices.
 3. A file the filter leaves out is gray and cannot be chosen; a folder always
    opens. An app that asks for folders gets the chosen one, or the one shown.
-4. Open answers with the URIs, the choices and the filter. Cancel, Escape and a
-   closed window answer "cancelled"; a request the app takes back closes its
-   window.
-5. Started by D-Bus with `--gapplication-service`, the process ends about ten
+4. `SaveFile` starts compact, with the name, the tags, the format, the app's
+   choices and the folder; the arrow beside the folder shows the browser, and
+   the panel keeps that choice. The name starts selected without its extension,
+   and another format changes the extension when it was one of the app's.
+5. Save asks before it replaces a file, and says when the folder cannot be
+   written. A name with `/` is never answered. The panel sets the tags
+   (`user.xdg.tags`) once the app has written the file, for nine seconds.
+6. `SaveFiles` chooses a folder and answers the app's names in it; a taken name
+   gets a number, so nothing is replaced. A name that is not a plain file name
+   is refused.
+7. The buttons answer with the URIs, the choices and the filter. Cancel, Escape
+   and a closed window answer "cancelled"; a request the app takes back closes
+   its window.
+8. Started by D-Bus with `--gapplication-service`, the process ends about ten
    seconds after its last window closes.
 
-**Not active.** Fushi ships no `.portal` file and no D-Bus service file for the
-name, so apps keep the dialog they have.
+**Installed files.** `data/fushi.portal` in
+`share/xdg-desktop-portal/portals` and
+`data/org.freedesktop.impl.portal.desktop.fushi.service` in
+`share/dbus-1/services`. The desktop chooses the panel in its `portals.conf`
+with `org.freedesktop.impl.portal.FileChooser=fushi`.
 
-**Left out.** `SaveFile` and `SaveFiles`; the columns view; attaching the panel
-to the app's window through `parent_window`, which needs xdg-foreign in the kit
-and in the compositor.
+**Left out.** The columns view; attaching the panel to the app's window through
+`parent_window`, which needs xdg-foreign in the kit and in the compositor; the
+tags of a file that takes longer than nine seconds to be written.
 
 ## Sources
 

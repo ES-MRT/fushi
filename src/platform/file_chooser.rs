@@ -1,15 +1,15 @@
-//! Serves the file part of the desktop portal, so an app's Open dialog is Fushi's panel.
+//! Serves the file part of the desktop portal, so an app's Open and Save dialogs are Fushi's panel.
 //! https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.FileChooser.html
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use zbus::ObjectServer;
 use zbus::zvariant::{DeserializeDict, OwnedObjectPath, SerializeDict, Type};
 
-use crate::platform::file_requests::{self, Answer, Choice, Filter, Pattern, Request};
+use crate::platform::file_requests::{self, Answer, Choice, Filter, Pattern, Request, Save};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.fushi";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -22,7 +22,7 @@ type RawChoice = (String, String, Vec<(String, String)>, String);
 
 #[derive(Debug, Default, DeserializeDict, Type)]
 #[zvariant(signature = "dict")]
-struct OpenOptions {
+struct Options {
     accept_label: Option<String>,
     multiple: Option<bool>,
     directory: Option<bool>,
@@ -30,6 +30,15 @@ struct OpenOptions {
     current_filter: Option<RawFilter>,
     choices: Option<Vec<RawChoice>>,
     current_folder: Option<Vec<u8>>,
+    current_file: Option<Vec<u8>>,
+    current_name: Option<String>,
+    files: Option<Vec<Vec<u8>>>,
+}
+
+/// A byte string of the portal ends in a NUL.
+fn text(mut bytes: Vec<u8>) -> OsString {
+    bytes.pop_if(|last| *last == 0);
+    OsString::from_vec(bytes)
 }
 
 #[derive(Debug, Default, PartialEq, SerializeDict, Type)]
@@ -40,7 +49,7 @@ struct Results {
     current_filter: Option<RawFilter>,
 }
 
-impl OpenOptions {
+impl Options {
     /// The filters offered: a current filter outside the list, or without one, is offered too.
     fn filters(&self) -> (Vec<RawFilter>, usize) {
         let mut filters = self.filters.clone().unwrap_or_default();
@@ -55,8 +64,34 @@ impl OpenOptions {
         (filters, at)
     }
 
-    fn request(self, app: String, title: String) -> Request {
+    /// The file `SaveFile` proposes: the one saved before, or a name, which never leads out of the chosen folder.
+    fn save(&self) -> Save {
+        let file = self
+            .current_file
+            .clone()
+            .map(|file| PathBuf::from(text(file)));
+        let name = file
+            .as_deref()
+            .and_then(|file| file.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .or_else(|| self.current_name.clone());
+        Save::File(name.unwrap_or_default().replace('/', "-"))
+    }
+
+    /// The names of `SaveFiles`, or none when one of them is not a plain file name.
+    fn names(&self) -> Option<Vec<OsString>> {
+        let names: Vec<OsString> = self.files.iter().flatten().cloned().map(text).collect();
+        let plain = |name: &OsString| std::path::Path::new(name).file_name() == Some(name);
+        (!names.is_empty() && names.iter().all(plain)).then_some(names)
+    }
+
+    fn request(self, app: String, title: String, save: Option<Save>) -> Request {
         let (filters, filter) = self.filters();
+        let beside = self
+            .current_file
+            .map(|file| PathBuf::from(text(file)))
+            .filter(|_| save.is_some())
+            .and_then(|file| Some(file.parent()?.to_path_buf()));
         Request {
             app,
             title,
@@ -65,8 +100,12 @@ impl OpenOptions {
                 .accept_label
                 .map(|label| label.replacen('_', "", 1))
                 .filter(|label| !label.is_empty()),
-            multiple: self.multiple.unwrap_or(false),
-            folders: self.directory.unwrap_or(false),
+            multiple: save.is_none() && self.multiple.unwrap_or(false),
+            folders: match save {
+                Some(Save::Files(_)) => true,
+                Some(Save::File(_)) => false,
+                None => self.directory.unwrap_or(false),
+            },
             filters: filters
                 .into_iter()
                 .map(|(name, patterns)| Filter {
@@ -92,11 +131,8 @@ impl OpenOptions {
                     initial,
                 })
                 .collect(),
-            // A byte string of the portal ends in a NUL.
-            folder: self.current_folder.map(|bytes| {
-                let path = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
-                PathBuf::from(OsStr::from_bytes(path))
-            }),
+            folder: beside.or_else(|| Some(PathBuf::from(text(self.current_folder?)))),
+            save,
         }
     }
 }
@@ -117,6 +153,27 @@ fn results(answer: Answer, filters: Vec<RawFilter>) -> Results {
 
 struct FileChooser(Box<dyn Fn(u64) + Send + Sync>);
 
+impl FileChooser {
+    /// Asks the person with a panel, until they answer or the app takes the request back.
+    async fn ask(
+        &self,
+        server: &ObjectServer,
+        handle: OwnedObjectPath,
+        request: Request,
+        filters: Vec<RawFilter>,
+    ) -> zbus::fdo::Result<(u32, Results)> {
+        let (id, answered) = file_requests::ask(request);
+        server.at(&handle, Asked(id)).await?;
+        (self.0)(id);
+        let answer = blocking::unblock(move || answered.recv()).await;
+        let _ = server.remove::<Asked, _>(&handle).await;
+        Ok(match answer {
+            Ok(answer) => (SUCCESS, results(answer, filters)),
+            Err(_) => (CANCELLED, Results::default()),
+        })
+    }
+}
+
 #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl FileChooser {
     // shortcut: the panel does not attach to `parent_window`; it needs the kit to import an xdg-foreign handle.
@@ -128,18 +185,49 @@ impl FileChooser {
         app_id: String,
         _parent_window: String,
         title: String,
-        options: OpenOptions,
+        options: Options,
     ) -> zbus::fdo::Result<(u32, Results)> {
         let (filters, _) = options.filters();
-        let (id, answered) = file_requests::ask(options.request(app_id, title));
-        server.at(&handle, Asked(id)).await?;
-        (self.0)(id);
-        let answer = blocking::unblock(move || answered.recv()).await;
-        let _ = server.remove::<Asked, _>(&handle).await;
-        Ok(match answer {
-            Ok(answer) => (SUCCESS, results(answer, filters)),
-            Err(_) => (CANCELLED, Results::default()),
-        })
+        self.ask(
+            server,
+            handle,
+            options.request(app_id, title, None),
+            filters,
+        )
+        .await
+    }
+
+    #[zbus(out_args("response", "results"))]
+    async fn save_file(
+        &self,
+        #[zbus(object_server)] server: &ObjectServer,
+        handle: OwnedObjectPath,
+        app_id: String,
+        _parent_window: String,
+        title: String,
+        options: Options,
+    ) -> zbus::fdo::Result<(u32, Results)> {
+        let (filters, _) = options.filters();
+        let save = options.save();
+        let request = options.request(app_id, title, Some(save));
+        self.ask(server, handle, request, filters).await
+    }
+
+    #[zbus(out_args("response", "results"))]
+    async fn save_files(
+        &self,
+        #[zbus(object_server)] server: &ObjectServer,
+        handle: OwnedObjectPath,
+        app_id: String,
+        _parent_window: String,
+        title: String,
+        options: Options,
+    ) -> zbus::fdo::Result<(u32, Results)> {
+        let names = options.names().ok_or_else(|| {
+            zbus::fdo::Error::InvalidArgs("`files` holds the names of the files to save".into())
+        })?;
+        let request = options.request(app_id, title, Some(Save::Files(names)));
+        self.ask(server, handle, request, Vec::new()).await
     }
 }
 
@@ -206,19 +294,68 @@ mod tests {
     type Reply = (u32, HashMap<String, OwnedValue>);
 
     fn open(portal: &zbus::blocking::Connection, options: HashMap<&str, Value>) -> Reply {
+        call(portal, "OpenFile", options).unwrap()
+    }
+
+    fn call(
+        portal: &zbus::blocking::Connection,
+        method: &str,
+        options: HashMap<&str, Value>,
+    ) -> zbus::Result<Reply> {
         let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1/a").unwrap();
         portal
             .call_method(
                 None::<&str>,
                 PATH,
                 Some("org.freedesktop.impl.portal.FileChooser"),
-                "OpenFile",
+                method,
                 &(handle, "org.app", "", "Open", options),
-            )
-            .unwrap()
+            )?
             .body()
             .deserialize()
-            .unwrap()
+    }
+
+    #[test]
+    fn a_save_starts_at_the_file_saved_before_and_a_proposed_name_stays_in_its_folder() {
+        let (_server, portal, asked) = served();
+        let person = std::thread::spawn(move || {
+            [(); 3].map(|()| {
+                let id = asked.recv().unwrap();
+                let request = file_requests::request(id).unwrap();
+                file_requests::finish(id, None);
+                (request.save.unwrap(), request.folder, request.folders)
+            })
+        });
+        let before = HashMap::from([
+            ("current_file", Value::from(b"/home/a/old.txt\0".to_vec())),
+            ("current_name", Value::from("new.txt")),
+            ("current_folder", Value::from(b"/tmp\0".to_vec())),
+        ]);
+        let named = HashMap::from([
+            ("current_name", Value::from("../../.bashrc")),
+            ("current_folder", Value::from(b"/tmp\0".to_vec())),
+        ]);
+        let files = |names: &[&[u8]]| {
+            let names: Vec<Vec<u8>> = names.iter().map(|name| name.to_vec()).collect();
+            HashMap::from([("files", Value::from(names))])
+        };
+        assert_eq!(call(&portal, "SaveFile", before).unwrap().0, CANCELLED);
+        assert_eq!(call(&portal, "SaveFile", named).unwrap().0, CANCELLED);
+        for unsafe_name in [&b"../a\0"[..], b"..\0", b"/etc/a\0", b"\0"] {
+            assert!(call(&portal, "SaveFiles", files(&[b"a\0", unsafe_name])).is_err());
+        }
+        assert!(call(&portal, "SaveFiles", HashMap::new()).is_err());
+        let two = files(&[b"a\0", b"b\0"]);
+        assert_eq!(call(&portal, "SaveFiles", two).unwrap().0, CANCELLED);
+        let tmp = Some(PathBuf::from("/tmp"));
+        assert_eq!(
+            person.join().unwrap(),
+            [
+                (Save::File("old.txt".into()), Some("/home/a".into()), false),
+                (Save::File("..-..-.bashrc".into()), tmp, false),
+                (Save::Files(vec!["a".into(), "b".into()]), None, true),
+            ]
+        );
     }
 
     #[test]

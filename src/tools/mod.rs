@@ -1,7 +1,7 @@
 //! The tools Fushi serves to AI clients over `org.malaysia.Tools1` (docs/linux-integration.md §16): the catalog,
 //! the arguments and paths every tool reads, and the MCP results they answer with.
 
-mod files;
+pub mod files;
 pub mod windows;
 
 use std::io;

@@ -340,8 +340,8 @@ pub fn replace_text(path: &Path, text: &str) -> io::Result<()> {
     written
 }
 
-/// Whether the user may write the file at `path`, by its owner, group and mode, as an editor's save would.
-fn writable(path: &Path) -> bool {
+/// Whether the user may write the file or folder at `path`, by its owner, group and mode, as an editor's save would.
+pub fn writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(path.as_os_str().as_bytes())
         .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)

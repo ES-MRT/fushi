@@ -1,6 +1,6 @@
 //! What apps ask the open panel for, waiting for its windows: the portal's thread puts them in, a window takes them.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bk::app::Publisher;
 
-/// What an app asks for, as `org.freedesktop.impl.portal.FileChooser.OpenFile` gives it.
+/// What an app asks for, as `org.freedesktop.impl.portal.FileChooser` gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
     pub app: String,
@@ -21,6 +21,14 @@ pub struct Request {
     pub filter: usize,
     pub choices: Vec<Choice>,
     pub folder: Option<PathBuf>,
+    pub save: Option<Save>,
+}
+
+/// What an app saves: one file with the name it proposes, or files that keep their names in the chosen folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Save {
+    File(String),
+    Files(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
