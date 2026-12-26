@@ -144,17 +144,22 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    usbmuxd reports each device on USB and the browse each on Wi-Fi
    (`Link`); the registry keeps one row per device with the links that reach
    it now, and drops the row when the last one goes. `wifi.rs` asks mDNS for
-   `_apple-mobdev2._tcp` every 3 seconds from port 5353, which it shares
+   `_apple-mobdev2._tcp` from port 5353, which it shares
    with the system's responder (`SO_REUSEADDR`, `SO_REUSEPORT`) in the mDNS
    group, so it also hears a device announce itself when it wakes; where the
    port cannot be shared, it asks with a one-shot query (RFC 6762 §6.7).
+   The wait between questions starts at 5 seconds and doubles up to 60 (RFC
+   6762 §5.2), and an answer or an announcement shows at once. Without a
+   network it opens a new socket and starts over every 60 seconds. The desktop
+   window, which has no sidebar, watches for no device.
    A goodbye (a time to live of 0) is ignored. Each answer's instance names
    the device's Wi-Fi address; a device described over USB left that address
    in `wifi-devices` beside the backups folder, which gives its UDID. The
    address that answered becomes the device's Wi-Fi route
    (`lockdown::reach`); its pair record still comes from the real usbmuxd.
    A locked iPhone's Wi-Fi sleeps and wakes about once a minute to announce
-   itself for some seconds, so a device leaves after 150 seconds unheard. A
+   itself for some seconds, so a device leaves at the first question after 150
+   seconds unheard. A
    device on Wi-Fi only that cannot be reached yet gets no row: it is
    described again every 3 seconds until it answers or leaves.
 5. **Restore** (`restore.rs`). The steps idevicerestore takes for a 32-bit

@@ -461,7 +461,8 @@ impl Component for FinderWindow {
             all_tags || all_kinds,
         );
         let volumes = crate::live::use_volumes();
-        let phones = crate::live::use_phones(preferences.read().sidebar_ios_devices);
+        // The desktop shows no sidebar, the only place that lists devices.
+        let phones = crate::live::use_phones(preferences.read().sidebar_ios_devices && !desktop);
         let silent = crate::live::use_silent_volumes(&volumes.read());
         let network = crate::live::use_network_items(
             *history.read().current() == Location::Network,

@@ -699,7 +699,8 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 
 **Fushi.**
 
-- **Engines.** `platform::search` (`src/platform/search.rs`) runs on a worker
+- **Engines.** `platform::search` (`src/platform/search.rs`) waits 150 ms for
+  the next letter, as GTK's search entry does, and runs on a worker
   thread from the current folder (or home for "This Mac") and streams its
   results. Names and contents come first from the desktop's search service
   through `bk::search` (Haibara, Malaysia's `org.malaysia.Haibara1`, which owns

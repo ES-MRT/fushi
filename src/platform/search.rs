@@ -19,6 +19,9 @@ use crate::search::{self, Comparison, Criterion, DateField, Kind, Query, iso_dat
 
 /// How long a caller waits for the search service's first answer before it walks instead.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How long a search waits for the next letter before it asks anyone, as GTK's search entry does
+/// (https://docs.gtk.org/gtk4/property.SearchEntry.search-delay.html).
+const TYPING: Duration = Duration::from_millis(150);
 
 /// A search under way; dropping it stops its query and its walk at the next folder.
 pub struct Search(Arc<AtomicBool>, mpsc::Sender<Option<Update>>);
@@ -47,6 +50,10 @@ pub fn search(
     let (sender, updates) = mpsc::channel();
     let wake = sender.clone();
     std::thread::spawn(move || {
+        // Only the drop of this search sends anything before its query starts.
+        if updates.recv_timeout(TYPING).is_ok() {
+            return;
+        }
         let meets = |path: &Path| meets(path, &query.criteria, sys::mime_type, sys::tags);
         let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut hand_over = |items: Vec<Item>, gone: Vec<PathBuf>| {

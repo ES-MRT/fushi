@@ -18,6 +18,10 @@ const MDNS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(224,
 // A locked iPhone's Wi-Fi sleeps and wakes about once a minute to announce itself for some seconds (measured on an
 // iPhone 4, iOS 7.1.2); it counts as gone only after missing two of those.
 const GONE_AFTER: Duration = Duration::from_secs(150);
+// The wait between questions doubles, as RFC 6762 §5.2 asks, up to one that still asks an awake phone, which announces
+// itself only when it joins, twice before it counts as gone.
+const FIRST_WAIT: Duration = Duration::from_secs(5);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 // A PTR question for the service from a port other than 5353: responders answer it to that port (RFC 6762 §6.7).
 fn query() -> Vec<u8> {
@@ -102,21 +106,18 @@ fn macs(packet: &[u8]) -> Vec<String> {
     found
 }
 
-/// Asks once and gathers the answers for two seconds: each device's Wi-Fi address and the address it answered from.
-fn browse_once(socket: &UdpSocket, target: SocketAddr) -> io::Result<Vec<(String, Ipv4Addr)>> {
-    socket.send_to(&query(), target)?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut found = Vec::new();
+/// The devices the next answer or announcement names, each with its Wi-Fi address and the address it came from; none
+/// when `until` passes.
+fn hear(socket: &UdpSocket, until: Instant) -> io::Result<Vec<(String, Ipv4Addr)>> {
     let mut buffer = [0u8; 9000];
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
         socket.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
         match socket.recv_from(&mut buffer) {
             Ok((size, SocketAddr::V4(from))) => {
-                found.extend(
-                    macs(&buffer[..size])
-                        .into_iter()
-                        .map(|mac| (mac, *from.ip())),
-                );
+                let named = macs(&buffer[..size]);
+                if !named.is_empty() {
+                    return Ok(named.into_iter().map(|mac| (mac, *from.ip())).collect());
+                }
             }
             Ok(_) => {}
             Err(error)
@@ -130,7 +131,7 @@ fn browse_once(socket: &UdpSocket, target: SocketAddr) -> io::Result<Vec<(String
             Err(error) => return Err(error),
         }
     }
-    Ok(found)
+    Ok(Vec::new())
 }
 
 // Devices seen on USB, as `<address> <udid>` lines; tests keep their own list, so `cargo test` browses for none.
@@ -232,13 +233,12 @@ fn any_address(port: u16) -> libc::sockaddr_in {
     address
 }
 
-fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Result<()> {
-    let socket = match target == MDNS {
-        true => listener()?,
-        false => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
-    };
+fn browse(heard: fn(Attachment), known_at: &Path) -> ! {
+    let mut open: Option<UdpSocket> = None;
+    let mut told = false;
     let mut seen: HashMap<String, (Ipv4Addr, Instant)> = HashMap::new();
     let mut shown: Vec<Found> = Vec::new();
+    let (mut due, mut wait) = (Instant::now(), FIRST_WAIT);
     loop {
         let mut waiting = crate::platform::lock(&WAITING);
         while shown.is_empty() && known(known_at).is_empty() {
@@ -247,8 +247,34 @@ fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Res
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         drop(waiting);
-        for (mac, address) in browse_once(&socket, target)? {
-            seen.insert(mac, (address, Instant::now()));
+        let answered = (|| {
+            let socket = match &mut open {
+                Some(socket) => socket,
+                closed => closed.insert(listener()?),
+            };
+            if due <= Instant::now() {
+                socket.send_to(&query(), MDNS)?;
+                due = Instant::now() + wait;
+                wait = (wait * 2).min(LONGEST_WAIT);
+            }
+            hear(socket, due)
+        })();
+        match answered {
+            Ok(found) => {
+                for (mac, address) in found {
+                    seen.insert(mac, (address, Instant::now()));
+                }
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut told, true) {
+                    eprintln!(
+                        "fushi: devices on Wi-Fi are not shown until the network is back: {error}"
+                    );
+                }
+                std::thread::sleep(LONGEST_WAIT);
+                // The group is joined on the network there is, so the next one needs a new socket.
+                (open, wait) = (None, FIRST_WAIT);
+            }
         }
         seen.retain(|_, (_, at)| at.elapsed() < GONE_AFTER);
         let known = known(known_at);
@@ -269,17 +295,12 @@ fn browse(heard: fn(Attachment), target: SocketAddr, known_at: &Path) -> io::Res
             });
         }
         shown = now;
-        std::thread::sleep(Duration::from_secs(3));
     }
 }
 
 /// Browses for devices on Wi-Fi on a thread of its own and calls `heard` as they come and go.
 pub fn start(heard: fn(Attachment)) {
-    std::thread::spawn(move || {
-        if let Err(error) = browse(heard, MDNS, &known_path()) {
-            eprintln!("fushi: devices on Wi-Fi are not shown: {error}");
-        }
-    });
+    std::thread::spawn(move || browse(heard, &known_path()));
 }
 
 #[cfg(test)]
@@ -375,7 +396,8 @@ mod tests {
             phone.send_to(&answer("aa:bb:cc:00:11:22"), from).unwrap();
         });
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let found = browse_once(&socket, at).unwrap();
+        socket.send_to(&query(), at).unwrap();
+        let found = hear(&socket, Instant::now() + Duration::from_secs(2)).unwrap();
         assert_eq!(
             found,
             [("aa:bb:cc:00:11:22".to_owned(), Ipv4Addr::LOCALHOST)]
