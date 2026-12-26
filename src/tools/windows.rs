@@ -115,7 +115,8 @@ fn target(args: &Args) -> Option<(u64, Shown)> {
     }
 }
 
-fn located(path: &Path) -> String {
+/// `path` as JSON holds it: a name that is not UTF-8 would fail to serialize.
+pub fn located(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 

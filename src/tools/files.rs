@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -6,7 +7,7 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
-use super::windows::Command;
+use super::windows::{Command, located};
 use super::{Args, Failure, Reply, about, about_item, changeable, movable, reached};
 use crate::folder::{self, Item};
 use crate::localize::tr;
@@ -53,7 +54,7 @@ fn mime(path: &Path, is_dir: bool) -> String {
 fn described(item: &Item) -> Value {
     json!({
         "name": item.name,
-        "path": item.path,
+        "path": located(&item.path),
         "kind": item.kind,
         "mime": mime(&item.path, item.is_dir),
         "is_folder": item.is_dir,
@@ -72,10 +73,13 @@ fn folder_at(path: &Path) -> Result<&Path, Failure> {
     }
 }
 
-fn name_of(path: &Path) -> Result<String, Failure> {
+fn file_name_of(path: &Path) -> Result<&OsStr, Failure> {
     path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| about("protected", path.display()))
+}
+
+fn name_of(path: &Path) -> Result<String, Failure> {
+    file_name_of(path).map(|name| name.to_string_lossy().into_owned())
 }
 
 fn checked_name(name: &str) -> Result<&str, Failure> {
@@ -139,7 +143,7 @@ pub fn get_info(args: &Args) -> Reply {
         "where": path.parent(),
         "is_folder": is_dir,
         "is_alias": own.is_symlink(),
-        "alias_target": fs::read_link(&path).ok(),
+        "alias_target": fs::read_link(&path).ok().as_deref().map(located),
         "size": bytes,
         "size_on_disk": on_disk,
         "items": is_dir.then(|| count.saturating_sub(1)),
@@ -413,7 +417,7 @@ pub fn transfer(args: &Args, moving: bool) -> Reply {
         if ops::inside(&destination, from) {
             return Err(about("into-itself", from.display()));
         }
-        let target = destination.join(name_of(from)?);
+        let target = destination.join(file_name_of(from)?);
         changeable(&target)?;
         let here = from
             .parent()
@@ -468,9 +472,9 @@ fn change(from: &Path, to: &Path, moving: bool) -> Change {
 
 /// Puts `from` in `folder` as Fushi's Paste does, `choice` answering a taken name.
 fn place(from: &Path, folder: &Path, moving: bool, choice: &str) -> Result<Outcome, Failure> {
-    let name = name_of(from)?;
+    let name = file_name_of(from)?;
     let is_dir = fs::symlink_metadata(from)?.is_dir();
-    let target = folder.join(&name);
+    let target = folder.join(name);
     let here = from
         .parent()
         .is_some_and(|parent| ops::same_file(parent, folder));
@@ -496,8 +500,8 @@ fn place(from: &Path, folder: &Path, moving: bool, choice: &str) -> Result<Outco
         _ => Ok(Outcome::Placed(ops::create_free(
             folder,
             |n| match here {
-                true => ops::renamed(&name, is_dir, n, window::copy_stem),
-                false => ops::renamed(&name, is_dir, n, ops::numbered),
+                true => ops::renamed(&name.to_string_lossy(), is_dir, n, window::copy_stem).into(),
+                false => ops::placed_name(name, is_dir, n),
             },
             put,
         )?)),
@@ -536,7 +540,7 @@ pub fn expand(args: &Args) -> Reply {
     }
     changeable(&path)?;
     let placed = ops::expand(&path, &|| true)?;
-    Ok(json!({ "path": placed }))
+    Ok(json!({ "path": located(&placed) }))
 }
 
 pub fn set_tags(args: &Args) -> Reply {
@@ -668,8 +672,8 @@ pub fn list_trash() -> Reply {
         .map(|entry| {
             let path = entry.path();
             json!({
-                "trashed": path,
-                "original": bk::trash::original_path(&path),
+                "trashed": located(&path),
+                "original": bk::trash::original_path(&path).as_deref().map(located),
                 "is_folder": entry.file_type().is_ok_and(|kind| kind.is_dir()),
             })
         })
@@ -697,7 +701,7 @@ pub fn restore_from_trash(args: &Args) -> Reply {
         })();
         match outcome {
             Ok(original) => {
-                restored.push(json!({ "trashed": trashed, "original": original }));
+                restored.push(json!({ "trashed": trashed, "original": located(&original) }));
                 changes.push(Change::Created(original));
             }
             Err(Failure(error)) => failed.push(json!({ "path": trashed, "error": error })),

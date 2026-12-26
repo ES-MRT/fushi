@@ -1989,41 +1989,52 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    // RENAME_NOREPLACE never replaces `to`; NFS and some FUSE lack it (rename(2), EINVAL). A plain rename after
-    // an absent-target check races a concurrent rename of the same name and silently overwrites it, so a few
-    // tries ride out one that answers EINVAL for a moment, and a file system that never takes the flag fails
-    // instead: its taken name is reported as a clash (AlreadyExists, what the conflict dialog sees), and with
-    // none there the rename fails loudly. Nothing is overwritten either way.
-    let mut without_flag = None;
-    for _ in 0..RENAME_TRIES {
-        // SAFETY: both paths are NUL-terminated and outlive the call; AT_FDCWD resolves relative ones.
-        let renamed = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from_c.as_ptr(),
-                libc::AT_FDCWD,
-                to_c.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        match (renamed, std::io::Error::last_os_error()) {
-            (0, _) => return Ok(()),
-            (_, error) => match error.raw_os_error() {
-                Some(libc::EEXIST | libc::ENOTEMPTY) => return Err(error),
-                // EINVAL answers a taken name too; only a present `to` is a clash.
-                Some(libc::EINVAL) if to.symlink_metadata().is_ok() => {
-                    return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
-                }
-                // The flag is missing for now; keep its answer for when no try takes it.
-                Some(libc::EINVAL) => without_flag = Some(error),
-                _ => return Err(error),
-            },
+    match rename_noreplace(&from_c, &to_c) {
+        // NFS, 9p and some FUSE lack the flag (rename(2), EINVAL), as do kernels before 3.15 (ENOSYS).
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            rename_onto_claim(from, to)
         }
+        renamed => renamed,
     }
-    Err(without_flag.unwrap_or_else(|| std::io::Error::other("rename without RENAME_NOREPLACE")))
 }
 
-const RENAME_TRIES: u32 = 3;
+// An empty item takes `to` first, which fails on a taken name, so the rename replaces that item and no other: a plain
+// rename after looking for a free name would overwrite one made in between.
+fn rename_onto_claim(from: &Path, to: &Path) -> std::io::Result<()> {
+    let is_dir = fs::symlink_metadata(from)?.is_dir();
+    match is_dir {
+        true => fs::create_dir(to)?,
+        false => drop(fs::File::create_new(to)?),
+    }
+    fs::rename(from, to).inspect_err(|_| {
+        // A server may rename and lose its answer: with `from` gone, `to` is the item and not the empty one.
+        let _ = fs::symlink_metadata(from).and_then(|_| match is_dir {
+            true => fs::remove_dir(to),
+            false => fs::remove_file(to),
+        });
+    })
+}
+
+fn rename_noreplace(from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(code) = tests::RENAME_REFUSED.get() {
+        return Err(std::io::Error::from_raw_os_error(code));
+    }
+    // SAFETY: both paths are NUL-terminated and outlive the call; AT_FDCWD resolves relative ones.
+    let renamed = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    match renamed {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
 
 fn forget_types(folders: &[PathBuf]) {
     lock(&TYPES).retain(|path, _| {
@@ -2181,6 +2192,60 @@ mod tests {
             io::ErrorKind::NotFound
         );
         assert_eq!(fs::read(dir.join("three")).unwrap(), b"one");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    thread_local! {
+        /// What `renameat2` answers instead of the kernel, as on a file system without RENAME_NOREPLACE.
+        pub(super) static RENAME_REFUSED: std::cell::Cell<Option<i32>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_disk_without_noreplace_renames_moves_and_replaces_and_overwrites_nothing() {
+        use crate::ops;
+        let dir = env::temp_dir().join(format!("fushi-refused-{}", std::process::id()));
+        for code in [libc::EINVAL, libc::ENOSYS] {
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("folder")).unwrap();
+            fs::write(dir.join("folder/inside"), "inside").unwrap();
+            fs::write(dir.join("one"), "one").unwrap();
+            fs::write(dir.join("two"), "two").unwrap();
+            std::os::unix::fs::symlink("nowhere", dir.join("link")).unwrap();
+            RENAME_REFUSED.set(Some(code));
+            ops::rename_item(&dir.join("one"), &dir.join("three")).unwrap();
+            assert_eq!(fs::read(dir.join("three")).unwrap(), b"one");
+            assert!(fs::symlink_metadata(dir.join("one")).is_err());
+            ops::move_item(&dir.join("folder"), &dir.join("moved"), &|_| true).unwrap();
+            assert_eq!(fs::read(dir.join("moved/inside")).unwrap(), b"inside");
+            assert!(fs::symlink_metadata(dir.join("folder")).is_err());
+            rename_new(&dir.join("link"), &dir.join("alias")).unwrap();
+            assert_eq!(
+                fs::read_link(dir.join("alias")).unwrap(),
+                Path::new("nowhere")
+            );
+            for (from, to) in [("two", "three"), ("two", "moved"), ("moved", "three")] {
+                let clash = rename_new(&dir.join(from), &dir.join(to)).unwrap_err();
+                assert_eq!(clash.kind(), io::ErrorKind::AlreadyExists);
+            }
+            let missing = rename_new(&dir.join("gone"), &dir.join("free")).unwrap_err();
+            assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+            assert!(fs::symlink_metadata(dir.join("free")).is_err());
+            let into_itself = rename_new(&dir.join("moved"), &dir.join("moved/deeper"));
+            assert!(into_itself.is_err());
+            assert_eq!(fs::read_dir(dir.join("moved")).unwrap().count(), 1);
+            let trash = |path: &Path| {
+                let to = dir.join("trashed");
+                fs::rename(path, &to).map(|()| to)
+            };
+            let put = |to: &Path| ops::copy_item_counted(&dir.join("two"), to, &|_| true);
+            let (trashed, placed) =
+                ops::replace_item(&dir.join("two"), &dir.join("three"), false, put, trash).unwrap();
+            placed.unwrap();
+            assert_eq!(fs::read(dir.join("three")).unwrap(), b"two");
+            assert_eq!(fs::read(trashed).unwrap(), b"one");
+            RENAME_REFUSED.set(None);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -47,10 +48,19 @@ pub fn numbered(stem: &str, n: u32) -> String {
     }
 }
 
+/// The names an item called `name` tries in a folder: its own, byte for byte, as a name need not be UTF-8, then
+/// Finder's numbers.
+pub fn placed_name(name: &OsStr, is_dir: bool, n: u32) -> OsString {
+    match n {
+        1 => name.to_owned(),
+        _ => renamed(&name.to_string_lossy(), is_dir, n, numbered).into(),
+    }
+}
+
 /// Creates the first name `name(n)` gives that is free in `dir`, counting from 1; `create` fails with `AlreadyExists` on a taken one.
-pub fn create_free(
+pub fn create_free<N: AsRef<Path>>(
     dir: &Path,
-    name: impl Fn(u32) -> String,
+    name: impl Fn(u32) -> N,
     create: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
     // A place with no folder of its own (Recents, a tag) gives no path, and the name alone is the working directory's.
@@ -392,15 +402,11 @@ fn place_expanded(staging: &Path, folder: &Path, stem: &str) -> io::Result<PathB
     match top.as_slice() {
         // A lone hidden item would land unseen beside the archive, where a `.profile` runs code: it gets the folder.
         [only] if !hidden(only) => {
-            let name = only
-                .file_name()
-                .ok_or(io::ErrorKind::InvalidInput)?
-                .to_string_lossy()
-                .into_owned();
+            let name = only.file_name().ok_or(io::ErrorKind::InvalidInput)?;
             let is_dir = fs::symlink_metadata(only)?.is_dir();
             let placed = create_free(
                 folder,
-                |n| renamed(&name, is_dir, n, numbered),
+                |n| placed_name(name, is_dir, n),
                 |to| platform::rename_new(only, to),
             )?;
             let _ = fs::remove_dir(staging);
@@ -530,6 +536,10 @@ pub fn replace_item(
             Err(_) => io::Error::new(error.kind(), format!("{error}: {}", staged.display())),
         }
     };
+    // A move only renamed `staged` or synced its copy; a copy too must be on the disk before the original leaves.
+    if !moving {
+        platform::sync_file_system(target.parent().unwrap_or(target)).map_err(undo)?;
+    }
     let trashed = trash(target).map_err(undo)?;
     Ok((trashed, platform::rename_new(&staged, target).map_err(undo)))
 }
@@ -601,8 +611,9 @@ pub enum Change {
 }
 
 impl Change {
-    /// Reverts the change on disk and returns the change that redoes it; created items go to the Trash.
-    fn revert(&self) -> io::Result<Change> {
+    /// Reverts the change on disk and returns the change that redoes it; created items go to the Trash. A move back
+    /// across disks copies, and tells `keep_going` as `move_item` does.
+    fn revert(&self, keep_going: &dyn Fn(u64) -> bool) -> io::Result<Change> {
         Ok(match self {
             Change::Created(path) => Change::Trashed {
                 original: path.clone(),
@@ -613,7 +624,7 @@ impl Change {
                 Change::Created(original.clone())
             }
             Change::Moved(from, to) => {
-                move_item(to, from, &|_| true)?;
+                move_item(to, from, keep_going)?;
                 Change::Moved(to.clone(), from.clone())
             }
             Change::Rotated { path, clockwise } => {
@@ -661,10 +672,10 @@ pub struct Step {
 
 impl Step {
     /// Reverts the changes in reverse order: the step that redoes what was reverted and, if a change fails, the step still to revert with the error.
-    pub fn revert(&self) -> (Step, Option<(Step, io::Error)>) {
+    pub fn revert(&self, keep_going: &dyn Fn(u64) -> bool) -> (Step, Option<(Step, io::Error)>) {
         let mut inverse = Vec::new();
         for (index, change) in self.changes.iter().enumerate().rev() {
-            match change.revert() {
+            match change.revert(keep_going) {
                 Ok(done) => inverse.push(done),
                 Err(error) => {
                     let left = self.with(self.changes[..=index].to_vec());
@@ -680,6 +691,20 @@ impl Step {
             changes,
             ..self.clone()
         }
+    }
+
+    /// The items a revert copies whole, as they moved from another disk.
+    pub fn moved_across_disks(&self) -> Vec<PathBuf> {
+        let device = |path: &Path| fs::symlink_metadata(path).ok().map(|found| found.dev());
+        self.changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Moved(from, to) if device(from.parent()?)? != device(to)? => {
+                    Some(to.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn trashes(&self) -> bool {
@@ -843,9 +868,9 @@ mod tests {
             before: before.clone(),
             after: after.clone(),
         };
-        let redo = change.revert().unwrap();
+        let redo = change.revert(&|_| true).unwrap();
         assert_eq!(crate::tags::tags(&file), before);
-        redo.revert().unwrap();
+        redo.revert(&|_| true).unwrap();
         assert_eq!(crate::tags::tags(&file), after);
         fs::remove_file(file).unwrap();
     }
@@ -979,9 +1004,9 @@ mod tests {
             count: 1,
             changes: vec![Change::Moved(dir.join("a"), dir.join("box/a"))],
         };
-        let (redo, failed) = step.revert();
+        let (redo, failed) = step.revert(&|_| true);
         assert!(failed.is_none() && dir.join("a").exists() && !dir.join("box/a").exists());
-        assert!(redo.revert().1.is_none());
+        assert!(redo.revert(&|_| true).1.is_none());
         assert!(!dir.join("a").exists() && dir.join("box/a").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -999,7 +1024,7 @@ mod tests {
                 Change::Moved(dir.join("a"), dir.join("b")),
             ],
         };
-        let (redo, failed) = step.revert();
+        let (redo, failed) = step.revert(&|_| true);
         assert_eq!(
             redo.changes,
             vec![Change::Moved(dir.join("b"), dir.join("a"))]
@@ -1222,6 +1247,19 @@ mod tests {
         move_item(&dir.join("from"), &other.join("from"), &|_| true).unwrap();
         assert_eq!(fs::read_to_string(other.join("from/a")).unwrap(), "a");
         assert!(!dir.join("from").exists());
+        let step = Step {
+            action: "move",
+            name: "from".to_owned(),
+            count: 1,
+            changes: vec![Change::Moved(dir.join("from"), other.join("from"))],
+        };
+        assert_eq!(step.moved_across_disks(), [other.join("from")]);
+        let (undone, stopped) = step.revert(&|_| false);
+        let (left, error) = stopped.unwrap();
+        assert!(undone.changes.is_empty() && is_stopped(&error));
+        assert!(other.join("from/a").exists() && !dir.join("from").exists());
+        assert!(left.revert(&|_| true).1.is_none());
+        assert_eq!(fs::read_to_string(dir.join("from/a")).unwrap(), "a");
         fs::remove_dir_all(other).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

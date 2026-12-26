@@ -2223,8 +2223,8 @@ impl Component for FinderWindow {
                         choosing_app.set(Some(path));
                     }
                 }
-                _ if id == UNDO.id => files.revert(files.undo, files.redo),
-                _ if id == REDO.id => files.revert(files.redo, files.undo),
+                _ if id == UNDO.id => files.revert(true),
+                _ if id == REDO.id => files.revert(false),
                 _ => {}
             }
         });
@@ -4055,15 +4055,21 @@ fn place(
     choice: Option<Choice>,
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<()> {
-    let (name, is_dir) = name_and_kind(from)?;
+    let (shown_name, is_dir) = name_and_kind(from)?;
+    let name = from.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let here = from
         .parent()
         .is_some_and(|parent| ops::same_file(parent, &transfer.folder));
     let (moving, exact) = (transfer.moving, transfer.exact);
     let stopped_at = RefCell::new(None);
+    // A stopped Replace drops its hidden half copy: the menu that resumes one needs an item the folder shows.
+    let copy = match choice {
+        Some(Choice::Replace) => ops::copy_item_counted,
+        _ => ops::copy_item_resumable,
+    };
     let put = |to: &Path| match moving {
         true => ops::move_item(from, to, keep_going),
-        false => ops::copy_item_resumable(from, to, keep_going)
+        false => copy(from, to, keep_going)
             .inspect_err(|error| {
                 if ops::is_stopped(error) {
                     stopped_at.replace(Some(to.to_path_buf()));
@@ -4082,7 +4088,7 @@ fn place(
         Some(Choice::Skip) => Ok(()),
         _ if moving && here => Ok(()),
         Some(Choice::Merge) => {
-            let plan = ops::merge_plan(from, &transfer.folder.join(&name))
+            let plan = ops::merge_plan(from, &transfer.folder.join(name))
                 .ok_or(io::ErrorKind::AlreadyExists)?;
             for (source, target) in plan {
                 ops::copy_item_counted(&source, &target, keep_going)?;
@@ -4091,7 +4097,7 @@ fn place(
             Ok(())
         }
         Some(Choice::Replace) => {
-            let target = transfer.folder.join(&name);
+            let target = transfer.folder.join(name);
             let (trashed, placing) =
                 ops::replace_item(from, &target, moving, put, trash::trash_item)?;
             transfer.changes.push(Change::Trashed {
@@ -4102,18 +4108,16 @@ fn place(
             transfer.changes.push(placed(target));
             Ok(())
         }
-        Some(Choice::KeepBoth) | None => {
-            let to = ops::create_free(
-                &transfer.folder,
-                |n| match here && !moving {
-                    true => ops::renamed(&name, is_dir, n, copy_stem),
-                    false => ops::renamed(&name, is_dir, n, ops::numbered),
-                },
-                put,
-            )?;
-            transfer.changes.push(placed(to));
-            Ok(())
-        }
+        // No `?` here: a stopped copy still has to leave its half item in `partial`.
+        Some(Choice::KeepBoth) | None => ops::create_free(
+            &transfer.folder,
+            |n| match here && !moving {
+                true => ops::renamed(&shown_name, is_dir, n, copy_stem).into(),
+                false => ops::placed_name(name, is_dir, n),
+            },
+            put,
+        )
+        .map(|to| transfer.changes.push(placed(to))),
     };
     transfer.partial = stopped_at.into_inner();
     placing
@@ -4240,6 +4244,8 @@ enum Finished {
     /// A paste that ended (`Ok(None)`), stopped at a taken name (the item and whether Merge applies), or failed.
     Transfer(Transfer, io::Result<Option<(PathBuf, bool)>>),
     Step(Step, Option<(String, io::Error)>),
+    /// An Undo (`true`) or a Redo: the step that reverts it and, if a change failed, the step left with the error.
+    Reverted(bool, Step, Option<(Step, io::Error)>),
     Emptied(io::Result<()>),
     /// How many volumes share the disk of a volume to eject.
     Counted(platform::Volume, usize),
@@ -4289,6 +4295,8 @@ pub fn record(step: Step) {
 
 static WAKES: AtomicU64 = AtomicU64::new(0);
 static EMPTYING: AtomicBool = AtomicBool::new(false);
+// An Undo or Redo under way on a thread: the steps revert in order, so the next one waits for the person to ask again.
+static REVERTING: AtomicBool = AtomicBool::new(false);
 // App-wide, as the Undo stacks: what an operation finished outlives the window that started it.
 static FINISHED: Mutex<Vec<(u64, Finished)>> = Mutex::new(Vec::new());
 static WINDOWS: Mutex<Vec<(u64, Publisher<u64>)>> = Mutex::new(Vec::new());
@@ -4632,6 +4640,7 @@ impl Files {
             Finished::Step(step, error) => {
                 self.finish(step, error.filter(|(_, error)| failed(error)))
             }
+            Finished::Reverted(undo, inverse, failed) => self.reverted(undo, inverse, failed),
             Finished::Emptied(emptied) => self.emptied(emptied),
             Finished::Counted(volume, 1) => self.eject(volume, false, false),
             Finished::Counted(volume, count) => self.alert(Prompt::EjectSeveral(volume, count)),
@@ -5568,12 +5577,41 @@ impl Files {
         self.refresh(Vec::new());
     }
 
-    /// Reverts the last step of `from` and keeps its inverse in `to`: Undo and Redo of the Edit menu.
-    fn revert(self, mut from: State<Vec<Step>>, mut to: State<Vec<Step>>) {
-        let Some(step) = from.write().pop() else {
+    /// Undo (`true`) and Redo of the Edit menu: reverts the stack's last step, on a thread when it moves items back
+    /// across disks, as that copies them.
+    fn revert(mut self, undo: bool) {
+        if REVERTING.load(Ordering::Relaxed) {
+            return self.notice(tr!("operation-in-progress"), "");
+        }
+        let popped = match undo {
+            true => self.undo.write().pop(),
+            false => self.redo.write().pop(),
+        };
+        let Some(step) = popped else {
             return;
         };
-        let (inverse, failed) = step.revert();
+        let copied = step.moved_across_disks();
+        let Some(first) = copied.first().cloned() else {
+            let (inverse, failed) = step.revert(&|_| true);
+            return self.reverted(undo, inverse, failed);
+        };
+        REVERTING.store(true, Ordering::Relaxed);
+        self.background(step_title(undo, &step), first, move |job| {
+            job.prepare(tr!("calculating-size").to_owned());
+            job.set_total(copied.iter().map(|path| info::measure(path).0).sum());
+            let (inverse, failed) = step.revert(&|bytes| job.advance(bytes));
+            // Reset here, on the thread: no window has to live to take the result.
+            REVERTING.store(false, Ordering::Relaxed);
+            Finished::Reverted(undo, inverse, failed)
+        });
+    }
+
+    /// Keeps what redoes a reverted step, and a step a failure or Stop left half reverted, in their stacks.
+    fn reverted(self, undo: bool, inverse: Step, failed: Option<(Step, io::Error)>) {
+        let (mut from, mut to) = match undo {
+            true => (self.undo, self.redo),
+            false => (self.redo, self.undo),
+        };
         self.refresh(
             inverse
                 .changes
@@ -5586,7 +5624,9 @@ impl Files {
         }
         if let Some((left, error)) = failed {
             from.write().push(left);
-            self.notice(tr!("operation-failed"), error.to_string());
+            if !ops::is_stopped(&error) {
+                self.notice(tr!("operation-failed"), error.to_string());
+            }
         }
     }
 
@@ -6088,6 +6128,86 @@ mod tests {
                 dir.join("to/nota 4.txt")
             )]
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // A folder `from/Fotos` of two files, and an empty folder `to`.
+    fn photos(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fushi-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("from/Fotos")).unwrap();
+        fs::create_dir_all(dir.join("to")).unwrap();
+        fs::write(dir.join("from/Fotos/a"), "a").unwrap();
+        fs::write(dir.join("from/Fotos/b"), "b").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_stopped_copy_names_its_half_item() {
+        let dir = photos("stopped-copy");
+        let mut copying = transfer(&dir.join("to"), false);
+        let stopped = place(&mut copying, &dir.join("from/Fotos"), None, &|_| false).unwrap_err();
+        assert!(ops::is_stopped(&stopped));
+        assert_eq!(fs::read_dir(dir.join("to/Fotos")).unwrap().count(), 1);
+        assert_eq!(copying.partial, Some(dir.join("to/Fotos")));
+        assert_eq!(copying.changes, []);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_replace_is_no_failure_and_leaves_only_the_old_item() {
+        let dir = photos("stopped-replace");
+        fs::write(dir.join("to/Fotos"), "old").unwrap();
+        let mut replacing = transfer(&dir.join("to"), false);
+        let from = dir.join("from/Fotos");
+        let stopped = place(&mut replacing, &from, Some(Choice::Replace), &|_| false).unwrap_err();
+        assert!(ops::is_stopped(&stopped), "{stopped}");
+        assert_eq!(replacing.partial, None);
+        assert_eq!(fs::read_to_string(dir.join("to/Fotos")).unwrap(), "old");
+        assert_eq!(fs::read_dir(dir.join("to")).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_item_keeps_the_bytes_of_a_name_that_is_not_utf8() {
+        use std::ffi::{OsStr, OsString};
+        use std::os::unix::ffi::OsStrExt;
+        let dir = photos("name-bytes");
+        let name = OsStr::from_bytes(b"caf\xe9.txt");
+        let from = dir.join("from").join(name);
+        // APFS takes no such name.
+        if fs::write(&from, "x").is_err() {
+            return;
+        }
+        let names = |folder: &str| -> Vec<OsString> {
+            let mut names: Vec<_> = fs::read_dir(dir.join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        place(&mut transfer(&dir.join("to"), false), &from, None, &|_| {
+            true
+        })
+        .unwrap();
+        assert_eq!(names("to"), [name]);
+        let both = Some(Choice::KeepBoth);
+        place(&mut transfer(&dir.join("to"), false), &from, both, &|_| {
+            true
+        })
+        .unwrap();
+        assert_eq!(names("to"), [name, OsStr::new("caf\u{fffd} 2.txt")]);
+        fs::create_dir(dir.join("moved")).unwrap();
+        place(
+            &mut transfer(&dir.join("moved"), true),
+            &from,
+            None,
+            &|_| true,
+        )
+        .unwrap();
+        assert_eq!(names("moved"), [name]);
+        assert!(!from.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

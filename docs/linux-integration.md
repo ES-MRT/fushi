@@ -568,9 +568,15 @@ happens, so Fushi runs without Malaysia.
 **Move, rename, duplicate, new folder.**
 
 - **Move.** `rename(2)`. On `EXDEV`, copy, then delete the source after the
-  whole copy succeeds.
+  whole copy succeeds. Undo and Redo of such a move copy back on a thread, with
+  the progress window and its Stop.
 - **Rename.** `renameat2(RENAME_NOREPLACE)` never replaces a file. `EEXIST`
-  opens the conflict dialog ([rename.2]). `libc` has `renameat2`.
+  opens the conflict dialog ([rename.2]). `libc` has `renameat2`. NFS and some
+  FUSE disks refuse the flag (`EINVAL`), an old kernel the call (`ENOSYS`):
+  there an empty file or folder takes the name first, which fails on a taken
+  one, and `rename(2)` puts the item in its place.
+- **Names** keep their bytes, as they need not be UTF-8. Only a name Fushi
+  numbers is made from the text shown.
 - **Duplicate** copies to "name copy". **New Folder** creates "untitled folder".
   Both are Finder's names and use `create_new` or `create_dir` in a counter
   loop.
@@ -1046,9 +1052,10 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
 5. **Files** (`src/tools/files.rs`). The tools call Fushi's own operations
    in `src/ops.rs`. Nothing replaces an item in place:
    - `copy` and `move` use `ops::replace_item`, which Paste's Replace also
-     uses. The new item lands on a free staged name, and only a complete one
-     sends the old item to the Trash and takes its name. When the Trash or
-     the last rename fails, a moved item goes back where it was.
+     uses. The new item lands on a free staged name, and only a complete one,
+     flushed with `syncfs` if it is a copy, sends the old item to the Trash and
+     takes its name. When the Trash or the last rename fails, a moved item goes
+     back where it was.
    - A move across disks is `ops::move_item`: copy, `syncfs`, then remove
      only what the copy holds.
    - `write_text` refuses a file the user may not write (`access(2)`).
