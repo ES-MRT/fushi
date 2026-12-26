@@ -71,6 +71,20 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
+/// The user's folders, the home folder and the computer.
+pub fn all_places(home: &Path) -> Vec<Place> {
+    let mut places = platform::places(home);
+    places.push(Place {
+        kind: PlaceKind::Home,
+        path: home.to_path_buf(),
+    });
+    places.push(Place {
+        kind: PlaceKind::Computer,
+        path: PathBuf::from("/"),
+    });
+    places
+}
+
 // The desktop entry starts Fushi with `%U`: a folder as a file:// URI or a path.
 fn launch_argument() -> Option<PathBuf> {
     let argument = std::env::args().nth(1)?;
@@ -155,18 +169,7 @@ impl Component for ActivePaneLine {
 impl Component for FinderWindow {
     fn render(&self) -> impl IntoElement {
         let home = use_hook(home);
-        let places = use_hook(|| {
-            let mut places = platform::places(&home);
-            places.push(Place {
-                kind: PlaceKind::Home,
-                path: home.clone(),
-            });
-            places.push(Place {
-                kind: PlaceKind::Computer,
-                path: PathBuf::from("/"),
-            });
-            places
-        });
+        let places = use_hook(|| all_places(&home));
         let preferences = use_defaults::<Preferences>(ID);
         icons::set_tints(preferences.read().folder_tints());
         tags::set_colored(preferences.read().tag_colors());
@@ -2793,7 +2796,7 @@ impl Component for FinderWindow {
             {
                 let places = places.clone();
                 let (path_menu, on_action) = (path_menu.clone(), on_action.clone());
-                Callback::new(move |(id, location): (String, Location)| {
+                Some(Callback::new(move |(id, location): (String, Location)| {
                     if id == REMOVE_FROM_SIDEBAR.id {
                         if let Err(error) = sidebar::remove(&places, &preferences.peek(), &location)
                         {
@@ -2811,7 +2814,7 @@ impl Component for FinderWindow {
                     } else {
                         path_menu.call((id, location));
                     }
-                })
+                }))
             },
         );
 
@@ -3695,13 +3698,13 @@ fn alias_stem(stem: &str, n: u32) -> String {
     tr!("alias-name", name = stem, number = n)
 }
 
-fn items_at(paths: &[PathBuf]) -> Vec<Item> {
+pub fn items_at(paths: &[PathBuf]) -> Vec<Item> {
     paths.iter().filter_map(|path| folder::item(path)).collect()
 }
 
 // «Todas las etiquetas»: Settings ▸ Tags' tags in their order, then the others the items carry, each an item whose own tag
 // draws its dot.
-fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
+pub fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
     let listed = preferences.tags.iter().map(|tag| tag.name.clone());
     let others = known
         .iter()

@@ -1827,7 +1827,7 @@ const DESKTOP_LABEL_SHADOW: ShadowStyle = ShadowStyle {
     inner: false,
 };
 
-fn icon_view(
+pub fn icon_view(
     (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
@@ -1939,7 +1939,7 @@ pub fn list_metrics(options: Options) -> (f32, f32) {
     }
 }
 
-fn list_view(
+pub fn list_view(
     (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,

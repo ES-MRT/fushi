@@ -62,6 +62,7 @@ specs.
 | 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
 | 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve the tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
+| 17 | Open panel of other apps | `org.freedesktop.impl.portal.FileChooser` | Nautilus itself, since GNOME 47 ([N-repo]) / its own portal service ([K-portal]) / – | Serve `OpenFile` from `fushi --panel`; nothing starts it yet |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -1089,6 +1090,39 @@ beside the folder a tool asked for, as a FileManager1 call does.
 Malaysia's aggregator gives up on a call after 60 s. A copy that runs longer
 still finishes, but its result does not reach the client.
 
+## 17. The open panel of other apps
+
+**Spec.** The desktop portal hands an app's Open dialog to a backend: a D-Bus
+service with `org.freedesktop.impl.portal.FileChooser` at
+`/org/freedesktop/portal/desktop`. `OpenFile` carries the filters, the extra
+choices and the starting folder, and returns the chosen URIs. While it runs, an
+`org.freedesktop.impl.portal.Request` at the call's handle lets the portal
+close it ([P-impl-filechooser]).
+
+**Fushi.**
+
+1. `fushi --panel` is a process of its own, app id `org.malaysia.Fushi.Panel`
+   (`src/open_panel.rs`), so a failure in it never closes the desktop. It owns
+   `org.freedesktop.impl.portal.desktop.fushi`
+   (`src/platform/file_chooser.rs`).
+2. Each `OpenFile` waits in `src/platform/file_requests.rs` and opens a window
+   with the look of macOS 27.3's open panel: Fushi's sidebar, icon and list
+   views, search, and Show Options with the app's filters and choices.
+3. A file the filter leaves out is gray and cannot be chosen; a folder always
+   opens. An app that asks for folders gets the chosen one, or the one shown.
+4. Open answers with the URIs, the choices and the filter. Cancel, Escape and a
+   closed window answer "cancelled"; a request the app takes back closes its
+   window.
+5. Started by D-Bus with `--gapplication-service`, the process ends about ten
+   seconds after its last window closes.
+
+**Not active.** Fushi ships no `.portal` file and no D-Bus service file for the
+name, so apps keep the dialog they have.
+
+**Left out.** `SaveFile` and `SaveFiles`; the columns view; attaching the panel
+to the app's window through `parent_window`, which needs xdg-foreign in the kit
+and in the compositor.
+
 ## Sources
 
 <!-- Specs -->
@@ -1144,6 +1178,9 @@ still finishes, but its result does not reach the client.
 [P-trash]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Trash.html
 [P-email]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Email.html
 [P-filetransfer]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileTransfer.html
+[P-impl-filechooser]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.FileChooser.html
+[N-repo]: https://gitlab.gnome.org/GNOME/nautilus
+[K-portal]: https://invent.kde.org/plasma/xdg-desktop-portal-kde
 [tumbler]: https://gitlab.xfce.org/xfce/tumbler/-/blob/master/tumblerd/tumbler-service-dbus.xml.in
 [ferricast]: https://github.com/SergioRibera/ferricast
 [libheif-rs]: https://github.com/Cykooz/libheif-rs

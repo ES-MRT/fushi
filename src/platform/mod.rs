@@ -1,7 +1,12 @@
 pub mod bookmarks;
 mod burst;
 #[cfg(target_os = "linux")]
+mod file_chooser;
+#[cfg(target_os = "linux")]
 mod file_manager1;
+// macOS has no portal, so there only the tests ask.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub mod file_requests;
 #[cfg(target_os = "linux")]
 mod inotify;
 #[cfg(target_os = "linux")]
@@ -82,9 +87,10 @@ pub use sys::{
     disk_volumes, display_name, eject, folder_adornment, has_custom_icon, hidden_flag, icon,
     icon_revision, icon_theme_dirs, is_package, kind, last_opened, named_icon, network_items, open,
     open_with, open_with_apps, open_with_other, page, page_count, picture, places, recents,
-    rename_new, serve_file_manager, serve_tools, set_attribute, set_custom_icon, set_default_app,
-    set_folder_adornment, set_folder_icon_name, set_tags, show_character_picker, symbol_image,
-    sync_file_system, tags, thumbnail, utilities, volumes, wait_for, warm, watch, watch_volumes,
+    rename_new, serve_file_chooser, serve_file_manager, serve_tools, set_attribute,
+    set_custom_icon, set_default_app, set_folder_adornment, set_folder_icon_name, set_tags,
+    show_character_picker, symbol_image, sync_file_system, tags, thumbnail, utilities, volumes,
+    wait_for, warm, watch, watch_volumes,
 };
 pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SANDBOXED_PREVIEWS, full_picture, play_video, run_media};

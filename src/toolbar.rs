@@ -531,7 +531,7 @@ pub fn group_items(grouping: Option<GroupBy>, keyed: bool) -> Vec<MenuItem> {
 }
 
 // Holding Option turns Finder's Group menu into Sort By (TL_HELP_ARNG).
-fn group_menu(
+pub fn group_menu(
     grouping: Option<GroupBy>,
     mode: ViewMode,
     on_action: Callback<String, ()>,

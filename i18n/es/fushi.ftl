@@ -968,3 +968,7 @@ device-files-apps = Apps:
 device-files-no-apps = Ninguna app de este { $device } comparte archivos con una computadora.
 device-files-unreadable = Esta computadora no pudo leer las apps del dispositivo.
 device-files-media = Contenido:
+show-options = Mostrar opciones
+hide-options = Ocultar opciones
+panel-show = Mostrar:
+panel-location = Ubicación

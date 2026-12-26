@@ -19,8 +19,8 @@ use crate::platform::desktop_entry::{self, DesktopEntry};
 pub use crate::platform::inotify::{Watcher, wait_for};
 use crate::platform::volumes::user_visible;
 use crate::platform::{
-    App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, tools1,
-    xdg,
+    App, Ask, ShowRequest, Volume, file_chooser, file_manager1, gvfs, inotify, mimeapps,
+    search as walk, tools1, xdg,
 };
 use ctappearance::icon_theme::{self, Icons};
 use ctappearance::mounts::{Mount, mountinfo};
@@ -1644,6 +1644,11 @@ fn localsearch(query: &str, scope: &Path) -> zbus::Result<Vec<PathBuf>> {
         .iter()
         .filter_map(|uri| bk::portal::file_path(uri))
         .collect())
+}
+
+/// Owns the FileChooser portal backend and calls `on_request` (on a D-Bus thread) with each request's id.
+pub fn serve_file_chooser(on_request: impl Fn(u64) + Send + Sync + 'static) -> io::Result<()> {
+    file_chooser::serve(on_request).map_err(io::Error::other)
 }
 
 /// Owns `org.freedesktop.FileManager1` and calls `on_request` (on a D-Bus thread) for each request.

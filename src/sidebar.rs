@@ -81,7 +81,8 @@ pub fn sidebar(
     on_eject: Callback<platform::Volume, ()>,
     on_eject_phone: Callback<String, ()>,
     on_drop: Callback<(Location, Vec<PathBuf>), ()>,
-    on_menu: Callback<(String, Location), ()>,
+    // An open panel's rows have no menu and no Eject.
+    on_menu: Option<Callback<(String, Location), ()>>,
 ) -> Sidebar {
     let shown = |kinds: &[PlaceKind]| -> Vec<Place> {
         kinds
@@ -114,7 +115,10 @@ pub fn sidebar(
             true => RowKind::Trash,
             false => kind,
         };
-        with_menu(row, location, removable, kind, on_menu.clone())
+        match &on_menu {
+            Some(on_menu) => with_menu(row, location, removable, kind, on_menu.clone()),
+            None => row,
+        }
     };
     let menu = |row: SidebarItem, location: Location, removable: bool| {
         menu_of(row, location, removable, RowKind::Place)
@@ -215,7 +219,7 @@ pub fn sidebar(
         // settings keep hidden volumes by id.
         let eject = volume.ejectable.then(|| volume.name.clone());
         let row = menu_of(row, location, false, RowKind::Volume(eject));
-        match volume.ejectable {
+        match volume.ejectable && on_menu.is_some() {
             true => row.on_eject(move |_| on_eject.call(volume.clone())),
             false => row,
         }

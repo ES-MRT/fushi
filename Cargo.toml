@@ -50,6 +50,10 @@ nix = { version = "0.31", features = ["inotify", "poll", "user"] }
 simple = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["disks", "launch", "recents"] }
 zbus = "5"
 
+# The portal's tests talk to it over a private connection.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
+
 [dev-dependencies]
 bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["testing"] }
 

@@ -987,6 +987,13 @@ pub fn recents() -> Vec<PathBuf> {
         .collect()
 }
 
+/// macOS has its own open panel, so nothing is served.
+pub fn serve_file_chooser(
+    _on_request: impl Fn(u64) + Send + Sync + 'static,
+) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// macOS has no FileManager1: Finder's reveal comes from Apple Events, so nothing is served.
 pub fn serve_file_manager(
     _on_request: impl Fn(ShowRequest) + Send + Sync + 'static,
