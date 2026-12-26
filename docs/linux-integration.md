@@ -1040,6 +1040,14 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
 3. **Calls.** `src/tools/mod.rs` reads the arguments and answers the result.
    Each call runs on a pool thread (`blocking::unblock`), so a long copy does
    not hold the bus. It answers once the operation ends, never as a stream.
+   `CallTool` makes the checks of Malaysia's own providers first and answers
+   `AccessDenied` when one fails. A caller in a Flatpak is refused.
+   `malaysia-mcp` passes, as it asks the person itself: it owns the bus name
+   `org.malaysia.Mcp.p<pid>` and, as any program may take that name, its
+   program lies beside the running compositor's. Any other caller needs the
+   Assistant on, Fushi allowed in it and, for a destructive tool, «Ask Before
+   Changing Anything» off (`privacy.domain`: `agent-control`, `agent-apps`,
+   `agent-changes-without-asking`). `ListTools` is open to all.
 4. **Paths.** A tool takes an absolute path, `~`, `~/…` or a `file://` URI,
    and resolves `.` and `..` by name. It changes only what lies, as a real
    path, inside the home folder, the temporary folder, `/run/media`,

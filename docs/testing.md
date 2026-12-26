@@ -276,7 +276,18 @@ Fushi's with its compositor built. **Output:** each call's JSON result.
    `WAYLAND_DISPLAY`.
 4. Start `./target/debug/fushi --gapplication-service &`. It owns
    `org.malaysia.Fushi.Tools` before any window opens.
-5. Call the tools, for example:
+5. A call from the terminal answers `AccessDenied` until the scratch home's
+   Assistant allows it. Write `$S/home/.config/malaysia/privacy.domain`:
+
+   ```toml
+   agent-control = true
+   agent-changes-without-asking = true
+
+   [agent-apps."org.malaysia.Fushi"]
+   allowed = true
+   ```
+
+6. Call the tools, for example:
 
    ```sh
    busctl --user call org.malaysia.Fushi.Tools /org/malaysia/Fushi/Tools org.malaysia.Tools1 ListTools
@@ -285,6 +296,6 @@ Fushi's with its compositor built. **Output:** each call's JSON result.
 
    Every path stays inside `$S/home`. `empty_trash` only shows the alert;
    `grim` on the nested socket shows it.
-6. Stop Fushi and the compositor by their PIDs. A service the bus started
+7. Stop Fushi and the compositor by their PIDs. A service the bus started
    outlives it: stop by PID each process whose `/proc/<pid>/environ` holds
    this bus's `DBUS_SESSION_BUS_ADDRESS`. Then remove `$S`.
