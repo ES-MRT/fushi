@@ -542,7 +542,9 @@ through BK's `Instance::open` to the window's `on_open_url`, as a second
 `fushi` does; with no window open, the first one starts on the folder asked
 for (`window::requested`). `data/org.freedesktop.FileManager1.service` starts
 `fushi --gapplication-service` (section 14), so a call starts Fushi. The
-server stays in Fushi.
+server stays in Fushi. A folder whose window still shows it comes forward; a
+window that has moved to another folder is left alone and a new one opens
+(`window::Open`).
 
 **Add to Dock.** No freedesktop spec adds to a dock. File ▸ Add to Dock
 (⌃⇧⌘T) calls Malaysia's `org.malaysia.Dock.AddFolder(s path)` at

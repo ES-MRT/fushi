@@ -112,11 +112,15 @@ pub struct Open {
     pub searching: bool,
     /// The desktop, on `~/Desktop`: no window chrome, Finder's desktop grid and look (docs/desktop.md).
     pub desktop: bool,
+    /// Where the window is now. BK fronts the window whose value equals the wanted one, so a window that has moved to
+    /// another folder no longer answers for the one it opened on.
+    pub current: Rc<RefCell<Location>>,
 }
 
 impl Open {
     pub fn at(folder: Location, select: Vec<PathBuf>) -> Self {
         Self {
+            current: Rc::new(RefCell::new(folder.clone())),
             folder,
             select,
             smart_folder: false,
@@ -207,6 +211,12 @@ impl Component for FinderWindow {
                 .unwrap_or_else(|| Location::Local(home.clone()))
         });
         let mut history = use_state(|| History::new(start.clone()));
+        let moved = opened.as_ref().map(|open| open.current.clone());
+        use_side_effect(move || {
+            if let Some(current) = &moved {
+                current.replace(history.read().current().clone());
+            }
+        });
         let place = use_state(|| start.clone());
         // ⇧⌘. is kept in the settings file every window watches, so it shows dot files in all of them, as Finder's.
         let hidden_files = use_defaults::<HiddenFiles>(ID);
@@ -5809,6 +5819,17 @@ fn finder_window(kit: StateValue<ShapeStyle>) -> StateValue<ShapeStyle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_answers_for_its_folder_only_while_it_shows_it() {
+        let folder = || Open::at(Location::Local(PathBuf::from("/a")), Vec::new());
+        let window = folder();
+        assert_eq!(window, folder());
+        window.current.replace(Location::Local(PathBuf::from("/b")));
+        assert_ne!(window, folder());
+        window.current.replace(window.folder.clone());
+        assert_eq!(window, folder());
+    }
 
     #[test]
     fn a_folder_that_changes_by_itself_keeps_the_selection_by_path() {
