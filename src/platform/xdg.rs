@@ -1,29 +1,5 @@
 pub use ctappearance::xdg::{group, key_file, list, unescape};
 
-/// The unescaped value of an XML attribute.
-pub fn attribute(element: &quick_xml::events::BytesStart, name: &[u8]) -> Option<String> {
-    element
-        .attributes()
-        .flatten()
-        .find(|attribute| attribute.key.as_ref() == name)
-        .and_then(|attribute| {
-            attribute
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .ok()
-        })
-        .map(|value| value.into_owned())
-}
-
-/// The text of an XML entity reference: `&#233;`, `&#xE9;` or one of the five named ones.
-pub fn entity(reference: &quick_xml::events::BytesRef) -> Option<String> {
-    match reference.resolve_char_ref().ok()? {
-        Some(char) => Some(char.to_string()),
-        None => quick_xml::escape::unescape(&format!("&{};", reference.decode().ok()?))
-            .ok()
-            .map(|text| text.into_owned()),
-    }
-}
-
 /// `contents` with `key` of `group` set to `value`, or removed for None; a missing group is added at the end.
 pub fn set_key(contents: &str, group: &str, key: &str, value: Option<&str>) -> String {
     let header = format!("[{group}]");

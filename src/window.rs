@@ -1965,10 +1965,7 @@ impl Component for FinderWindow {
                     }
                 }
                 _ if id.starts_with(views::QUICK_ACTION) => {
-                    let action = &id[views::QUICK_ACTION.len()..];
-                    if let Err(error) = platform::run_quick_action(&files.selected(), action) {
-                        files.notice(tr!("operation-failed"), error.to_string());
-                    }
+                    files.run_quick_action(id[views::QUICK_ACTION.len()..].to_owned());
                 }
                 _ if id == COPY.id || id == COPY_AS_LINK.id => {
                     let selected = files.selected();
@@ -4235,6 +4232,8 @@ enum Finished {
     Counted(platform::Volume, usize),
     /// An eject of the volume (`true`: Eject Only) that ended.
     Ejected(platform::Volume, bool, io::Result<()>),
+    /// A Quick Action that did not start.
+    QuickAction(io::Error),
     /// The operation has run for `progress::SHOWN_AFTER`: Finder opens its progress window then.
     Slow,
     /// The progress window's answer to a transfer's name conflict (`None` is Stop) and its «Aplicar a todo».
@@ -4346,6 +4345,16 @@ impl Files {
 
     fn alert(mut self, prompt: Prompt) {
         self.queued.write().push(prompt);
+    }
+
+    fn run_quick_action(self, id: String) {
+        let (runner, paths) = (self.runner.peek().clone(), self.selected());
+        // systemd gives the action its own unit over the session bus, which can hang.
+        std::thread::spawn(move || {
+            if let Err(error) = platform::run_quick_action(&paths, &id) {
+                runner.send(Finished::QuickAction(error));
+            }
+        });
     }
 
     /// File ▸ Eject and the sidebar's eject button: a volume that shares its disk asks Eject or Eject All first.
@@ -4614,6 +4623,7 @@ impl Files {
             Finished::Counted(volume, 1) => self.eject(volume, false, false),
             Finished::Counted(volume, count) => self.alert(Prompt::EjectSeveral(volume, count)),
             Finished::Ejected(volume, only, ejected) => self.ejected(volume, only, ejected),
+            Finished::QuickAction(error) => self.notice(tr!("operation-failed"), error.to_string()),
             Finished::Slow => {
                 if !panels::is_open(PROGRESS_ID) {
                     open_window.open_value(Progress);

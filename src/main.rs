@@ -76,6 +76,9 @@ fn info_window(window: WindowOptions) -> WindowOptions {
 
 fn main() -> Result<(), RunError> {
     let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER) {
+        std::process::exit(simple::thumbnailing::sandbox::render(&arguments[2..]));
+    }
     if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER_PDF) {
         std::process::exit(simple::thumbnailing::sandbox::render_pdf(&arguments[2..]));
     }

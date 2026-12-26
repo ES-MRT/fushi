@@ -7,9 +7,9 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::folder_style::Adornment;
@@ -17,24 +17,27 @@ use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
 pub use crate::platform::inotify::{Watcher, wait_for};
+use crate::platform::volumes::user_visible;
 use crate::platform::{
     App, Ask, ShowRequest, Volume, file_manager1, gvfs, inotify, mimeapps, search as walk, tools1,
-    udisks, xdg,
+    xdg,
 };
 use ctappearance::icon_theme::{self, Icons};
+use ctappearance::mounts::{Mount, mountinfo};
 use i18n_embed::LanguageLoader;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use simple::disks;
 use simple::mime::{self, Database};
 use simple::thumbnailing::cache;
-use simple::thumbnailing::declared::declared_pixels;
+use simple::thumbnailing::queue::{Event, Failure, Generator, Handle, Priority, Queue, Request};
 use simple::thumbnailing::sandbox::{self, program_path};
-use simple::thumbnailing::thumbnailer::{self, Thumbnailer, page_text};
-// As modules they would clash with `recents()` and `volumes()` below.
-use crate::platform::recents as xbel;
-use crate::platform::volumes as mounts;
+use simple::thumbnailing::thumbnailer;
+use simple::thumbnailing::{image, page};
+// As a module it would clash with `recents()` below.
 use crate::platform::{lock, wake_all};
 use crate::window::home;
+use simple::recents as xbel;
 
 /// A text file, lossy: freedesktop files are UTF-8, but one bad byte must not hide the whole file.
 fn read_text(path: &Path) -> Option<String> {
@@ -119,18 +122,23 @@ pub fn quick_actions(paths: &[PathBuf]) -> Vec<crate::platform::QuickAction> {
         .collect()
 }
 
-/// Runs the Quick Action `id` on `paths` by its `Exec` argv, never through a shell.
+/// Runs the Quick Action `id` on `paths` by its `Exec` argv, never through a shell. Blocks on D-Bus: call it off the
+/// UI thread.
 pub fn run_quick_action(paths: &[PathBuf], id: &str) -> io::Result<()> {
     let entry = service_actions(paths)
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or(io::ErrorKind::NotFound)?;
-    for argv in entry.command_lines(paths) {
-        let (program, args) = argv.split_first().ok_or(io::ErrorKind::InvalidData)?;
-        let mut child = Command::new(program).args(args).spawn()?;
-        std::thread::spawn(move || child.wait());
-    }
+    reap(simple::launch::launch(&entry, None, paths, None)?);
     Ok(())
+}
+
+fn reap(children: Vec<Child>) {
+    std::thread::spawn(move || {
+        for mut child in children {
+            let _ = child.wait();
+        }
+    });
 }
 
 type ServiceMenus = Arc<Vec<(Vec<String>, Vec<DesktopEntry>)>>;
@@ -312,7 +320,7 @@ pub fn add_icon_waker(waker: Weak<bk::platform::WakeHandle>) {
 /// Forgets the thumbnails asked or made of `paths`, so the next ask makes them again from the changed files.
 pub fn forget_thumbnails(paths: &[PathBuf]) {
     let paths: HashSet<&PathBuf> = paths.iter().collect();
-    lock(&ASKED).retain(|(path, _)| !paths.contains(path));
+    lock(&ASKED).retain(|(path, _), _| !paths.contains(path));
     lock(&READY).retain(|(path, _), _| !paths.contains(path));
 }
 
@@ -377,7 +385,7 @@ fn cache_home() -> PathBuf {
 // view still on screen asks again and reads them from the cache.
 static READY: LazyLock<Mutex<HashMap<IconKey, Vec<u8>>>> = LazyLock::new(Mutex::default);
 const READY_KEPT: usize = 2048;
-static ASKED: LazyLock<Mutex<HashSet<IconKey>>> = LazyLock::new(Mutex::default);
+static ASKED: LazyLock<Mutex<HashMap<IconKey, Handle>>> = LazyLock::new(Mutex::default);
 
 /// `path`'s thumbnail once the worker read a current one from the cache (Thumbnail Managing Standard,
 /// docs/linux-integration.md §4) or made it; until then None, and the views pick it up through `changed_icons`.
@@ -387,9 +395,18 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
         return Some(png);
     }
     // The spec forbids thumbnails of thumbnails.
-    if !path.starts_with(cache_home().join("thumbnails")) && lock(&ASKED).insert(key.clone()) {
-        let _ = THUMBNAILER.send(key);
+    if path.starts_with(cache_home().join("thumbnails")) {
+        return None;
     }
+    // Held until the handle is kept, so the worker's answer always finds it.
+    let mut asked = lock(&ASKED);
+    asked.entry(key).or_insert_with(|| {
+        let request = Request {
+            uri: bk::portal::file_uri(path),
+            mime: mime_type(path),
+        };
+        THUMBNAILS.push(&[request], size, Priority::Visible)
+    });
     None
 }
 
@@ -424,162 +441,102 @@ pub fn set_locked(_path: &Path, _on: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// The picture of a file, as Finder's gallery shows it: the freedesktop thumbnail, which has no icon plate.
+/// The picture of a file, as Finder's gallery shows it: the freedesktop thumbnail, which has no icon plate; text
+/// keeps its page.
 /// shortcut: `filled` is not cropped here, as the cache keeps the picture's proportions; crop it when the gallery
 /// strip's pictures must fill their squares on Linux too.
 pub fn picture(path: &Path, size: u32, _filled: bool) -> Option<Vec<u8>> {
-    path.is_file().then(|| thumbnail(path, size)).flatten()
+    let png = path.is_file().then(|| thumbnail(path, size)).flatten()?;
+    Some(match MIME.is_a(&mime_type(path), "text/plain") {
+        true => bk::symbol::icon_mode(&png, size).unwrap_or(png),
+        false => png,
+    })
 }
 
-// shortcut: one worker, in the order the views ask; add workers if folders of large photos fill slowly.
-static THUMBNAILER: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
-    let (sender, asked) = mpsc::channel::<IconKey>();
-    std::thread::spawn(move || {
-        for key in asked {
-            let (path, size) = (&key.0, key.1);
-            let png = cached_thumbnail(path, size)
-                .or_else(|| make_thumbnail(path, size).then(|| cached_thumbnail(path, size))?);
-            lock(&ASKED).remove(&key);
-            if let Some(png) = png {
-                let mut ready = lock(&READY);
-                if ready.len() >= READY_KEPT {
-                    ready.clear();
-                }
-                ready.insert(key.clone(), png);
-                drop(ready);
-                lock(&MADE).push(key);
-                wake_all(&ICON_WAKERS);
+const WORKERS: usize = 2;
+
+static GENERATOR: LazyLock<Option<Generator>> = LazyLock::new(|| {
+    let installed = thumbnailer::installed();
+    Some(
+        Generator::new(env::current_exe().ok()?)?.with_renderer(move |path, mime, pixels| {
+            if mime == "application/pdf" {
+                return Some(render_pdf(path, 0, pixels).map(|(png, pages)| {
+                    let mut counts = lock(&PAGE_COUNTS);
+                    if counts.len() >= PAGE_COUNTS_KEPT {
+                        counts.clear();
+                    }
+                    counts.insert(path.to_path_buf(), pages);
+                    png
+                }));
             }
-        }
-    });
-    sender
+            if !sandbox::available()
+                && let Some(made) = draw_here(path, mime, pixels)
+            {
+                return Some(made);
+            }
+            match decode_media(media_kind(mime)?, path, pixels) {
+                // The `.thumbnailer` of the type may read what Fushi's decoders do not.
+                None if thumbnailer::find(&installed, &MIME, mime).is_some() => None,
+                made => Some(made),
+            }
+        }),
+    )
 });
 
-static THUMBNAILERS: LazyLock<Vec<Thumbnailer>> = LazyLock::new(thumbnailer::installed);
-
-// The types BK's Skia decodes (`symbol::fit_png`); other pictures go to their thumbnailer.
-const PICTURES: [&str; 7] = [
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-    "image/bmp",
-    "image/vnd.microsoft.icon",
-    "image/svg+xml",
-];
-// The spec's per-app failure dir: `fail/<program>-<version>/`.
-const FAIL_DIR: &str = concat!("fushi-", env!("CARGO_PKG_VERSION"));
-
-/// Writes `path`'s thumbnail for `size` into the cache: a picture decoded here, a PDF page, a movie frame or a HEIF
-/// picture decoded in the sandbox, any other type, or one those fail, through its `.thumbnailer`. A file that fails gets a failure record and is not tried again until it changes. True when the
-/// cache holds the thumbnail.
-fn make_thumbnail(path: &Path, size: u32) -> bool {
-    let Some(mtime) = cache::mtime(path) else {
-        return false;
-    };
-    let mime = mime_type(path);
-    let picture = PICTURES.contains(&mime.as_str());
-    let pdf = mime == "application/pdf" && sandbox::available();
-    let thumbnailer = THUMBNAILERS
-        .iter()
-        .find(|entry| sandbox::available() && !pdf && entry.mime_types.contains(&mime));
-    let media = media_kind(&mime).filter(|_| sandbox::available());
-    let text = thumbnailer.is_none() && MIME.is_a(&mime, "text/plain");
-    if !picture && !text && !pdf && media.is_none() && thumbnailer.is_none() {
-        return false;
-    }
-    let uri = bk::portal::file_uri(path);
-    let cache = cache_home();
-    let pixels = cache::flavor(size).1;
-    // Another size of the same flavor may have made it already.
-    if cache::current(&cache, &uri, &mtime, size).is_some() {
-        return true;
-    }
-    if cache::failed(&cache, &uri, &mtime) {
-        return false;
-    }
-    let made = picture
-        .then(|| fit_picture(path, &mime, pixels))
-        .flatten()
-        .or_else(|| text.then(|| text_page(path, pixels)).flatten())
-        .or_else(|| {
-            let (png, pages) = pdf.then(|| render_pdf(path, 0, pixels)).flatten()?;
-            let mut counts = lock(&PAGE_COUNTS);
-            if counts.len() >= PAGE_COUNTS_KEPT {
-                counts.clear();
-            }
-            counts.insert(path.to_path_buf(), pages);
-            Some(png)
-        })
-        .or_else(|| decode_media(media?, path, pixels))
-        .or_else(|| thumbnailer?.run(path, pixels));
-    match made.map(|png| cache::write(&cache, &uri, &mtime, size, &png)) {
-        Some(Ok(_)) => true,
-        Some(Err(error)) if error.kind() != io::ErrorKind::InvalidData => false,
-        _ => {
-            let _ = ctappearance::replace_file(
-                &cache
-                    .join("thumbnails/fail")
-                    .join(FAIL_DIR)
-                    .join(cache::name(&uri)),
-                &cache::failure(&uri, &mtime),
-                0o600,
-            );
-            false
-        }
-    }
-}
-
-// A picture decodes in Fushi's own process, at full size: past these a header of 40000×40000 would need gigabytes.
 const PICTURE_BYTES: u64 = 64 << 20;
-const PICTURE_PIXELS: u64 = 64 << 20;
+const TEXT_HEAD: u64 = 4096;
 
-fn fit_picture(path: &Path, mime: &str, pixels: u32) -> Option<Vec<u8>> {
-    if fs::metadata(path).ok()?.len() > PICTURE_BYTES {
-        return None;
+// Without a working `bwrap`, pictures and text are drawn in this process; None for a type only a child may read.
+fn draw_here(path: &Path, mime: &str, pixels: u32) -> Option<Option<Vec<u8>>> {
+    if image::TYPES.contains(&mime) {
+        return Some(
+            read_small(path, PICTURE_BYTES).and_then(|bytes| image::thumbnail(&bytes, pixels)),
+        );
     }
-    let bytes = fs::read(path).ok()?;
-    // An icon file holds at most 256×256 pixels, and an SVG renders at the thumbnail's own size.
-    let small = matches!(mime, "image/svg+xml" | "image/vnd.microsoft.icon");
-    if !small && declared_pixels(&bytes)? > PICTURE_PIXELS {
-        return None;
+    if mime == "image/svg+xml" {
+        return Some(read_small(path, PICTURE_BYTES).and_then(|bytes| image::svg(&bytes, pixels)));
     }
-    bk::symbol::fit_png(&bytes, pixels)
+    MIME.is_a(mime, "text/plain")
+        .then(|| page::text_page(&crate::folder::head(path, TEXT_HEAD)?, pixels))
 }
 
-// Finder's text thumbnail: the file's first lines in small black type on a 3:4 white page, drawn as QuickLook's icon
-// mode draws a page (`symbol::icon_mode`); the lines under the folded corner stop short of it.
-const BLANK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
-const PAGE_LINES: usize = 21;
-const PAGE_COLUMNS: usize = 36;
-const PAGE_ASPECT: (u32, u32) = (3, 4);
-const PAGE_TEXT_SIZE: f32 = 0.026;
+static THUMBNAILS: LazyLock<Queue> = LazyLock::new(|| {
+    let make = |uri: &str, mime: &str, pixels| {
+        let generator = GENERATOR.as_ref().ok_or(Failure::Unsupported)?;
+        generator.make(uri, mime, pixels)
+    };
+    Queue::new(WORKERS, make, |event| match event {
+        Event::Ready(handle, ..) => thumbnail_made(handle, true),
+        Event::Failed(handle, ..) => thumbnail_made(handle, false),
+        Event::Started(_) | Event::Finished(_) => {}
+    })
+});
 
-fn text_page(path: &Path, pixels: u32) -> Option<Vec<u8>> {
-    let fold = bk::styles::THUMBNAIL_PAGE.fold;
-    let (across, down) = PAGE_ASPECT;
-    let folded = (
-        (fold * PAGE_LINES as f32).ceil() as usize,
-        (fold * (down as f32 / across as f32) * PAGE_COLUMNS as f32).ceil() as usize,
-    );
-    let mut head = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(4096)
-        .read_to_end(&mut head)
-        .ok()?;
-    let text = page_text(
-        &String::from_utf8_lossy(&head),
-        PAGE_LINES,
-        PAGE_COLUMNS,
-        folded,
-    );
-    let page = bk::symbol::icon_mode(&simple::thumbnailing::blank_page(across, down), pixels)?;
-    // `overlay_text` paints in SkParagraph's default white, so its picture serves as a mask laid on the page in ink.
-    let mask =
-        bk::symbol::overlay_text(BLANK.as_bytes(), pixels, &text, (0.5, 0.5), PAGE_TEXT_SIZE)?;
-    let ink = bk::prelude::Rgba::rgba8(34, 34, 34, 1.0);
-    bk::symbol::overlay_image(&page, pixels, &mask, (0.5, 0.5), (1.0, 1.0), ink)
+fn thumbnail_made(handle: Handle, ready: bool) {
+    let mut asked = lock(&ASKED);
+    let key = asked
+        .iter()
+        .find(|(_, asked)| **asked == handle)
+        .map(|(key, _)| key.clone());
+    // Forgotten since: the view asks again.
+    let Some(key) = key else {
+        return;
+    };
+    asked.remove(&key);
+    drop(asked);
+    if !ready {
+        return;
+    }
+    // None when the file changed while its thumbnail was made: the woken view asks again.
+    if let Some(png) = cached_thumbnail(&key.0, key.1) {
+        let mut ready = lock(&READY);
+        if ready.len() >= READY_KEPT {
+            ready.clear();
+        }
+        ready.insert(key.clone(), png);
+    }
+    lock(&MADE).push(key);
+    wake_all(&ICON_WAKERS);
 }
 
 // A movie's frame and a HEIF picture decode in Fushi itself (platform::media), re-run in the sandbox on the file
@@ -780,10 +737,10 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
 }
 
 // A type whose thumbnail Finder draws as a page (QuickLook's icon mode): not pictures, video or audio, which show
-// as they are, nor text, whose page `text_page` draws itself.
+// as they are.
 fn is_document(mime: &str) -> bool {
     let top = mime.split('/').next().unwrap_or_default();
-    !["image", "video", "audio"].contains(&top) && !MIME.is_a(mime, "text/plain")
+    !["image", "video", "audio"].contains(&top)
 }
 
 // The smallest size in points at which Finder shows a thumbnail, by the QuickLook extension that makes it
@@ -993,46 +950,6 @@ fn relevels() -> Arc<Vec<mimeapps::Level>> {
 
 /// The mimeapps levels with their desktop entries, read fresh from disk.
 fn read_levels() -> Vec<mimeapps::Level> {
-    // `inside` holds the folders being read: a link back to one of them (`ln -s .. loop`) would recurse until the stack
-    // overflows. A linked folder elsewhere is read, as NixOS profiles link whole folders of entries.
-    fn entries(
-        applications: &Path,
-        dir: &Path,
-        languages: &[String],
-        found: &mut Vec<DesktopEntry>,
-        inside: &mut Vec<PathBuf>,
-    ) {
-        let Ok(real) = fs::canonicalize(dir) else {
-            return;
-        };
-        if inside.contains(&real) {
-            return;
-        }
-        inside.push(real);
-        let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
-        paths.sort();
-        for path in paths {
-            if path.is_dir() {
-                entries(applications, &path, languages, found, inside);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "desktop")
-            {
-                let id = ctappearance::desktop_entry::id(applications, &path);
-                if let Some(id) = id {
-                    let text = read_text(&path).unwrap_or_default();
-                    let entry = DesktopEntry::parse(id.clone(), path.clone(), &text, languages);
-                    found.push(entry.unwrap_or_else(|| DesktopEntry::shadow(id, path)));
-                }
-            }
-        }
-        inside.pop();
-    }
     let names = mimeapps::list_names(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     let languages = languages();
     mimeapps::level_dirs(
@@ -1042,23 +959,20 @@ fn read_levels() -> Vec<mimeapps::Level> {
         &ctappearance::xdg::data_dirs(),
     )
     .into_iter()
-    .map(|(dir, has_entries)| {
-        let mut level = mimeapps::Level {
-            lists: names
-                .iter()
-                .filter_map(|name| {
-                    Some(mimeapps::parse(
-                        &read_text(&dir.join(name))?,
-                        name != "mimeapps.list",
-                    ))
-                })
-                .collect(),
-            entries: Vec::new(),
-        };
-        if has_entries {
-            entries(&dir, &dir, &languages, &mut level.entries, &mut Vec::new());
-        }
-        level
+    .map(|(dir, has_entries)| mimeapps::Level {
+        lists: names
+            .iter()
+            .filter_map(|name| {
+                Some(mimeapps::parse(
+                    &read_text(&dir.join(name))?,
+                    name != "mimeapps.list",
+                ))
+            })
+            .collect(),
+        entries: match has_entries {
+            true => ctappearance::desktop_entry::entries(&dir, &languages),
+            false => Vec::new(),
+        },
     })
     .collect()
 }
@@ -1095,63 +1009,6 @@ fn applications<'a>(mime: &str, levels: &'a [mimeapps::Level]) -> Vec<(&'a Deskt
         .collect()
 }
 
-/// `org.freedesktop.Application.Open` on the app's bus name and path (Desktop Entry spec, "D-Bus Activation"),
-/// with the focus token under both keys GLib's launch context sets.
-fn activate(entry: &DesktopEntry, files: &[PathBuf], token: Option<&str>) -> zbus::Result<()> {
-    let name = entry.id.strip_suffix(".desktop").unwrap_or(&entry.id);
-    let object = format!("/{}", name.replace('.', "/").replace('-', "_"));
-    let uris: Vec<String> = files
-        .iter()
-        .map(|file| bk::portal::file_uri(file))
-        .collect();
-    let platform_data: HashMap<&str, zbus::zvariant::Value> = token
-        .into_iter()
-        .flat_map(|token| {
-            [
-                ("activation-token", token.into()),
-                ("desktop-startup-id", token.into()),
-            ]
-        })
-        .collect();
-    let connection = zbus::blocking::Connection::session()?;
-    connection.call_method(
-        Some(name),
-        object.as_str(),
-        Some("org.freedesktop.Application"),
-        "Open",
-        &(uris, platform_data),
-    )?;
-    Ok(())
-}
-
-/// Starts `entry` on `path` by D-Bus or by its `Exec` argv (never a shell), then records the file in Recents.
-fn launch(entry: &DesktopEntry, files: &[PathBuf], token: Option<String>) -> io::Result<()> {
-    if !(entry.dbus_activatable && activate(entry, files, token.as_deref()).is_ok()) {
-        let argvs = entry.command_lines(files);
-        if argvs.is_empty() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        for argv in argvs {
-            let (program, args) = argv.split_first().ok_or(io::ErrorKind::InvalidData)?;
-            let mut command = Command::new(program);
-            command.args(args);
-            if let Some(dir) = &entry.working_directory {
-                command.current_dir(dir);
-            }
-            // GLib's launch context sets both; Fushi's own token, if it was started with one, is spent.
-            for variable in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
-                match &token {
-                    Some(token) => command.env(variable, token),
-                    None => command.env_remove(variable),
-                };
-            }
-            let mut child = command.spawn()?;
-            std::thread::spawn(move || child.wait());
-        }
-    }
-    Ok(())
-}
-
 /// Launches `entry` on `path`, or with no file, once the compositor hands over a token that lets it take the focus;
 /// an opened file joins the recent files.
 fn launch_focused(entry: DesktopEntry, path: Option<&Path>, mime: String) {
@@ -1162,11 +1019,14 @@ fn launch_focused(entry: DesktopEntry, path: Option<&Path>, mime: String) {
         let token = token.await;
         // D-Bus activation waits for the app to start, and the recent files are rewritten: off the UI loop.
         std::thread::spawn(move || {
-            if launch(&entry, &files, token).is_ok()
-                && let [path] = files.as_slice()
-            {
+            let Ok(children) = simple::launch::launch(&entry, None, &files, token.as_deref())
+            else {
+                return;
+            };
+            if let [path] = files.as_slice() {
                 add_recent(path, &mime);
             }
+            reap(children);
         });
     });
 }
@@ -1270,24 +1130,20 @@ pub fn open_in_terminal(folder: &Path) -> io::Result<()> {
         .terminal_command(folder)
         .ok_or(io::ErrorKind::InvalidData)?;
     let folder = folder.to_path_buf();
-    let token =
-        bk::portal::activation_token(entry.id.strip_suffix(".desktop").unwrap_or(&entry.id));
+    let id = entry.id.strip_suffix(".desktop").unwrap_or(&entry.id);
+    let (token, id) = (bk::portal::activation_token(id), id.to_owned());
     bk::prelude::spawn_global(async move {
         let token = token.await;
-        let (program, args) = argv
-            .split_first()
-            .expect("terminal_command returns a program");
-        let mut command = Command::new(program);
-        command.args(args).current_dir(&folder);
-        for variable in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
-            match &token {
-                Some(token) => command.env(variable, token),
-                None => command.env_remove(variable),
-            };
-        }
-        if let Ok(mut child) = command.spawn() {
-            std::thread::spawn(move || child.wait());
-        }
+        std::thread::spawn(move || {
+            let (program, args) = argv
+                .split_first()
+                .expect("terminal_command returns a program");
+            let mut command = Command::new(program);
+            command.args(args).current_dir(&folder);
+            if let Ok(mut child) = simple::launch::spawn(&mut command, &id, token.as_deref()) {
+                let _ = child.wait();
+            }
+        });
     });
     Ok(())
 }
@@ -1447,29 +1303,8 @@ pub const FORBIDDEN_IN_NAMES: &[char] = &['/', '\0'];
 /// GTK records the app that used a file; Fushi records itself, as `gtk_recent_manager_add_item` would.
 const RECENTS_APP: (&str, &str) = ("Fushi", "fushi %u");
 
-fn recents_file() -> PathBuf {
-    data_home().join("recently-used.xbel")
-}
-
-fn change_recents(change: impl FnOnce(&mut Vec<xbel::Bookmark>)) {
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock();
-    let file = recents_file();
-    let mut bookmarks = match fs::read(&file) {
-        Ok(bytes) => match xbel::parse(&String::from_utf8_lossy(&bytes)) {
-            Some(bookmarks) => bookmarks,
-            None => return,
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(_) => return,
-    };
-    change(&mut bookmarks);
-    // Private, as GLib's g_file_set_contents writes it.
-    let _ = ctappearance::replace_file(&file, xbel::write(&bookmarks).as_bytes(), 0o600);
-}
-
 fn add_recent(path: &Path, mime: &str) {
-    change_recents(|bookmarks| {
+    let _ = xbel::change(|bookmarks| {
         xbel::add(
             bookmarks,
             &bk::portal::file_uri(path),
@@ -1487,16 +1322,13 @@ pub fn add_recent_folder(folder: PathBuf) {
 
 pub fn clear_recent_folders() {
     std::thread::spawn(|| {
-        change_recents(|bookmarks| xbel::forget_folders(bookmarks, RECENTS_APP.0))
+        let _ = xbel::change(|bookmarks| xbel::forget_folders(bookmarks, RECENTS_APP.0));
     });
 }
 
 /// The files of the Recents place, newest first: what GTK lists from `recently-used.xbel`, less the folders.
 pub fn recents() -> Vec<PathBuf> {
-    let bookmarks = read_text(&recents_file())
-        .and_then(|text| xbel::parse(&text))
-        .unwrap_or_default();
-    xbel::listed(&bookmarks, now(), RECENTS_APP.0)
+    xbel::listed(&xbel::read(), now(), RECENTS_APP.0)
         .into_iter()
         .filter_map(|bookmark| bk::portal::file_path(&bookmark.href))
         .filter(|path| path.is_file())
@@ -1535,32 +1367,21 @@ pub fn last_opened(path: &Path) -> Option<SystemTime> {
     /// The file's mtime when the table was read, and each bookmark's path and time.
     type Read = (Option<SystemTime>, HashMap<PathBuf, SystemTime>);
     static OPENED: Mutex<Option<Read>> = Mutex::new(None);
-    let mtime = fs::metadata(recents_file())
-        .ok()
+    let mtime = xbel::file()
+        .and_then(|file| fs::metadata(file).ok())
         .and_then(|m| m.modified().ok());
     let mut opened = lock(&OPENED);
     let table = match opened.as_ref() {
         Some((read, table)) if *read == mtime => table,
         _ => {
-            let table = read_text(&recents_file())
-                .and_then(|text| xbel::parse(&text))
-                .map_or_else(HashMap::new, |bookmarks| {
-                    bookmarks
-                        .iter()
-                        .filter_map(|bookmark| {
-                            let path = bk::portal::file_path(&bookmark.href)?;
-                            let seconds = [&bookmark.modified, &bookmark.visited]
-                                .into_iter()
-                                .filter_map(|time| xbel::seconds(time))
-                                .max()?;
-                            Some((
-                                path,
-                                UNIX_EPOCH
-                                    + std::time::Duration::from_secs(u64::try_from(seconds).ok()?),
-                            ))
-                        })
-                        .collect()
-                });
+            let table = xbel::read()
+                .iter()
+                .filter_map(|bookmark| {
+                    let path = bk::portal::file_path(&bookmark.href)?;
+                    let seconds = u64::try_from(bookmark.last_use()?).ok()?;
+                    Some((path, UNIX_EPOCH + Duration::from_secs(seconds)))
+                })
+                .collect();
             *opened = Some((mtime, table));
             &opened.as_ref().unwrap().1
         }
@@ -1574,6 +1395,19 @@ fn accessible(path: &Path) -> bool {
     };
     // SAFETY: `path` is NUL-terminated and outlives the call.
     unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::X_OK) == 0 }
+}
+
+/// One connection for every call: opening one per call made each mountinfo event and each listener pay the
+/// D-Bus handshake again.
+fn system_bus() -> zbus::Result<zbus::blocking::Connection> {
+    static OPEN: Mutex<Option<zbus::blocking::Connection>> = Mutex::new(None);
+    let mut open = lock(&OPEN);
+    if let Some(opened) = open.as_ref() {
+        return Ok(opened.clone());
+    }
+    let opened = zbus::blocking::Connection::system()?;
+    *open = Some(opened.clone());
+    Ok(opened)
 }
 
 /// The volumes of the sidebar's Locations: UDisks2 file systems, then the other user-visible mounts of
@@ -1590,17 +1424,32 @@ pub fn volumes() -> Vec<Volume> {
     let block = |source: &str| {
         fs::metadata(source).is_ok_and(|metadata| metadata.file_type().is_block_device())
     };
-    let shown = |mount: &mounts::Mount| {
-        mounts::user_visible(mount, &home, &user, is_root, accessible, block)
-    };
-    let mounts = mounts::mountinfo(&fs::read("/proc/self/mountinfo").unwrap_or_default());
+    let shown = |mount: &Mount| user_visible(mount, &home, &user, is_root, accessible, block);
+    let mounts = mountinfo(&fs::read("/proc/self/mountinfo").unwrap_or_default());
     let visible = |path: &Path| {
         mounts
             .iter()
             .any(|mount| mount.path == path && shown(mount))
     };
     let unnamed = |size| tr!("volume-size", size = crate::format::byte_count(size));
-    let mut found = udisks::volumes(visible, display_name, unnamed).unwrap_or_default();
+    let mut found: Vec<Volume> = system_bus()
+        .and_then(|bus| disks::disks(&bus))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|disk| !disk.system || disk.mount_points.iter().any(|point| visible(point)))
+        .map(|disk| {
+            let path = disk.mount_points.into_iter().next();
+            Volume {
+                name: Some(disk.label)
+                    .filter(|label| !label.is_empty())
+                    .or_else(|| path.as_deref().map(display_name))
+                    .unwrap_or_else(|| unnamed(disk.size)),
+                path,
+                ejectable: disk.ejectable,
+                id: disk.id,
+            }
+        })
+        .collect();
     for mount in mounts.iter().filter(|mount| shown(mount)) {
         if !found
             .iter()
@@ -1629,7 +1478,10 @@ pub fn volumes() -> Vec<Volume> {
 pub fn disk_volumes(volume: &Volume) -> usize {
     match volume.id.is_empty() {
         true => 1,
-        false => udisks::disk_volumes(&volume.id).unwrap_or(1).max(1),
+        false => system_bus()
+            .and_then(|bus| disks::mounted_on_drive(&bus, &volume.id))
+            .unwrap_or(1)
+            .max(1),
     }
 }
 
@@ -1670,7 +1522,11 @@ pub fn eject(volume: &Volume, force: bool, only: bool) -> io::Result<()> {
             unmounted => unmounted,
         };
     }
-    udisks::eject(&volume.id, force, only).map_err(|error| {
+    let ejected = system_bus().and_then(|bus| match only {
+        true => disks::unmount(&bus, &volume.id, force),
+        false => disks::eject(&bus, &volume.id, force),
+    });
+    ejected.map_err(|error| {
         let busy = matches!(&error, zbus::Error::MethodError(name, ..) if name.as_str() == "org.freedesktop.UDisks2.Error.DeviceBusy");
         io::Error::new(if busy { io::ErrorKind::ResourceBusy } else { io::ErrorKind::Other }, error)
     })
@@ -1698,7 +1554,9 @@ pub fn watch_volumes(changed: impl Fn(Vec<Volume>) + Send + Sync + 'static) -> i
     // One follower of each bus for the app: each window would otherwise mount a new disk again and keep a connection.
     static FOLLOWING: std::sync::Once = std::sync::Once::new();
     FOLLOWING.call_once(|| {
-        std::thread::spawn(|| udisks::follow(tell_disk_listeners));
+        std::thread::spawn(|| {
+            system_bus().and_then(|bus| disks::follow(&bus, tell_disk_listeners))
+        });
         std::thread::spawn(|| follow_gvfs(tell_disk_listeners));
     });
     std::thread::spawn(move || {

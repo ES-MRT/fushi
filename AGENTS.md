@@ -72,10 +72,10 @@ This rule replaces any other commit rule.
    from the app. It goes straight into BK; the Fushi commit names it.
 3. **The fewest dependencies possible.** Today: `bk`, `ctappearance`, `i18n-embed`,
    `i18n-embed-fl`, `rust-embed`, `libc`, `serde`, `serde_json` (the icon
-   theme's folder palette), `simple` (thumbnails), `torin`, and `flate2` and
-   `crc32fast` (ZIP, PNG); on Linux only `nix` (inotify), `quick-xml` (MIME comments,
-   recents), `zbus` (FileManager1, UDisks2), `blocking`, zbus's own pool,
-   held at 1.6.2, and `ferricast-core`, `ferricast-demuxer`,
+   theme's folder palette), `simple` (thumbnails, recents, launching, disks),
+   `torin`, and `flate2` and `crc32fast` (ZIP, PNG); on Linux only `nix`
+   (inotify), `zbus` (FileManager1, GVfs), `blocking`, zbus's own pool, held at
+   1.6.2, and `ferricast-core`, `ferricast-demuxer`,
    `ferricast-decoder` and `libheif-rs` (movies and HEIF pictures); on macOS only `objc2`,
    `objc2-app-kit`, `objc2-foundation` and `block2` (QuickLook's thumbnail
    callback). All of them are already in BK's tree, but ferricast and

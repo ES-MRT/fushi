@@ -34,9 +34,9 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
-# quick-xml reads shared-mime-info comments and recently-used.xbel; zbus serves FileManager1 and calls UDisks2;
-# nix watches the folders on screen (inotify). All three are already in BK's tree. blocking, zbus's pool, is held at
-# 1.6.2: 1.7.0 wakes every idle pool thread twice a second (https://github.com/smol-rs/blocking/issues/83).
+# zbus serves FileManager1 and calls GVfs; nix watches the folders on screen (inotify). Both are already in BK's
+# tree. blocking, zbus's pool, is held at 1.6.2: 1.7.0 wakes every idle pool thread twice a second
+# (https://github.com/smol-rs/blocking/issues/83).
 #
 # ferricast (demuxers and software decoders) and libheif-rs decode movie frames and HEIF pictures for thumbnails and
 # Quick Look, at the rev and version Malaysia's wallpaper ships, so the desktop builds them once.
@@ -47,13 +47,11 @@ ferricast-decoder = { git = "https://github.com/SergioRibera/ferricast", rev = "
 ferricast-demuxer = { git = "https://github.com/SergioRibera/ferricast", rev = "a8b6041973b7c4454d4204901b689c073e80d6fb", default-features = false, features = ["matroska"] }
 libheif-rs = { version = "3.0.0", default-features = false, features = ["v1_17"] }
 nix = { version = "0.31", features = ["inotify", "poll", "user"] }
-quick-xml = "0.41"
+simple = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["disks", "launch", "recents"] }
 zbus = "5"
 
-# The pure freedesktop parsers also run their tests on macOS.
 [dev-dependencies]
 bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["testing"] }
-quick-xml = "0.41"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

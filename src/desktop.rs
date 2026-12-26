@@ -222,7 +222,7 @@ fn date_group(day: Option<i64>, today: i64) -> (i64, String) {
         2..=7 => (2, tr!("group-previous-days", days = 7).to_string()),
         8..=30 => (3, tr!("group-previous-days", days = 30).to_string()),
         _ => {
-            let (year, ..) = search::civil(day);
+            let (year, ..) = ctappearance::civil::date(day);
             (100_000 - year, year.to_string())
         }
     }

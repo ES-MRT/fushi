@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bk::compact::SuggestionSection;
 use bk::search::Time;
+use ctappearance::civil;
 
 use crate::localize::tr;
 
@@ -182,12 +183,15 @@ fn date(field: DateField, value: &str, today: i64) -> Option<Criterion> {
     .into_iter()
     .find_map(|(sign, comparison)| Some((comparison, value.strip_prefix(sign)?)))
     .unwrap_or((Comparison::On, value));
-    let (year, _, day_of_month) = civil(today);
+    let (year, _, day_of_month) = civil::date(today);
     let (day, time) = match day.to_lowercase().as_str() {
         "yesterday" => (today - 1, Some(Time::Today(-1))),
         // 1970-01-01 was a Thursday: a week starts on Monday, as the ISO calendar's.
         "thisweek" => (today - (today + 3).rem_euclid(7), Some(Time::ThisWeek(0))),
-        "thismonth" => (today - (day_of_month - 1), Some(Time::ThisMonth(0))),
+        "thismonth" => (
+            today - i64::from(day_of_month - 1),
+            Some(Time::ThisMonth(0)),
+        ),
         "thisyear" => (
             civil_day(&format!("{year}-01-01"))?,
             Some(Time::ThisYear(0)),
@@ -221,46 +225,21 @@ const MOST_DAYS: i64 = 1_000_000_000;
 
 /// Days since 1970-01-01 as `YYYY-MM-DD`.
 pub fn iso_date(day: i64) -> String {
-    let (year, month, day) = civil(day);
+    let (year, month, day) = civil::date(day);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-// Days since 1970-01-01 as year, month and day (Howard Hinnant's civil_from_days).
-pub fn civil(day: i64) -> (i64, i64, i64) {
-    let shifted = day + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
-}
-
-// `YYYY-MM-DD` as days since 1970-01-01 (Howard Hinnant's days_from_civil).
+// `YYYY-MM-DD` as days since 1970-01-01.
 fn civil_day(text: &str) -> Option<i64> {
-    let mut parts = text.splitn(3, '-').map(str::parse::<i64>);
-    let (year, month, day) = (
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-    );
+    let mut parts = text.splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
     // A year past four digits would overflow the day count.
     if !(-9999..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    Some(era * 146_097 + day_of_era - 719_468)
+    Some(civil::days(year, month, day))
 }
 
 /// A criteria row under the scope bar, as Finder's: its attribute, the operator chosen in its pop-up (a kind for

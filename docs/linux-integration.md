@@ -120,8 +120,9 @@ specs.
 - **Which to show.** GLib's rule: mounts under `/run/media/$USER/`, `/media/`
   or `$HOME/`, none inside a dot path, none of the system's own
   ([G-unixmounts]). Fushi uses the same rule.
-- **Fushi.** `src/platform/volumes.rs` parses mountinfo and applies the rule;
-  `src/platform/udisks.rs` lists, mounts and ejects. A `HintSystem` block
+- **Fushi.** BK's `ctappearance::mounts` parses mountinfo,
+  `src/platform/volumes.rs` applies the rule, and BK's `simple::disks` lists,
+  mounts and ejects. A `HintSystem` block
   shows only when it is mounted where the rule allows. `platform::watch_volumes`
   merges both and hands the list over again after each mount change (`poll` on
   mountinfo) and each disk UDisks2 adds or removes; it mounts a disk whose
@@ -164,7 +165,7 @@ place is empty.
   ([GTK-recent]).
 - **Writers.** Nautilus adds each file it opens ([N-program-choosing]).
 - **COSMIC.** It reads it with the `recently-used-xbel` crate ([C-recents]).
-- **Fushi.** `src/platform/recents.rs` reads and rewrites it as GLib's
+- **Fushi.** BK's `simple::recents` reads and rewrites it as GLib's
   GBookmarkFile does, with GTK's 1000-item and 30-day limits. `platform::open`
   adds each file it opens; `platform::recents()` lists them. A window adds the
   folder it shows as `inode/directory`, as KIO does for Dolphin
@@ -344,21 +345,22 @@ thumbnail.
 1. Look in the cache first, in the flavor at or above the pixels the grid needs
    at the window's scale. A thumbnail counts only when its `Thumb::URI` and
    `Thumb::MTime` both match the file (BK's `simple::thumbnailing::cache::current`).
-2. On a miss, queue the file for one worker thread, so the UI thread never
-   decodes. The views draw the type icon meanwhile; `changed_icons` and the icon
+2. On a miss, queue the file for BK's `simple::thumbnailing::queue`, two worker
+   threads that each run one sandbox at a time, so the UI thread never decodes.
+   The views draw the type icon meanwhile; `changed_icons` and the icon
    wakers redraw them when the thumbnail lands.
 3. The worker skips a file that has a current failure record in any
    `fail/<app>/` dir, so neither Fushi nor another app's failure is retried
    until the file changes.
-4. Pictures Skia reads (PNG, JPEG, WebP, GIF, BMP, ICO, SVG): BK's
-   `symbol::fit_png` decodes them and scales them down. `cache::write` writes `Thumb::URI` and
-   `Thumb::MTime` as tEXt chunks right after the header.
-5. Text with no thumbnailer: Finder's page, drawn here (`text_page`). The
-   first 4 KiB, cut to 21 lines of 36 characters (`simple::thumbnailing::thumbnailer::page_text`),
-   in dark ink on a blank 3:4 page that BK's `symbol::icon_mode` draws; the
-   lines under the folded corner stop short of it. BK's `symbol::overlay_text`
-   draws the lines in white, and `symbol::overlay_image` lays them on the
-   page as a mask in the ink colour.
+4. Pictures Skia reads (PNG, JPEG, WebP, GIF, BMP, ICO, SVG): Fushi runs itself
+   as `fushi --render` (`sandbox::render_file`) in the sandbox of step 6, which
+   decodes and scales them down; without a working `bwrap` Fushi decodes them,
+   and draws the text of step 5, in its own process. `cache::write` writes `Thumb::URI` and `Thumb::MTime` as tEXt chunks
+   right after the header.
+5. Text with no thumbnailer: the same child draws the first 4 KiB, cut to 21
+   lines of 36 characters, in dark ink on a white 3:4 page
+   (`simple::thumbnailing::page`). The cache keeps the page flat, as every app
+   that shares it draws it; Fushi folds its corner as in step 9.
 6. Other types, other pictures included: the first `.thumbnailer` for the MIME type in
    `$XDG_DATA_HOME/thumbnailers`, then `$XDG_DATA_DIRS/thumbnailers` (a file
    name hides the same name later), whose `TryExec` is installed
@@ -391,16 +393,15 @@ thumbnail.
    type icon.
 7. Writes follow the spec through `ctappearance::replace_file`: a new temp
    file synced and renamed in place, dirs 0700, files 0600.
-   A failure writes a 1×1 PNG with the keys to `fail/fushi-<version>/`.
+   A failure writes a 1×1 PNG with the keys to `fail/bk-thumbnailer-<version>/`.
 8. MD5: written from RFC 1321 in BK's `simple::thumbnailing::cache` and tested with the
    RFC's own vectors ([rfc1321]).
 9. Finder's page arrows ([icon-view.md](finder-behavior/icon-view.md#page-arrows))
    need page N, which the spec has no parameter for. `platform::page` runs
    the `--render-pdf` child of step 6 for page N, on `application/pdf` only. Like every document thumbnail, the page is drawn
    as Finder's page ([icon-view.md](finder-behavior/icon-view.md#document-thumbnails-as-pages)):
-   `unbadged` passes thumbnails of types other than pictures, video, audio
-   and text through BK's `symbol::icon_mode`; `text_page` draws its page
-   with it too. Without `bwrap` it returns None, and
+   `unbadged` passes thumbnails of types other than pictures, video and audio
+   through BK's `symbol::icon_mode`. Without `bwrap` it returns None, and
    the icon shows no arrows. `icons::page` renders off the UI thread and keeps
    the pages in memory only, never in the thumbnail cache. On macOS the
    same `--render-pdf` child draws the page, without `bwrap`.
@@ -480,8 +481,10 @@ thumbnail.
   tied to the latest key press or click. Fushi sets it as `activation-token`
   and `desktop-startup-id`, or `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`,
   as GLib's launch context does.
-- **systemd.** Desktops should put each launched app in
-  `app-<launcher>-<id>@<random>.service` ([systemd-de]). That is a later step.
+- **systemd.** Desktops should put each launched app in a unit of its own
+  ([systemd-de]). BK's `simple::launch`, which starts every app, terminal and
+  Quick Action, gives each process an `app-malaysia-<id>-<pid>.scope`; in
+  Fushi's own unit it would end with Fushi.
 - **Terminal apps.** `Terminal=true` needs a terminal. The Terminal Intent spec
   (draft 0.1) finds one through `Implements=org.freedesktop.Terminal1`
   ([terminal-intent], [intent-apps]). Fushi hides those apps from Open With.

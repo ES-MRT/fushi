@@ -12,8 +12,6 @@ mod macos;
 mod media;
 #[cfg(target_os = "linux")]
 mod tools1;
-#[cfg(target_os = "linux")]
-mod udisks;
 
 // Pure freedesktop parsers: they build on Linux and in the tests of every OS.
 #[cfg(any(target_os = "linux", test))]
@@ -26,8 +24,6 @@ mod frames;
 mod gvfs;
 #[cfg(any(target_os = "linux", test))]
 mod mimeapps;
-#[cfg(any(target_os = "linux", test))]
-mod recents;
 // macOS has no LocalSearch: its walk keeps the SPARQL helpers it never calls.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod search;
