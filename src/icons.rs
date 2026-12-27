@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 
+use bk::app::use_watched;
 use bk::platform::{Timers, WakeHandle};
 use bk::prelude::{Bytes, Platform, State, WritableUtils, use_drop, use_hook, use_state};
+use bk::styles::Rgba;
+use ctappearance::{appearance_path, load_appearance};
 
 use crate::folder_style::{
     self, Adornment, EMOJI_CENTER, EMOJI_SIZE, SYMBOL_BOX, SYMBOL_CENTER, Style,
@@ -273,21 +276,27 @@ fn styled(style: &Style, pixels: u32) -> Option<Vec<u8>> {
         Some(Adornment::Figure(name)) => name.as_str(),
         _ => "folder",
     };
-    let base = match style.tint {
-        Some(tint) => folder_style::compose(figure, Some(tint.folder_tint())).or_else(|| {
-            platform::named_icon(&[&format!("folder-{}", tint.theme_name()), figure], pixels)
-        }),
-        None => {
-            platform::named_icon(&[figure], pixels).or_else(|| folder_style::compose(figure, None))
-        }
-    }?;
+    let tint = style
+        .tint
+        .map(TagColor::folder_tint)
+        .or_else(folder_style::color);
+    let base = tint
+        .and_then(|tint| folder_style::compose(figure, Some(tint)))
+        .or_else(|| {
+            let colored = style
+                .tint
+                .map(|tint| format!("folder-{}", tint.theme_name()));
+            let names: Vec<&str> = colored.as_deref().into_iter().chain([figure]).collect();
+            platform::named_icon(&names, pixels)
+        })
+        .or_else(|| folder_style::compose(figure, None))?;
     match &style.adornment {
         Some(Adornment::Emoji(emoji)) => {
             bk::symbol::overlay_text(&base, pixels, emoji, EMOJI_CENTER, EMOJI_SIZE)
         }
         // Finder presses a symbol into the folder in the face's own color, a little darker.
         Some(Adornment::Symbol(name)) => {
-            let ink = folder_style::symbol_ink(style.tint.map(TagColor::folder_tint))?;
+            let ink = folder_style::symbol_ink(tint)?;
             let mark = symbol(name)?;
             bk::symbol::overlay_image(&base, pixels, &mark, SYMBOL_CENTER, SYMBOL_BOX, ink)
         }
@@ -295,12 +304,17 @@ fn styled(style: &Style, pixels: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// Settings ▸ Tags: the tags that tint folders, none when tinting is off; a change draws every icon again.
-pub fn set_tints(tints: Vec<(String, TagColor)>) {
-    if TINTS.with(|current| *current.borrow() != tints) {
+/// Follows the tags that tint folders (Settings ▸ Tags, `tints`: none when tinting is off) and the desktop's Folder
+/// color; a change of either draws every icon again.
+pub fn use_folder_colors(tints: Vec<(String, TagColor)>) {
+    let color = use_watched(|| vec![appearance_path()], || load_appearance().icon_color);
+    let color = (*color.read()).map(|[r, g, b]| Rgba { r, g, b, a: 1.0 });
+    let recolored = folder_style::set_color(color);
+    if recolored || TINTS.with(|current| *current.borrow() != tints) {
         TINTS.set(tints);
         CACHE.set(Drawn::new());
         THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+        platform::wake_all(&WAKERS);
     }
 }
 

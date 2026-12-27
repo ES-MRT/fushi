@@ -310,7 +310,7 @@ impl Component for OpenPanel {
                 WindowControls::get().attach_to(&request.parent);
             }
         });
-        icons::set_tints(preferences.read().folder_tints());
+        icons::use_folder_colors(preferences.read().folder_tints());
         tags::set_colored(preferences.read().tag_colors());
         let last_folders = use_app_storage("last_folders", BTreeMap::<String, PathBuf>::new());
         let start = use_hook(|| {

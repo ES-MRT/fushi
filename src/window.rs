@@ -171,7 +171,7 @@ impl Component for FinderWindow {
         let home = use_hook(home);
         let places = use_hook(|| all_places(&home));
         let preferences = use_defaults::<Preferences>(ID);
-        icons::set_tints(preferences.read().folder_tints());
+        icons::use_folder_colors(preferences.read().folder_tints());
         tags::set_colored(preferences.read().tag_colors());
         // shortcut: File ▸ Share points at the last press in the window, not at the item; measure where Finder's points.
         let pressed_at = use_hook(|| Rc::new(std::cell::Cell::new(CursorPoint::default())));

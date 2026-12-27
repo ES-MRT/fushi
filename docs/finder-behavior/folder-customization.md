@@ -165,7 +165,7 @@ IconServices maps each tag to a system colour, `ISFolderIconConfiguration.system
 - It sits under «Estilo de íconos y widgets».
 - Its pop-up offers «Automático» (the default here), Rojo, Naranja, Amarillo, Verde, Azul, Morado, Rosa, Grafito, a separator and «Elegir color…».
 - The Appearance extension applies it through SkyLight (`SLSIconAppearanceTheme`, `SLSIconAppearanceTintColorName`).
-- It was not changed, so how it combines with a tag tint was not measured.
+- It was not changed, so how it combines with a tag tint was not measured. In Fushi the tag wins.
 
 ### Symbol and emoji
 
@@ -275,7 +275,7 @@ The owner's [malaysia-icon-theme](https://github.com/ES-MRT/malaysia-icon-theme)
 | Dark | `Malaysia-Dark` holds the same 50 figure folders and the plain folder, in the `dark` palette. | `files("dark")` |
 | Not in the theme | Finder's paper sheet in a non-empty folder; emoji. | — |
 
-**The desktop already tints folders.** `appearance.icon_color` (System Settings › Appearance «Folder color») is Malaysia's counterpart of macOS «Color de carpetas». It gives one colour to every folder. Source: malaysia `crates/xdg-desktop-portal-malaysia/src/folders.rs` and `docs/configuration/options.md` at `58fe07c`.
+**The desktop had a tinted theme of its own at that commit;** today Fushi applies the color (§6). `appearance.icon_color` (System Settings › Appearance «Folder color») is Malaysia's counterpart of macOS «Color de carpetas». It gives one colour to every folder. Source: malaysia `crates/xdg-desktop-portal-malaysia/src/folders.rs` and `docs/configuration/options.md` at `58fe07c`.
 
 1. The portal reads the installed palette.
 2. It replaces the five light colours and the highlight opacity in each of the 52 listed SVGs.
@@ -366,6 +366,7 @@ Code: `src/customize.rs` (the popover), `src/folder_style.rs` (records, symbol l
 4. **Drawing.** `icons::icon` resolves the style for the four views, the path bar, the drag picture, Get Info and the popover. A color recolors the light file of the installed `Malaysia` theme; without a color, Linux looks the figure up by name in the current icon theme and macOS uses the theme's light file, as macOS's folders keep their color in both schemes, when the theme is under `$XDG_DATA_DIRS`, else Finder's records through `NSWorkspace`. A symbol is pressed into the face at (0.5, 0.56), fitted in 0.46 × 0.39 of the edge, in the face colour at 85 % (§2), by BK's `symbol::overlay_image`. An emoji is stamped at (0.5, 0.555), 0.32 of the edge.
 5. **Get Info.** A click selects the header icon. Edit ▸ Paste gives the item the pasteboard's image (on Linux, folders only), Copy copies the image, and Cut copies and removes it. A pasted image drops the folder's symbol or emoji, without asking, as Finder does.
 6. **Settings.** «Tint folders based on tags» works; off, no tag tints a folder.
+7. **Folder color.** On Linux, `icon_color` of Malaysia's `appearance.domain` (Settings ▸ Appearance) tints every folder without a color tag, the user's own folders with their figures included, as soon as it changes. Automatic leaves the theme's folder. The Trash and a folder whose `.directory` names an icon keep theirs (`icons::use_folder_colors`, `folder_style::color`).
 
 Verified on macOS 27.2 with the theme at `af948bbfa` under `$XDG_DATA_DIRS`, in a lab instance, Dark and Light: the four views, the path bar, Get Info, the preview, the popover, AL15, Clear and remove tags. Linux was type-checked only.
 

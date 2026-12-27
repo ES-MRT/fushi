@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::folder_style::Adornment;
+use crate::folder_style::{self, Adornment};
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
 use crate::platform::desktop_entry::{self, DesktopEntry};
@@ -731,9 +731,23 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
     let names = match path.is_dir().then(|| directory_icon(path)).flatten() {
         Some(icon) if icon.contains('/') => return read_small(&path.join(icon), ICON_BYTES),
         Some(icon) => [icon].into_iter().chain(icon_names(path)).collect(),
-        None => icon_names(path),
+        None => {
+            let names = icon_names(path);
+            if path.is_dir()
+                && let Some(svg) = names.first().and_then(|name| colored_folder(name))
+            {
+                return Some(svg);
+            }
+            names
+        }
     };
     fs::read(lock(&ICONS).find(names, size)?).ok()
+}
+
+// The theme's folder `name` in the desktop's Folder color, which leaves the Trash as it is.
+fn colored_folder(name: &str) -> Option<Vec<u8>> {
+    let color = folder_style::color().filter(|_| !name.starts_with("user-trash"))?;
+    folder_style::compose(name, Some(color))
 }
 
 // A type whose thumbnail Finder draws as a page (QuickLook's icon mode): not pictures, video or audio, which show

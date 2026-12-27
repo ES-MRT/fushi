@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -132,6 +133,20 @@ static MALAYSIA: LazyLock<Option<(PathBuf, FolderPalette)>> = LazyLock::new(|| {
         Some((theme, serde_json::from_str(&json).ok()?))
     })
 });
+
+thread_local! {
+    // The desktop's Folder color (Settings ▸ Appearance), for a folder no tag tints; None for Automatic.
+    static COLOR: Cell<Option<Rgba>> = const { Cell::new(None) };
+}
+
+pub fn color() -> Option<Rgba> {
+    COLOR.get()
+}
+
+/// Whether the color changed.
+pub fn set_color(color: Option<Rgba>) -> bool {
+    COLOR.replace(color) != color
+}
 
 /// The SVG of the theme's folder `name`, in `tint` when given; None without the Malaysia theme.
 pub fn compose(name: &str, tint: Option<Rgba>) -> Option<Vec<u8>> {
