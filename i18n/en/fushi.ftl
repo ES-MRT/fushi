@@ -915,6 +915,7 @@ device-lost-copy = Could not copy “{ $item }” because the { $device } “{ $
 device-lost-backup = Could not back up the { $device } “{ $name }” because the { $device } disconnected.
 device-unreadable = Fushi can’t read “{ $name }”.
 device-unreadable-hint = Disconnect the device, connect it again and try once more.
+folder-unreadable-hint = Check the connection, and that you may see the folder, and open it again.
 # The device page (Get Info on a device): Finder's General header and rows.
 device-page = Device
 device-battery = { $level } %

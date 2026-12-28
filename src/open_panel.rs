@@ -1221,7 +1221,7 @@ fn use_items(shown: ItemsShown) -> (Memo<Rc<Vec<Item>>>, ShownDetails) {
                     .read()
                     .as_ref()
                     .filter(|(at, ..)| at == folder)
-                    .map(|(_, _, items)| items.clone())
+                    .map(|(.., items)| items.clone())
                     .unwrap_or_default(),
                 Location::Recent => recents.read().clone(),
                 Location::Tag(_) => tagged.read().clone(),

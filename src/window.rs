@@ -526,7 +526,7 @@ impl Component for FinderWindow {
                 !crate::live::on_silent_volume(path)
                     && listed
                         .as_ref()
-                        .is_none_or(|(at, shown, _)| at != path || *shown != hidden)
+                        .is_none_or(|(at, shown, ..)| at != path || *shown != hidden)
             })
         });
         // The settings the listing reads, alone: a change in another one does not sort the folder again.
@@ -612,9 +612,9 @@ impl Component for FinderWindow {
                     .and_then(|path| {
                         listed
                             .as_ref()
-                            .filter(|(at, shown, _)| at == path && *shown == hidden)
+                            .filter(|(at, shown, ..)| at == path && *shown == hidden)
                     })
-                    .map(|(_, _, items)| items.clone())
+                    .map(|(.., items)| items.clone())
                     .unwrap_or_default()
             };
             let order = *listed_order.read();
@@ -2994,6 +2994,11 @@ impl Component for FinderWindow {
         // Finder's device page is the whole view: no preview pane, second pane, path or status bar while it shows;
         // their settings stay for the next folder.
         let device_page = device_root.is_some() && !searching;
+        let unreadable = !desktop
+            && !searching
+            && listed.read().as_ref().is_some_and(|(at, _, failed, _)| {
+                *failed && location.as_local() == Some(at.as_path())
+            });
         let content = match &*device_folder.read() {
             DeviceFolder::Items(at, _)
                 if *at == location && !searching && device_root.is_some() =>
@@ -3014,6 +3019,7 @@ impl Component for FinderWindow {
                     &device.unwrap_or_else(|| location.clone()).display_name(),
                 )
             }
+            _ if unreadable => unreadable_folder(&location.display_name()),
             _ => content,
         };
         // Finder's scope bar stands under the toolbar while a search shows its results.
@@ -3772,6 +3778,16 @@ pub fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
         })
         .map(Item::from)
         .collect()
+}
+
+// A folder that could not be read, as one of a server that went away: an empty view would say its files are gone.
+fn unreadable_folder(name: &str) -> Element {
+    bk::views::feedback::ContentUnavailableView::new(
+        tr!("device-unreadable", name = name).to_owned(),
+        Symbol::ExclamationMarkTriangle,
+    )
+    .description(tr!("folder-unreadable-hint").to_owned())
+    .into_element()
 }
 
 // Why a device folder shows nothing, and what the person can do about it.

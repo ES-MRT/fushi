@@ -873,6 +873,9 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 11. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
     asks and mounts.
 
+A folder that cannot be read, as one of a server that went away, says so in the
+window instead of showing empty (`window::unreadable_folder`).
+
 **Not yet.** A keyring for passwords; the URI's path inside the share (the
 window opens the share's top); Undo of a copy to a share, which needs a Trash.
 Stop ends `gio copy`, but GVfs may finish the upload it holds, and the whole

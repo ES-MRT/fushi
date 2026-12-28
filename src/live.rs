@@ -260,8 +260,8 @@ where
     answered
 }
 
-/// A folder and whether it shows hidden items, with its items.
-pub type Listed = (PathBuf, bool, Vec<Item>);
+/// A folder, whether it shows hidden items, and whether it could not be read, with its items.
+pub type Listed = (PathBuf, bool, bool, Vec<Item>);
 
 /// The folder of `key` (its path, hidden items shown, and what else asks for a new listing) listed in stages on the
 /// pool: the sorted names first, then their metadata, then, when `tagged`, every item's tags, each stage published
@@ -288,10 +288,14 @@ where
             if !answer.wanted() {
                 return;
             }
-            let named = folder::names(&path, hidden).unwrap_or_default();
+            // A folder that is not there, such as a Trash never used, is empty and no failure.
+            let (named, failed) = match folder::names(&path, hidden) {
+                Ok(named) => (named, false),
+                Err(error) => (Vec::new(), error.kind() != std::io::ErrorKind::NotFound),
+            };
             if !again {
                 let names = named.iter().map(|(item, _)| item.clone()).collect();
-                answer.publish(Some((path.clone(), hidden, names)));
+                answer.publish(Some((path.clone(), hidden, failed, names)));
             }
             let still = answer.clone();
             let wanted: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || still.wanted());
@@ -304,12 +308,12 @@ where
                 fill,
                 move |filled: Vec<Item>| {
                     if !tagged {
-                        return answer.publish(Some((path, hidden, filled)));
+                        return answer.publish(Some((path, hidden, failed, filled)));
                     }
-                    answer.publish(Some((path.clone(), hidden, filled.clone())));
+                    answer.publish(Some((path.clone(), hidden, failed, filled.clone())));
                     let tag = |item| Some(folder::complete(item));
                     pool::map(filled, Priority::Background, wanted, tag, move |tagged| {
-                        answer.publish(Some((path, hidden, tagged)))
+                        answer.publish(Some((path, hidden, failed, tagged)))
                     });
                 },
             );
