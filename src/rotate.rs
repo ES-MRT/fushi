@@ -29,10 +29,15 @@ pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
     // The staged file is new: it is private until it takes the picture's own permissions.
     let mut staging = fs::OpenOptions::new();
     staging.write(true).create(true).truncate(true).mode(0o600);
-    staging.open(&staged)?.write_all(&turned)?;
+    crate::ops::make_item(&staged, |staged| staging.open(staged)?.write_all(&turned))?;
+    // A share keeps no permissions.
+    let permissions = |picture: fs::Metadata| match crate::platform::on_share(path) {
+        true => Ok(()),
+        false => fs::set_permissions(&staged, picture.permissions()),
+    };
     let tags = crate::platform::copy_attributes(path, &staged);
     let replaced = fs::metadata(path)
-        .and_then(|picture| fs::set_permissions(&staged, picture.permissions()))
+        .and_then(permissions)
         .and_then(|()| fs::rename(&staged, path))
         .inspect_err(|_| {
             let _ = fs::remove_file(&staged);

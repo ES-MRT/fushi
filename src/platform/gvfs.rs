@@ -1,3 +1,5 @@
+use std::io;
+
 use super::Ask;
 
 /// What `gio mount` waits for at the end of `output`, in the C locale (GLib's `gio-tool-mount.c`, linux-integration.md §11):
@@ -38,34 +40,78 @@ pub fn waiting_for(output: &str) -> Option<Ask> {
         })
 }
 
-/// The folder of the GVfs FUSE dir a mount added: the one in `after` that `before` lacks, else the one whose
-/// mount spec names `uri`'s host (`sftp:host=example.org,user=ana`, `smb-share:server=nas,share=docs`).
+/// The folder of the GVfs FUSE dir a mount of `uri` gave: the one that names it whole, else the one in `after` that
+/// `before` lacks, else the one that names its host (`sftp:host=example.org,user=ana`, `smb-share:server=nas,share=docs`).
 pub fn share_for(uri: &str, before: &[String], after: &[String]) -> Option<String> {
-    if let Some(added) = after.iter().find(|name| !before.contains(name)) {
-        return Some(added.clone());
-    }
-    let authority = uri.split_once("://")?.1.split('/').next()?;
-    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let (scheme, rest) = uri.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (user, server) = match authority.rsplit_once('@') {
+        Some((user, server)) => (Some(unescaped(user)), server),
+        None => (None, authority),
+    };
+    let (host, port) = server.split_once(':').unwrap_or((server, ""));
+    let path = format!("/{}", unescaped(path));
+    let names_host = |keys: &[(&str, String)]| {
+        find(keys, "host")
+            .or_else(|| find(keys, "server"))
+            .as_deref()
+            == Some(host)
+    };
+    let whole = |name: &str| {
+        let Some((kind, keys)) = spec(name).filter(|(_, keys)| names_host(keys)) else {
+            return false;
+        };
+        let at = |key: &str| find(&keys, key).unwrap_or_default();
+        let inside = |top: String| {
+            path.strip_prefix(&top)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || top.ends_with('/'))
+        };
+        let top = match kind {
+            "smb-share" => format!("/{}", at("share")),
+            _ => at("prefix"),
+        };
+        kind.starts_with(scheme.trim_end_matches('s'))
+            && (kind != "dav" || (at("ssl") == "true") == (scheme == "davs"))
+            && user.as_ref().is_none_or(|user| *user == at("user"))
+            && (port.is_empty() || port == at("port"))
+            && inside(top)
+    };
     after
         .iter()
-        .find(|name| {
-            name.split_once(':').is_some_and(|(_, spec)| {
-                spec.split(',')
-                    .any(|key| key == format!("host={host}") || key == format!("server={host}"))
-            })
+        .find(|name| whole(name))
+        .or_else(|| after.iter().find(|name| !before.contains(name)))
+        .or_else(|| {
+            after
+                .iter()
+                .find(|name| spec(name).is_some_and(|(_, keys)| names_host(&keys)))
         })
         .cloned()
 }
 
-// The keys of a GVfs mount spec folder name: `sftp:host=nas,port=2222,user=ana` gives `sftp` and its pairs.
-fn spec(name: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+// The keys of a GVfs mount spec folder name, their values unescaped: `sftp:host=nas,port=2222,user=ana` gives `sftp`
+// and its pairs, and `prefix=%2Ffiles` is `/files` (GVfs `common/gmountspec.c`).
+fn spec(name: &str) -> Option<(&str, Vec<(&str, String)>)> {
     let (kind, keys) = name.split_once(':')?;
     Some((
         kind,
         keys.split(',')
             .filter_map(|key| key.split_once('='))
+            .map(|(key, value)| (key, unescaped(value)))
             .collect(),
     ))
+}
+
+fn find(keys: &[(&str, String)], wanted: &str) -> Option<String> {
+    keys.iter()
+        .find(|(key, _)| *key == wanted)
+        .map(|(_, value)| value.clone())
+}
+
+fn unescaped(text: &str) -> String {
+    bk::portal::file_path(&format!("file:///{text}")).map_or_else(
+        || text.to_owned(),
+        |path| path.to_string_lossy()[1..].to_owned(),
+    )
 }
 
 /// The name a share folder shows, as Finder names a server's volume: a cloud account's service, an SMB share's name,
@@ -75,46 +121,42 @@ pub fn share_label(name: &str) -> Option<String> {
     if kind == "onedrive" {
         return Some("OneDrive".to_owned());
     }
-    let find = |wanted: &str| {
-        keys.iter()
-            .find(|(key, _)| *key == wanted)
-            .map(|(_, value)| value.to_string())
-    };
-    find("share")
-        .or_else(|| find("host"))
-        .or_else(|| find("server"))
+    ["share", "host", "server"]
+        .iter()
+        .find_map(|key| find(&keys, key))
 }
 
-/// The URI `gio mount -u` takes for a share folder: `sftp://ana@nas:2222/`, `smb://nas/docs`.
-pub fn share_uri(name: &str) -> Option<String> {
-    let (kind, keys) = spec(name)?;
-    let find = |wanted: &str| {
-        keys.iter()
-            .find(|(key, _)| *key == wanted)
-            .map(|(_, value)| *value)
+/// The bytes the last line of `gio copy --progress` counts in the C locale (GLib's `gio-tool-copy.c`), rounded as
+/// `g_format_size` writes them: "Copied 262.1 kB out of 3.0 MB (…)".
+pub fn copied(output: &str) -> Option<u64> {
+    let mut words = output.rsplit_once("Copied ")?.1.split_whitespace();
+    let number: f64 = words.next()?.parse().ok()?;
+    let unit = match words.next()? {
+        "byte" | "bytes" => 1.0,
+        "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
     };
-    let host = find("host").or_else(|| find("server"))?;
-    let user = find("user").map_or_else(String::new, |user| format!("{user}@"));
-    let port = find("port").map_or_else(String::new, |port| format!(":{port}"));
-    let (scheme, path) = match kind {
-        "smb-share" => ("smb", find("share")?.to_owned()),
-        "dav" if find("ssl") == Some("true") => (
-            "davs",
-            find("prefix")
-                .unwrap_or_default()
-                .trim_start_matches('/')
-                .to_owned(),
-        ),
-        "dav" => (
-            "dav",
-            find("prefix")
-                .unwrap_or_default()
-                .trim_start_matches('/')
-                .to_owned(),
-        ),
-        other => (other, String::new()),
-    };
-    Some(format!("{scheme}://{user}{host}{port}/{path}"))
+    Some((number * unit) as u64)
+}
+
+/// Why `gio copy` failed, from its error output in the C locale (`gio: URI: message`). A server with no room left
+/// answers 507 Insufficient Storage, which GVfs hands on as text.
+pub fn copy_error(output: &str) -> io::Error {
+    let line = output.lines().rfind(|line| line.starts_with("gio: "));
+    let message = line.map_or(output.trim(), |line| {
+        line.splitn(3, ": ").nth(2).unwrap_or(line)
+    });
+    match message {
+        _ if message.contains("Insufficient Storage") || message.contains("No space") => {
+            io::ErrorKind::StorageFull.into()
+        }
+        // GVfs has no reason to give when the server went away midway or refused the password.
+        _ if message.contains("(null)") => io::ErrorKind::ConnectionAborted.into(),
+        _ => io::Error::other(message.to_owned()),
+    }
 }
 
 /// What `gio list -a standard::display-name,standard::target-uri` prints: each entry's display name and target URI.
@@ -144,6 +186,51 @@ pub fn network_entries(output: &str) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    const NEXTCLOUD: &str =
+        "dav:host=example.org,ssl=true,user=ana%40example.org,prefix=%2Fremote.php%2Fwebdav";
+
+    #[test]
+    fn an_accounts_uri_finds_its_own_share_among_others_of_its_host() {
+        let shares = [
+            "sftp:host=example.org,user=ana",
+            "dav:host=example.org,ssl=true,user=eva,prefix=%2Fremote.php%2Fwebdav",
+            "dav:host=example.org,ssl=false,user=ana%40example.org,prefix=%2Fremote.php%2Fwebdav",
+            NEXTCLOUD,
+            "onedrive:host=example.org,user=ana",
+            "smb-share:server=nas,share=docs",
+            "smb-share:server=nas,share=mis%20docs",
+        ]
+        .map(str::to_owned);
+        for (uri, share) in [
+            ("davs://ana%40example.org@example.org/remote.php/webdav", 3),
+            (
+                "davs://ana%40example.org@example.org/remote.php/webdav/Fotos",
+                3,
+            ),
+            ("onedrive://ana@example.org/", 4),
+            ("smb://nas/docs", 5),
+            ("smb://nas/mis%20docs/a", 6),
+            ("sftp://example.org", 0),
+        ] {
+            let found = share_for(uri, &shares, &shares);
+            assert_eq!(found.as_ref(), Some(&shares[share]), "{uri}");
+        }
+    }
+
+    #[test]
+    fn gio_copy_tells_its_bytes_and_why_it_failed() {
+        let output = "\r\u{1b}[KCopied 5 bytes (average: 6.0 kB/s)\r\u{1b}[KCopied 262.1\u{a0}kB out of 3.0\u{a0}MB (4 bytes/s)";
+        assert_eq!(copied(output), Some(262_100));
+        assert_eq!(copied(""), None);
+        let failed =
+            |message: &str| copy_error(&format!("gio: file:///home/ana/a%20b: {message}\n"));
+        let full = failed("HTTP Error: Insufficient Storage");
+        assert_eq!(full.kind(), io::ErrorKind::StorageFull);
+        let cut = failed("HTTP Error: (null)");
+        assert_eq!(cut.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(failed("Not: found").to_string(), "Not: found");
+    }
+
     #[test]
     fn network_entries_keep_names_with_spaces_and_leave_out_entries_without_a_target() {
         let output = "smb-root\t0\t(mountable)\tstandard::display-name=Windows Network standard::target-uri=smb:///\n\
@@ -159,24 +246,15 @@ mod tests {
     }
 
     #[test]
-    fn a_share_folder_gives_its_name_and_its_uri() {
-        let sftp = "sftp:host=127.0.0.1,port=2222,user=root";
-        assert_eq!(share_label(sftp).as_deref(), Some("127.0.0.1"));
-        assert_eq!(
-            share_uri(sftp).as_deref(),
-            Some("sftp://root@127.0.0.1:2222/")
-        );
-        let smb = "smb-share:server=nas,share=docs,user=ana";
-        assert_eq!(share_label(smb).as_deref(), Some("docs"));
-        assert_eq!(share_uri(smb).as_deref(), Some("smb://ana@nas/docs"));
-        let dav = "dav:host=example.org,ssl=true,prefix=/files";
-        assert_eq!(share_uri(dav).as_deref(), Some("davs://example.org/files"));
-        let onedrive = "onedrive:host=example.org,user=ana";
-        assert_eq!(share_label(onedrive).as_deref(), Some("OneDrive"));
-        assert_eq!(
-            share_uri(onedrive).as_deref(),
-            Some("onedrive://ana@example.org/")
-        );
+    fn a_share_folder_gives_its_name() {
+        for (name, label) in [
+            ("sftp:host=127.0.0.1,port=2222,user=root", "127.0.0.1"),
+            ("smb-share:server=nas,share=mis%20docs,user=ana", "mis docs"),
+            (NEXTCLOUD, "example.org"),
+            ("onedrive:host=example.org,user=ana", "OneDrive"),
+        ] {
+            assert_eq!(share_label(name).as_deref(), Some(label));
+        }
         assert_eq!(share_label("not a share"), None);
     }
 

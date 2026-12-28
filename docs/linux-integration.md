@@ -805,15 +805,15 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
    key, shows its choices as buttons. Cancel kills gio.
 4. **Open.** On success the share is the new folder of
    `$XDG_RUNTIME_DIR/gvfs/` ([gvfsd-fuse]), such as
-   `sftp:host=example.org,user=ana`, or the one that names the host when it was
-   mounted already. The window opens it.
+   `sftp:host=example.org,user=ana`. One mounted already is found by the URI's
+   kind, host, port, user and path (`gvfs::share_for`). The window opens it.
 5. **Show.** Each share folder is a volume: under Locations with an eject
    button, as the start of the path bar, and named as Finder names a server's
    volume, an SMB share by its share and the others by their host
    (`gvfs::share_label`). The volume watcher reads the FUSE dir every 2 s, as a
    GVfs mount adds no mountinfo line.
-6. **Eject.** `gio mount -u <uri>`, the URI rebuilt from the folder name
-   (`gvfs::share_uri`).
+6. **Eject.** `gio mount -u <share folder>`. GVfs answers that it is busy while
+   an upload runs; Force Eject adds `-f`.
 7. **Online accounts.** `src/platform/accounts.rs` reads the accounts of GNOME
    Online Accounts on the session bus and mounts the `Uri` of each one that has
    the `org.gnome.OnlineAccounts.Files` interface ([goa-files]) with
@@ -824,11 +824,24 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
    stays so until Fushi starts again. Accounts are added in the system's
    settings. Google Drive is not among them: GNOME Online Accounts 3.58 turned
    its files off and GVfs 1.59 deprecated its backend ([goa-news], [gvfs-news]).
-8. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
-   asks and mounts.
+8. **Copies.** A file goes to or from a share with `gio copy`
+   (`platform::copy_on_share`), never through the FUSE dir: there GVfs sends the
+   file after `close` and tells nobody when that fails ([gvfsd-fuse-c]). After
+   any copy Fushi compares the sizes, as a server that goes away midway reads as
+   the end of the file; a move deletes the source only then. New files (ZIP,
+   rotated pictures) are made on this disk and copied there whole
+   (`ops::make_item`).
+9. **Delete.** A share has no Trash, so Move to Trash asks and deletes for
+   good, as Finder does on a server. Replace deletes the old item once the new
+   one has its name. The share's own folder is never moved, renamed or deleted
+   (`ops::is_mount_point`): deleting it would empty the account.
+10. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
+    asks and mounts.
 
-**Not yet.** A keyring for passwords, and the URI's path inside the share (the
-window opens the share's top). The sheet keeps recent and favorite servers in
+**Not yet.** A keyring for passwords; the URI's path inside the share (the
+window opens the share's top); Undo of a copy to a share, which needs a Trash.
+Stop ends `gio copy`, but GVfs may finish the upload it holds, and the whole
+file then shows. The sheet keeps recent and favorite servers in
 app storage (`recent_servers`, `favorite_servers`).
 
 ## 12. AirDrop, iCloud and Share
@@ -1305,6 +1318,7 @@ folder, on a private bus that is Fushi's system bus.
 [gvfs]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/master/README.md
 [gtk-settings]: https://docs.gtk.org/gtk4/property.Settings.gtk-icon-theme-name.html
 [gvfsd-fuse]: https://man.archlinux.org/man/gvfsd-fuse.1
+[gvfsd-fuse-c]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/client/gvfsfusedaemon.c
 [goa-files]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/data/dbus-interfaces.xml
 [goa-news]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/NEWS
 [gvfs-news]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/NEWS

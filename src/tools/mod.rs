@@ -261,11 +261,7 @@ fn reached(path: &Path) -> Result<PathBuf, Failure> {
 /// `roots` or a trash.
 fn movable(path: &Path) -> Result<&Path, Failure> {
     let real = real(path);
-    let share = gvfs()
-        .and_then(|gvfs| std::fs::canonicalize(gvfs).ok())
-        .is_some_and(|gvfs| real.parent() == Some(&gvfs));
-    let guarded = crate::ops::is_mount_point(path)
-        || share
+    let guarded = crate::ops::is_mount_point(&real)
         || roots().contains(&real)
         || path
             .file_name()

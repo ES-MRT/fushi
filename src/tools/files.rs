@@ -280,18 +280,17 @@ pub fn new_file(args: &Args) -> Reply {
     let parent = args.path("parent")?;
     reached(folder_at(&parent)?)?;
     let path = parent.join(checked_name(args.text("name")?)?);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| refused(error, &path))?;
-    let written = file
-        .write_all(args.optional_text("text").unwrap_or_default().as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = fs::remove_file(&path);
-        return Err(error.into());
-    }
+    let text = args.optional_text("text").unwrap_or_default();
+    ops::make_item(&path, |path| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all());
+        written.inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    })
+    .map_err(|error| refused(error, &path))?;
     Ok(json!({ "path": path }))
 }
 
@@ -400,7 +399,8 @@ fn partial(done: Value, failure: Option<Failure>) -> Reply {
 enum Outcome {
     Skipped,
     Placed(PathBuf),
-    Replaced(PathBuf, PathBuf),
+    /// The item, and where the one it replaced lies in the Trash; a share has none.
+    Replaced(PathBuf, Option<PathBuf>),
 }
 
 pub fn transfer(args: &Args, moving: bool) -> Reply {
@@ -444,13 +444,16 @@ pub fn transfer(args: &Args, moving: bool) -> Reply {
                 placed.push(json!({ "from": from, "to": to }));
             }
             Ok(Outcome::Replaced(to, trashed)) => {
-                changes.push(Change::Trashed {
+                changes.extend(trashed.clone().map(|trashed| Change::Trashed {
                     original: to.clone(),
-                    trashed: trashed.clone(),
-                });
+                    trashed,
+                }));
                 changes.push(change(from, &to, moving));
                 placed.push(json!({ "from": from, "to": to }));
-                replaced.push(json!({ "path": to, "trashed": trashed }));
+                replaced.push(match trashed {
+                    Some(trashed) => json!({ "path": to, "trashed": trashed }),
+                    None => json!({ "path": to }),
+                });
             }
             Err(error) => {
                 failure = Some(about_item(from, error));
@@ -488,12 +491,13 @@ fn place(from: &Path, folder: &Path, moving: bool, choice: &str) -> Result<Outco
         (_, true, "replace") => {
             let (trashed, placing) =
                 ops::replace_item(from, &target, moving, put, bk::trash::trash_item)?;
-            placing.map_err(|error| {
-                Failure(format!(
+            placing.map_err(|error| match &trashed {
+                Some(trashed) => Failure(format!(
                     "{error}; {} is in the Trash at {}",
                     target.display(),
                     trashed.display()
-                ))
+                )),
+                None => error.into(),
             })?;
             Ok(Outcome::Replaced(target, trashed))
         }

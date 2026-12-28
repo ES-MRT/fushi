@@ -154,6 +154,8 @@ fn copy_or_clean(
 
 fn copy_tree(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
+    // A share keeps no modes, tags or owners, and refuses them all.
+    let shared = platform::on_share(from) || platform::on_share(to);
     if metadata.is_symlink() {
         symlink(fs::read_link(from)?, to)
     } else if metadata.is_dir() {
@@ -170,18 +172,28 @@ fn copy_tree(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Re
                 }
             })?;
         }
+        if shared {
+            return Ok(());
+        }
         // On macOS the attributes carry Locked, after which the folder's mode can no longer change.
         fs::set_permissions(to, metadata.permissions())?;
         platform::copy_attributes(from, to)
     } else if metadata.is_file() {
-        OpenOptions::new().write(true).create_new(true).open(to)?;
-        let counted = copy_file(from, to, metadata.len(), keep_going)?;
-        platform::copy_attributes(from, to)?;
-        let times = fs::FileTimes::new()
-            .set_accessed(metadata.accessed()?)
-            .set_modified(metadata.modified()?);
-        // The copy may be read-only already; the owner sets times without write access.
-        fs::File::open(to)?.set_times(times)?;
+        let counted = match shared {
+            true => platform::copy_on_share(from, to, keep_going)?,
+            false => {
+                OpenOptions::new().write(true).create_new(true).open(to)?;
+                let counted = copy_file(from, to, metadata.len(), keep_going)?;
+                platform::copy_attributes(from, to)?;
+                let times = fs::FileTimes::new()
+                    .set_accessed(metadata.accessed()?)
+                    .set_modified(metadata.modified()?);
+                // The copy may be read-only already; the owner sets times without write access.
+                fs::File::open(to)?.set_times(times)?;
+                counted
+            }
+        };
+        whole(to, metadata.len())?;
         match keep_going(metadata.len().saturating_sub(counted)) {
             true => Ok(()),
             false => Err(stopped()),
@@ -190,6 +202,44 @@ fn copy_tree(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Re
         // Sockets, FIFOs and devices are refused, so a move across devices never deletes one it did not copy.
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+/// Fails when the copy `to` holds less than the `size` bytes of its source. A server that goes away midway reads as the
+/// end of the file, with no error, and a move would then delete the only whole one.
+fn whole(to: &Path, size: u64) -> io::Result<()> {
+    match fs::metadata(to)?.len() < size {
+        true => Err(io::ErrorKind::UnexpectedEof.into()),
+        false => Ok(()),
+    }
+}
+
+/// Makes the new item `to` with `make`, which writes at the path it is given. On a share that is a file of this disk,
+/// copied there once whole: a file written straight to a share can be lost with no error (`platform::copy_on_share`).
+pub fn make_item(to: &Path, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if !platform::on_share(to) {
+        return make(to);
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let staging = staging_folder()?;
+    let staged = staging.join(to.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let made = make(&staged).and_then(|()| copy_item_counted(&staged, to, &|_| true));
+    let _ = fs::remove_dir_all(&staging);
+    made
+}
+
+// A new folder on this disk, only for its owner, for an item on its way to a share.
+fn staging_folder() -> io::Result<PathBuf> {
+    let root = platform::opened_dir();
+    fs::create_dir_all(&root)?;
+    create_free(
+        &root,
+        |n| format!("share-{}-{n}", std::process::id()),
+        |path| {
+            std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path)
+        },
+    )
 }
 
 // A file this big shows its bytes as they land; smaller ones count once copied.
@@ -330,11 +380,14 @@ fn archive_stem(path: &Path) -> Option<String> {
 pub fn expand(archive: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let folder = archive.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let stem = archive_stem(archive).ok_or(io::ErrorKind::InvalidInput)?;
-    let staging = create_free(
-        folder,
-        |n| numbered(&format!(".{stem} expanding"), n),
-        |path| fs::create_dir(path),
-    )?;
+    let staging = match platform::on_share(folder) {
+        true => staging_folder()?,
+        false => create_free(
+            folder,
+            |n| numbered(&format!(".{stem} expanding"), n),
+            |path| fs::create_dir(path),
+        )?,
+    };
     let zipped = archive
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
@@ -407,7 +460,7 @@ fn place_expanded(staging: &Path, folder: &Path, stem: &str) -> io::Result<PathB
             let placed = create_free(
                 folder,
                 |n| placed_name(name, is_dir, n),
-                |to| platform::rename_new(only, to),
+                |to| move_item(only, to, &|_| true),
             )?;
             let _ = fs::remove_dir(staging);
             Ok(placed)
@@ -415,7 +468,7 @@ fn place_expanded(staging: &Path, folder: &Path, stem: &str) -> io::Result<PathB
         _ => create_free(
             folder,
             |n| numbered(stem, n),
-            |to| platform::rename_new(staging, to),
+            |to| move_item(staging, to, &|_| true),
         ),
     }
 }
@@ -440,9 +493,12 @@ pub fn remove_item_until(path: &Path, keep_going: &dyn Fn() -> bool) -> io::Resu
     }
 }
 
-/// Whether `path` is the root of a mounted file system (`/`, a disk, a share): deleting or trashing it would empty
-/// the whole volume, so the desktop's and Computer's disk items are never removed.
+/// Whether `path` is the root of a mounted file system (`/`, a disk, a share or cloud account): deleting or trashing it
+/// would empty the whole volume, so the desktop's and Computer's disk items are never removed.
 pub fn is_mount_point(path: &Path) -> bool {
+    if platform::is_share(path) {
+        return true;
+    }
     match (fs::symlink_metadata(path), path.parent()) {
         (Ok(item), Some(parent)) => {
             item.is_dir() && fs::metadata(parent).is_ok_and(|parent| parent.dev() != item.dev())
@@ -509,14 +565,15 @@ fn remove_moved(from: &Path, to: &Path) -> io::Result<()> {
 /// full disk or a failed copy leaves the original where it was. When the Trash or the last rename fails, a moved item
 /// goes back to `from` and a copy is dropped. It refuses a `target` that is `from`, or holds it, reached any way. The
 /// Ok holds where `trash` put `target`, and the final rename's outcome: once `target` is trashed, a name another item
-/// took meanwhile is a clash, not an overwrite.
+/// took meanwhile is a clash, not an overwrite. A share has no Trash: `target` is deleted there, as Finder does on a
+/// server, once the new item has its name.
 pub fn replace_item(
     from: &Path,
     target: &Path,
     moving: bool,
     put: impl Fn(&Path) -> io::Result<()>,
     trash: impl Fn(&Path) -> io::Result<PathBuf>,
-) -> io::Result<(PathBuf, io::Result<()>)> {
+) -> io::Result<(Option<PathBuf>, io::Result<()>)> {
     if from.starts_with(target) || same_file(from, target) || inside(from, target) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -540,8 +597,18 @@ pub fn replace_item(
     if !moving {
         platform::sync_file_system(target.parent().unwrap_or(target)).map_err(undo)?;
     }
+    if platform::on_share(target) {
+        let aside = staged_name(target, "replaced")?;
+        platform::rename_new(target, &aside).map_err(undo)?;
+        if let Err(error) = platform::rename_new(&staged, target) {
+            let _ = platform::rename_new(&aside, target);
+            return Err(undo(error));
+        }
+        return Ok((None, remove_item(&aside)));
+    }
     let trashed = trash(target).map_err(undo)?;
-    Ok((trashed, platform::rename_new(&staged, target).map_err(undo)))
+    let placed = platform::rename_new(&staged, target).map_err(undo);
+    Ok((Some(trashed), placed))
 }
 
 /// A free hidden name beside `target` for an item that takes its place once whole: `.name.suffix`, then
@@ -725,6 +792,16 @@ mod tests {
         assert!(remove_item(Path::new("/")).is_err());
         let dir = scratch("mount");
         assert!(!is_mount_point(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_cut_short_is_no_copy() {
+        let dir = scratch("whole");
+        fs::write(dir.join("copy"), "half").unwrap();
+        assert!(whole(&dir.join("copy"), 4).is_ok());
+        let cut = whole(&dir.join("copy"), 8).unwrap_err();
+        assert_eq!(cut.kind(), io::ErrorKind::UnexpectedEof);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1198,7 +1275,7 @@ mod tests {
         .unwrap();
         placed.unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-        assert_eq!(fs::read_to_string(trashed).unwrap(), "old");
+        assert_eq!(fs::read_to_string(trashed.unwrap()).unwrap(), "old");
         assert!(dir.join("new").exists());
         fs::write(dir.join("moved"), "moved").unwrap();
         let moving = |to: &Path| move_item(&dir.join("moved"), to, &|_| true);

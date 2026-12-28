@@ -585,7 +585,9 @@ pub fn copy_out(
     let phone = ready(udid)?;
     let mut files = Afc::connect(&phone.udid)?;
     let mut done = 0;
-    copy_into(&mut files, path, target, &mut done, progress)?;
+    crate::ops::make_item(target, |target| {
+        copy_into(&mut files, path, target, &mut done, progress)
+    })?;
     Ok(done)
 }
 

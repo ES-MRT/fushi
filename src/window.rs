@@ -2913,6 +2913,8 @@ impl Component for FinderWindow {
                 // Recents, a tag and the like are no folder: New Folder and Compress are off, as in the menu bar.
                 (false, false) => views::Abilities {
                     folder: real_folder,
+                    trash: !platform::on_share(&current),
+                    tags: !platform::on_share(&current),
                     ..views::Abilities::FOLDER
                 },
             },
@@ -3852,6 +3854,11 @@ pub fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
     trash::trash_directories(&tops)
 }
 
+// The server or cloud account `path` lies in, if any.
+fn share_of(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|folder| platform::is_share(folder))
+}
+
 // shortcut: what Finder's FXCopyAsPathnameQuoted does was not measured; double quotes are its likely form.
 /// Copy as Pathname's text: one path per line, each in double quotes (with `\` and `"` escaped) when `quoted`.
 fn pathnames(paths: &[PathBuf], quoted: bool) -> String {
@@ -4116,10 +4123,12 @@ fn place(
             let target = transfer.folder.join(name);
             let (trashed, placing) =
                 ops::replace_item(from, &target, moving, put, trash::trash_item)?;
-            transfer.changes.push(Change::Trashed {
-                original: target.clone(),
-                trashed,
-            });
+            transfer
+                .changes
+                .extend(trashed.map(|trashed| Change::Trashed {
+                    original: target.clone(),
+                    trashed,
+                }));
             placing?;
             transfer.changes.push(placed(target));
             Ok(())
@@ -4135,7 +4144,10 @@ fn place(
         )
         .map(|to| transfer.changes.push(placed(to))),
     };
-    transfer.partial = stopped_at.into_inner();
+    // A file on its way to or from a share leaves no half.
+    transfer.partial = stopped_at
+        .into_inner()
+        .filter(|to| to.symlink_metadata().is_ok());
     placing
 }
 
@@ -5219,7 +5231,9 @@ impl Files {
         let same_volume = first
             .symlink_metadata()
             .and_then(|from| fs::metadata(&folder).map(|to| from.dev() == to.dev()))
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // GVfs's shares are all on one device.
+            && share_of(first) == share_of(&folder);
         let name = platform::display_name(first);
         match views::drop_operation(bk::platform::modifier_flags(), same_volume) {
             views::DropOperation::Alias => self.apply(
@@ -5526,6 +5540,10 @@ impl Files {
     /// Move to Trash on a thread listed in the progress window (MT8), which Stop ends between items; one undo step.
     fn trash_items(self, mut paths: Vec<PathBuf>) {
         paths.retain(|path| !ops::is_mount_point(path));
+        // A server or a cloud account has no Trash: Finder asks, then deletes for good.
+        if paths.iter().any(|path| platform::on_share(path)) {
+            return self.alert(Prompt::DeleteImmediately(paths));
+        }
         let Some(first) = paths.first().cloned() else {
             return;
         };

@@ -1555,19 +1555,13 @@ pub fn disk_volumes(volume: &Volume) -> usize {
 pub fn eject(volume: &Volume, force: bool, only: bool) -> io::Result<()> {
     if volume.id.is_empty() {
         let path = volume.path.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        if let Some(uri) = gvfs_share(path).and_then(|name| gvfs::share_uri(&name)) {
-            let output = Command::new("gio")
-                .args(["mount", "-u", "--", &uri])
-                .output()?;
-            return match output.status.success() {
-                true => Ok(()),
-                false => Err(io::Error::other(
-                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-                )),
-            };
-        }
         let run = |program: &str, flags: &[&str]| -> io::Result<()> {
-            let output = Command::new(program).args(flags).arg(path).output()?;
+            // In the C locale, as a busy mount is told by its English word.
+            let output = Command::new(program)
+                .args(flags)
+                .arg(path)
+                .env("LC_ALL", "C")
+                .output()?;
             let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             match output.status.success() {
                 true => Ok(()),
@@ -1577,6 +1571,10 @@ pub fn eject(volume: &Volume, force: bool, only: bool) -> io::Result<()> {
                 false => Err(io::Error::other(message)),
             }
         };
+        if is_share(path) {
+            let force: &[&str] = if force { &["-f"] } else { &[] };
+            return run("gio", &[&["mount", "-u"], force].concat());
+        }
         let fuse = run("fusermount3", if force { &["-u", "-z"] } else { &["-u"] });
         return match fuse {
             Err(error) if error.kind() != io::ErrorKind::ResourceBusy => {
@@ -1833,6 +1831,75 @@ fn gvfs_root() -> &'static Path {
 // The share folder `path` is, when it is one of GVfs's FUSE dir.
 fn gvfs_share(path: &Path) -> Option<String> {
     (path.parent()? == gvfs_root()).then(|| path.file_name()?.to_str().map(str::to_owned))?
+}
+
+/// Whether `path` is the folder of a GVfs share: a server or a cloud account, all on the one device of GVfs's FUSE dir.
+pub fn is_share(path: &Path) -> bool {
+    path.parent() == Some(gvfs_root())
+}
+
+/// Whether `path` is a GVfs share or lies in one.
+pub fn on_share(path: &Path) -> bool {
+    path != gvfs_root() && path.starts_with(gvfs_root())
+}
+
+/// Copies the file `from` to the new path `to`, one of them on a GVfs share, telling `keep_going` the bytes as they
+/// go; the bytes it told. It runs `gio copy`: a file written through GVfs's FUSE dir is sent after `close`, and an
+/// upload that fails there is told to nobody (`vfs_release` in GVfs's `client/gvfsfusedaemon.c`).
+// shortcut: Stop ends gio, but GVfs may still finish the upload it holds, and the whole file then shows at `to`; ending
+// that needs GVfs's own D-Bus protocol, which is not a stable interface.
+pub fn copy_on_share(from: &Path, to: &Path, keep_going: &dyn Fn(u64) -> bool) -> io::Result<u64> {
+    let mut child = Command::new("gio")
+        // Interactive with no answer: a taken name is left as it is, and gio prints its question.
+        .args(["copy", "-p", "-i", "-T", "--"])
+        .args([from, to])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(io::Error::other("gio copy has no pipes"));
+    };
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(read @ 1..) = stdout.read(&mut chunk) {
+            if sender.send(chunk[..read].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    let (mut output, mut told) = (Vec::new(), 0);
+    loop {
+        match received.recv_timeout(Duration::from_millis(100)) {
+            Ok(chunk) => output.extend(chunk),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        let done = gvfs::copied(&String::from_utf8_lossy(&output)).unwrap_or(0);
+        let more = done.saturating_sub(told);
+        told += more;
+        if !keep_going(more) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::ops::stopped());
+        }
+    }
+    let copied = child.wait()?.success();
+    let errors = errors.join().unwrap_or_default();
+    match copied {
+        true if String::from_utf8_lossy(&output).contains(": overwrite ") => {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        true => Ok(told),
+        false => Err(gvfs::copy_error(&String::from_utf8_lossy(&errors))),
+    }
 }
 
 fn tell_disk_listeners() {
@@ -2330,7 +2397,7 @@ mod tests {
                 ops::replace_item(&dir.join("two"), &dir.join("three"), false, put, trash).unwrap();
             placed.unwrap();
             assert_eq!(fs::read(dir.join("three")).unwrap(), b"two");
-            assert_eq!(fs::read(trashed).unwrap(), b"one");
+            assert_eq!(fs::read(trashed.unwrap()).unwrap(), b"one");
             RENAME_REFUSED.set(None);
         }
         fs::remove_dir_all(dir).unwrap();

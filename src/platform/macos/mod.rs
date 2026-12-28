@@ -541,6 +541,23 @@ pub fn can_connect() -> bool {
     true
 }
 
+/// GVfs's shares exist on Linux only: macOS mounts a server as a disk of its own.
+pub fn is_share(_path: &Path) -> bool {
+    false
+}
+
+pub fn on_share(_path: &Path) -> bool {
+    false
+}
+
+pub fn copy_on_share(
+    _from: &Path,
+    _to: &Path,
+    _keep_going: &dyn Fn(u64) -> bool,
+) -> io::Result<u64> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Hands `uri` to Finder's own Connect to Server, which asks for credentials and mounts under /Volumes; nothing is
 /// left for Fushi to open.
 pub fn connect(

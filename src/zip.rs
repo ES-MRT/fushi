@@ -152,6 +152,14 @@ pub fn compress(
     archive: &Path,
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<()> {
+    crate::ops::make_item(archive, |archive| write_archive(items, archive, keep_going))
+}
+
+fn write_archive(
+    items: &[PathBuf],
+    archive: &Path,
+    keep_going: &dyn Fn(u64) -> bool,
+) -> io::Result<()> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
