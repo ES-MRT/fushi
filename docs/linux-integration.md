@@ -829,9 +829,29 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
    | Service | Works | Does not |
    |---|---|---|
    | Nextcloud, WebDAV | browse, read, write, move, rename, delete, free space | Trash, modes, tags, links |
-   | OneDrive (not tested with a real account) | browse, read, write, delete | Trash, free space, modes, tags, links; GVfs keeps an upload in memory |
+   | OneDrive (checked against a stand-in server, not with a real account) | browse, read, write, move, rename, delete | Trash, free space, modes, tags, links; GVfs keeps an upload in memory |
    | Google Drive | nothing | GNOME Online Accounts 3.58 turned its files off and GVfs 1.59 deprecated its backend ([goa-news], [gvfs-news]) |
    | iCloud Drive | nothing | Apple gives no public API or WebDAV for it |
+
+   Nothing else decides what shows: no list of services, no account made by
+   Fushi. An account with no Files interface, or one GVfs has no volume for,
+   mounts nothing and so shows nothing.
+
+   OneDrive differs from the others ([gvfs-onedrive-c], GVfs 1.62):
+   - The top of the account holds its drives as folders, such as `OneDrive`,
+     and takes no other item. Fushi never moves, renames or deletes a drive
+     (`platform::is_account_drive`).
+   - The backend renames by display name only, so Fushi renames there with
+     `gio rename`; a `rename(2)` would upload the file again and fail on a
+     folder.
+   - GVfs remembers a deleted item until the next mount, as `remove_item`
+     looks for it under another id than `insert_item` files it. So a folder
+     that had items is not deleted ("Directory not empty"), though its items
+     are, and a deleted name, or one whose upload failed, still counts as
+     taken. Replacing a folder puts the new one in place and leaves the old one,
+     empty, as `.NAME.replaced`.
+   - A delete that the server refuses is told as done: libmsgraph 0.3.5 does
+     not look at the answer.
 8. **Open from outside.** `fushi <URI>` opens a window that connects to a server
    or an account and shows its folder: `fushi davs://ana@example.org/remote.php/webdav`,
    `fushi onedrive://ana@example.org/`. An account's `Uri` property is that URI.
@@ -1335,6 +1355,7 @@ folder, on a private bus that is Fushi's system bus.
 [gvfs-goa-volume]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/monitor/goa/goavolume.c
 [goa-files]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/data/dbus-interfaces.xml
 [goa-news]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/NEWS
+[gvfs-onedrive-c]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/daemon/gvfsbackendonedrive.c
 [gvfs-news]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/NEWS
 [gio-mount]: https://gitlab.gnome.org/GNOME/glib/-/blob/main/gio/gio-tool-mount.c
 [G-unixmounts]: https://gitlab.gnome.org/GNOME/glib/-/blob/main/gio/gunixmounts.c

@@ -496,7 +496,7 @@ pub fn remove_item_until(path: &Path, keep_going: &dyn Fn() -> bool) -> io::Resu
 /// Whether `path` is the root of a mounted file system (`/`, a disk, a share or cloud account): deleting or trashing it
 /// would empty the whole volume, so the desktop's and Computer's disk items are never removed.
 pub fn is_mount_point(path: &Path) -> bool {
-    if platform::is_share(path) {
+    if platform::is_share(path) || platform::is_account_drive(path) {
         return true;
     }
     match (fs::symlink_metadata(path), path.parent()) {

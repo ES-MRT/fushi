@@ -98,7 +98,7 @@ pub use sys::{LISTS_APPLICATIONS, installed_apps};
 pub use sys::{SANDBOXED_PREVIEWS, full_picture, play_video, run_media};
 pub use sys::{SAVED_SEARCH_EXTENSION, backups_dir, opened_dir, saved_searches_dir};
 pub use sys::{bring_dir, disk, launch_app, mount_read_only, start_service};
-pub use sys::{copy_on_share, is_share, on_share};
+pub use sys::{copy_on_share, is_account_drive, is_share, on_share};
 pub use sys::{date_added, metadata_date, metadata_text, version};
 pub use sys::{edit_widgets, has_widgets};
 pub use sys::{has_terminal, has_wallpaper_settings, open_in_terminal, open_wallpaper_settings};

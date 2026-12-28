@@ -1846,9 +1846,20 @@ pub fn is_share(path: &Path) -> bool {
     path.parent() == Some(gvfs_root())
 }
 
+/// Whether `path` is one of the drives at the top of a OneDrive account, which GVfs shows as folders: `OneDrive` holds
+/// all of the user's files.
+pub fn is_account_drive(path: &Path) -> bool {
+    on_onedrive(path) && path.parent().is_some_and(is_share)
+}
+
 /// Whether `path` is a GVfs share or lies in one.
 pub fn on_share(path: &Path) -> bool {
     path != gvfs_root() && path.starts_with(gvfs_root())
+}
+
+fn on_onedrive(path: &Path) -> bool {
+    path.strip_prefix(gvfs_root())
+        .is_ok_and(|inside| inside.as_os_str().as_bytes().starts_with(b"onedrive:"))
 }
 
 /// Copies the file `from` to the new path `to`, one of them on a GVfs share, telling `keep_going` the bytes as they
@@ -2156,6 +2167,9 @@ pub fn sync_file_system(path: &Path) -> io::Result<()> {
 /// `rename(2)` that fails with `AlreadyExists` instead of replacing `to`.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
+    if on_onedrive(from) && from.parent() == to.parent() {
+        return rename_on_onedrive(from, to);
+    }
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
     match rename_noreplace(&from_c, &to_c) {
@@ -2164,6 +2178,27 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
             rename_onto_claim(from, to)
         }
         renamed => renamed,
+    }
+}
+
+// GVfs's OneDrive renames by display name only: a rename(2) downloads the file, uploads it again and deletes the first
+// one, and fails on a folder (`daemon/gvfsbackendonedrive.c`, which has no `move`). The folder is listed for a taken name
+// as a rename that the server refuses hides the item for a minute, and as GVfs finds deleted names by their path.
+fn rename_on_onedrive(from: &Path, to: &Path) -> std::io::Result<()> {
+    let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    for entry in fs::read_dir(to.parent().ok_or(io::ErrorKind::InvalidInput)?)? {
+        if entry?.file_name() == name {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    let output = Command::new("gio")
+        .args(["rename", "--"])
+        .args([from.as_os_str(), name])
+        .env("LC_ALL", "C")
+        .output()?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(gvfs::copy_error(&String::from_utf8_lossy(&output.stderr))),
     }
 }
 
@@ -2595,6 +2630,12 @@ mod tests {
         assert!(is_share(&share) && on_share(&share));
         assert!(!is_share(&share.join("a")) && on_share(&share.join("a")));
         assert!(!is_share(gvfs_root()) && !on_share(gvfs_root()));
+        let onedrive = gvfs_root().join("onedrive:host=example.org,user=ana");
+        assert!(on_onedrive(&onedrive.join("a")) && !on_onedrive(&share.join("onedrive:")));
+        assert!(crate::ops::is_mount_point(&onedrive.join("OneDrive")));
+        assert!(
+            !is_account_drive(&onedrive.join("OneDrive/a")) && !is_account_drive(&share.join("a"))
+        );
         // Known with no question to the server: this one is not even mounted.
         assert!(is_folder(&share) && crate::ops::is_mount_point(&share));
     }

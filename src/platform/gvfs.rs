@@ -142,17 +142,28 @@ pub fn copied(output: &str) -> Option<u64> {
     Some((number * unit) as u64)
 }
 
-/// Why `gio copy` failed, from its error output in the C locale (`gio: URI: message`). A server with no room left
-/// answers 507 Insufficient Storage, which GVfs hands on as text.
+/// Why `gio copy`, `gio mount` or `gio rename` failed, from its error output in the C locale (`gio: URI: message`,
+/// `gio: message`). A server with no room left answers 507 Insufficient Storage, and OneDrive in its own words, which
+/// GVfs hands on as text.
 pub fn copy_error(output: &str) -> io::Error {
     let line = output.lines().rfind(|line| line.starts_with("gio: "));
     let message = line.map_or(output.trim(), |line| {
-        line.splitn(3, ": ").nth(2).unwrap_or(line)
+        let message = line.trim_start_matches("gio: ");
+        match message.split_once(": ") {
+            Some((uri, message)) if uri.contains("://") => message,
+            _ => message,
+        }
     });
     match message {
-        _ if message.contains("Insufficient Storage") || message.contains("No space") => {
+        _ if ["Insufficient Storage", "Insufficient Space", "No space"]
+            .iter()
+            .any(|full| message.contains(full)) =>
+        {
             io::ErrorKind::StorageFull.into()
         }
+        // The top of a OneDrive account holds its drives and takes nothing else.
+        _ if message == "Operation not supported" => io::ErrorKind::PermissionDenied.into(),
+        _ if message.contains("same name already exists") => io::ErrorKind::AlreadyExists.into(),
         // GVfs has no reason to give when the server went away midway or refused the password.
         _ if message.contains("(null)") => io::ErrorKind::ConnectionAborted.into(),
         _ => io::Error::other(message.to_owned()),
@@ -229,6 +240,10 @@ mod tests {
         let cut = failed("HTTP Error: (null)");
         assert_eq!(cut.kind(), io::ErrorKind::ConnectionAborted);
         assert_eq!(failed("Not: found").to_string(), "Not: found");
+        let full = copy_error("gio: onedrive://ana@example.org/a: Insufficient Space Available\n");
+        assert_eq!(full.kind(), io::ErrorKind::StorageFull);
+        let taken = copy_error("gio: An item with the same name already exists under the parent\n");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
     }
 
     #[test]

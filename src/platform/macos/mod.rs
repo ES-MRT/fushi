@@ -546,6 +546,10 @@ pub fn is_share(_path: &Path) -> bool {
     false
 }
 
+pub fn is_account_drive(_path: &Path) -> bool {
+    false
+}
+
 pub fn on_share(_path: &Path) -> bool {
     false
 }
