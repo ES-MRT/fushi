@@ -129,6 +129,8 @@ The BK pin, the local BK patch and the macOS test build are in
   behind each Finder feature, and the files Fushi ships.
 - `src/tools/`: the tools AI clients call through Malaysia
   ([linux-integration.md §16](docs/linux-integration.md#16-tools-for-ai-clients)).
+- `src/bring/`: `fushi --bring`, the copy of another computer's files
+  ([linux-integration.md §18](docs/linux-integration.md#18-files-from-another-computer)).
 - [`docs/finder-window.md`](docs/finder-window.md),
   [`docs/finder-menus.md`](docs/finder-menus.md),
   [`docs/finder-behavior/`](docs/finder-behavior/): Finder, measured.

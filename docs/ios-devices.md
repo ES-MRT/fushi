@@ -226,9 +226,14 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    photos. Writing `MediaLibrary.sqlitedb` directly is no way around it:
    every item carries a 57-byte `item_extra.integrity` blob that, per
    rustunes, a host cannot compute.
-9. A device on Wi-Fi only shows in Locations as on USB: browsing, its page
-   and Back Up Now work the same. Plugging or unplugging the cable changes no
-   row.
+9. `fushi --phones` and a plan of `fushi --bring` copy the photos and videos of
+   a device to a new computer
+   ([linux-integration.md §18](linux-integration.md#18-files-from-another-computer)).
+   They read over one connection (`idevice::Files`), as one for each file is
+   slow over thousands of photos.
+10. A device on Wi-Fi only shows in Locations as on USB: browsing, its page
+    and Back Up Now work the same. Plugging or unplugging the cable changes no
+    row.
 
 ## Check it on a device
 

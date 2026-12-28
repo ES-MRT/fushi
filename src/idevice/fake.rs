@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{afc, lockdown, usbmux};
@@ -157,6 +157,12 @@ impl Fake {
                 }
                 state.listeners.push(client);
                 Ok(())
+            }
+            Some("ListDevices") => {
+                let state = lock(&self.0);
+                let listed = state.plugged.then(|| attached_message(state.id));
+                let listed = Value::Array(listed.into_iter().collect());
+                reply(&mut client, vec![("DeviceList", listed)])
             }
             Some("ReadPairRecord") => {
                 let record = Value::dict([
@@ -362,21 +368,22 @@ impl Fake {
 }
 
 fn attached(id: i64) -> Vec<u8> {
-    usbmux::frame(
-        0,
-        &Value::dict([
-            ("MessageType", "Attached".into()),
-            ("DeviceID", Value::Int(id)),
-            (
-                "Properties",
-                Value::dict([
-                    ("ConnectionType", "USB".into()),
-                    ("DeviceID", Value::Int(id)),
-                    ("SerialNumber", UDID.into()),
-                ]),
-            ),
-        ]),
-    )
+    usbmux::frame(0, &attached_message(id))
+}
+
+fn attached_message(id: i64) -> Value {
+    Value::dict([
+        ("MessageType", "Attached".into()),
+        ("DeviceID", Value::Int(id)),
+        (
+            "Properties",
+            Value::dict([
+                ("ConnectionType", "USB".into()),
+                ("DeviceID", Value::Int(id)),
+                ("SerialNumber", UDID.into()),
+            ]),
+        ),
+    ])
 }
 
 fn port(port: u16) -> Value {
@@ -465,26 +472,29 @@ pub fn until(limit: Duration, done: impl Fn() -> bool) -> bool {
     true
 }
 
+// Real usbmuxd ends a gone device's connections at once; a wait this long is a hang.
+const SOON: Duration = Duration::from_secs(20);
+/// Held by each test that plugs the one fake device of the test process.
+pub static TURN: Mutex<()> = Mutex::new(());
+
+/// The fake usbmuxd of the test process.
+pub fn shared() -> &'static Fake {
+    static FAKE: OnceLock<Fake> = OnceLock::new();
+    FAKE.get_or_init(|| Fake::start(&usbmux::socket()).unwrap())
+}
+
+/// Plugs the device in and waits until Fushi can read it.
+pub fn plug(moment: Moment, unplug: Unplug) {
+    shared().plug(moment, unplug);
+    let ready = || super::phone(UDID).is_some_and(|phone| phone.access == super::Access::Ready);
+    assert!(until(SOON, ready), "the fake device never showed");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::idevice::{self, Access, backup};
     use crate::localize::tr;
-    use std::sync::OnceLock;
-
-    // Real usbmuxd ends a gone device's connections at once; a wait this long is a hang.
-    const SOON: Duration = Duration::from_secs(20);
-
-    fn fake() -> &'static Fake {
-        static FAKE: OnceLock<Fake> = OnceLock::new();
-        FAKE.get_or_init(|| Fake::start(&usbmux::socket()).unwrap())
-    }
-
-    fn plug(moment: Moment, unplug: Unplug) {
-        fake().plug(moment, unplug);
-        let ready = || idevice::phone(UDID).is_some_and(|phone| phone.access == Access::Ready);
-        assert!(until(SOON, ready), "the fake device never showed");
-    }
 
     fn gone() -> bool {
         idevice::phone(UDID).is_none()
@@ -492,6 +502,7 @@ mod tests {
 
     #[test]
     fn unplugging_mid_listing_copy_or_backup_fails_at_once_and_the_device_comes_back() {
+        let _turn = lock(&TURN);
         let scratch = std::env::temp_dir().join(format!("fushi-unplug-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
@@ -564,7 +575,7 @@ mod tests {
         let dated = std::fs::metadata(&target).unwrap().modified().unwrap();
         let device = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         assert_eq!(dated, device);
-        fake().unplug();
+        shared().unplug();
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 

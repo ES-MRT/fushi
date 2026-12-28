@@ -3965,9 +3965,11 @@ fn report(transfer: &Transfer, error: &io::Error, open_window: &OpenWindowAction
         _ => format!("{} ({error})", tr!("copy-failed")),
     };
     progress::ask(progress::Question {
+        heading: None,
         message,
         item: transfer.left.first().cloned().unwrap_or_default(),
         buttons: vec![("ok", tr!("ok").to_owned())],
+        marked: false,
         apply_all: false,
         reply: Box::new(|_, _| {}),
     });
@@ -4134,12 +4136,14 @@ fn offer_resumable(transfer: &Transfer, partial: PathBuf, open_window: &OpenWind
         identity: None,
     };
     progress::ask(progress::Question {
+        heading: None,
         message: tr!("keep-resumable-message").to_owned(),
         item: partial,
         buttons: vec![
             ("stop", tr!("stop").to_owned()),
             ("keep", tr!("keep-resumable").to_owned()),
         ],
+        marked: false,
         apply_all: false,
         reply: Box::new(move |id, _| {
             let _ = match id {
@@ -4260,6 +4264,8 @@ enum Finished {
     Answer(Transfer, Option<Choice>, bool),
     /// What a tool of `org.malaysia.Tools1` asks of the window.
     Agent(Command),
+    /// Another module's work for the UI thread.
+    Ui(Box<dyn FnOnce(&OpenWindowAction) + Send>),
 }
 
 // Finder's Undo is app-wide: every browser window, Get Info and the Edit Tags popover share one stack, so every
@@ -4321,6 +4327,12 @@ pub fn command(window: u64, command: Command) {
 /// that opens.
 pub fn record_from_thread(step: Step) {
     platform::lock(&FINISHED).push((0, Finished::Step(step, None)));
+    wake(0);
+}
+
+/// Runs `work` on the UI thread in the first open window, the desktop one too, or in the next one that opens.
+pub fn on_ui(work: impl FnOnce(&OpenWindowAction) + Send + 'static) {
+    platform::lock(&FINISHED).push((0, Finished::Ui(Box::new(work))));
     wake(0);
 }
 
@@ -4654,6 +4666,7 @@ impl Files {
             }
             Finished::Answer(transfer, choice, all) => self.resume(transfer, choice, all),
             Finished::Agent(_) => {}
+            Finished::Ui(work) => work(open_window),
         }
     }
 
@@ -5386,9 +5399,11 @@ impl Files {
         ];
         let runner = self.runner.peek().clone();
         progress::ask(progress::Question {
+            heading: None,
             message,
             item: from.to_path_buf(),
             buttons: buttons.into_iter().flatten().collect(),
+            marked: false,
             apply_all: more,
             reply: Box::new(move |id, all| {
                 let choice = match id {

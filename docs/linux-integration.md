@@ -63,6 +63,7 @@ specs.
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
 | 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve the tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
 | 17 | Open and save panels of other apps | `org.freedesktop.impl.portal.FileChooser` | Nautilus itself, since GNOME 47 ([N-repo]) / its own portal service ([K-portal]) / – | Serve the portal from `fushi --panel`; the desktop chooses it in its `portals.conf` |
+| 18 | Migration Assistant's files | UDisks2 `Mount` with `ro`; usbmuxd | none | `fushi --bring` copies the plan Malaysia's Greetings writes |
 
 ## 1. Sidebar: Favorites, Locations, Recents, Trash
 
@@ -1168,6 +1169,73 @@ with `org.freedesktop.impl.portal.FileChooser=fushi`.
 
 **Left out.** The columns view; the tags of a file that takes longer than nine
 seconds to be written.
+
+## 18. Files from another computer
+
+Malaysia's Greetings lets a new account bring its files from another computer's
+disk or an iPhone. Greetings asks; Fushi copies, as it already copies in a
+progress window that outlives the first steps. The code is `src/bring/`: `mod.rs`
+keeps the plan and asks, `copy.rs` copies.
+
+**The plan.** `fushi --bring <plan.json>` takes one file:
+
+```json
+{ "name": "Disco de Ana",
+  "from": { "disk": "<file system UUID>" },
+  "items": [ { "from": "home/ana/Documentos", "into": "/home/ana/Documents" } ],
+  "then": { "label": "Ver mis líneas", "app": "org.malaysia.Restore" } }
+```
+
+- `from` is a disk by its UUID, or `{ "phone": "<UDID>" }`.
+- `items[].from` is relative to the disk's root: a folder, whose contents go
+  into the folder `into`, or a file, which goes there itself. A path with a
+  leading `/` or a `..` refuses the plan: exit status 2, the file left as it was.
+- `then`, optional, is the button of the end: a label and a desktop file ID
+  without `.desktop`.
+
+`fushi --phones` prints the iPhones, iPads and iPods on USB as
+`[{"id": …, "name": …, "bytes": …}]`. `bytes` is what their photos and videos
+take, or `null` while the device is locked or does not trust the computer.
+
+**Steps.**
+
+1. `fushi --bring` keeps the plan in `platform::bring_dir()`
+   (`$XDG_STATE_HOME/fushi/bring/`), deletes the file it was given and has the
+   session bus start `org.malaysia.Fushi`. Without its service it becomes that
+   Fushi itself.
+2. The running Fushi watches that folder. It copies a new plan at once, one
+   plan at a time.
+3. The disk is found by its UUID and mounted read-only when it is not mounted
+   (UDisks2's `Mount` with `ro`). A mount only another user can read is mounted
+   again; polkit may ask for an administrator.
+4. It counts what is not there yet and compares it with the free space. Too
+   little stops the copy before the first file and says how much is missing.
+5. Each file is written as `.fushi-bringing` in its folder, synced and then
+   renamed, so a cut never leaves a short file under a real name.
+6. Folders merge. A file with the size and the date of the one there, under its
+   name or a numbered one («name 2»), is already copied and is left.
+7. A different file of the same name asks, in the words of a paste. Here Keep
+   Both is marked and Return takes it; Replace sends the old one to the Trash.
+8. A link is copied as a link and never followed. Links into `/nix/store`,
+   sockets, FIFOs and devices are left out. An iPhone gives photos and videos
+   only.
+9. What cannot be read is skipped, counted and named at the end. The copies
+   belong to the user, without setuid and closed to other users' writes.
+10. A copy that stops says why and offers Not Now or Resume Copy: Stop, a disk
+    or an iPhone that is not connected, no room. A plan that did not finish is
+    offered again each time Fushi starts, and goes on where it was.
+11. The end says how much was copied and what was not, and stays until it is
+    answered: Show Which opens the list in Quick Look, then the plan's app, or
+    Eject for a removable disk.
+
+**Left out.** A file answered with Skip is asked about again when the copy
+resumes. A folder keeps its permissions, not its date. Fushi does not pair an
+iPhone: usbmuxd asks it to trust the computer when it is plugged in.
+
+**Check it.** `cargo test bring` runs the rules between temporary folders and
+an iPhone's copy cut mid-file against `src/idevice/fake.rs`. For a window, run
+`serve_fake_disk` (`src/platform/linux.rs`), a UDisks2 whose only disk is a
+folder, on a private bus that is Fushi's system bus.
 
 ## Sources
 

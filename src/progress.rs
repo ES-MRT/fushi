@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bk::app::use_menu_action;
+use bk::app::{Shortcut, use_menu_action};
 use bk::main_menu::{use_menu_enabled, use_menu_label};
 use bk::platform::WindowControls;
 use bk::prelude::*;
@@ -28,9 +28,11 @@ pub struct Progress;
 
 /// One operation under way on a thread: its title, bytes done of the total, and whether Stop was pressed.
 pub struct Job {
-    title: String,
+    title: Mutex<String>,
     item: PathBuf,
     started: Instant,
+    /// How long it waited for answers.
+    held: Mutex<Duration>,
     done: AtomicU64,
     total: AtomicU64,
     stopped: AtomicBool,
@@ -44,10 +46,14 @@ static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
 
 /// A question an operation waits on, asked in the progress window as Finder asks a name conflict there.
 pub struct Question {
+    /// Good news over the message, in bold: the row then has no alert badge.
+    pub heading: Option<String>,
     pub message: String,
     pub item: PathBuf,
     /// Answer ids and labels, left to right; the last is the default.
     pub buttons: Vec<(&'static str, String)>,
+    /// Whether the last button is drawn as the default and takes Return.
+    pub marked: bool,
     /// Whether «Aplicar a todo» shows, for the items still to go.
     pub apply_all: bool,
     /// Takes the chosen id and «Aplicar a todo»; "stop" when the window closes first.
@@ -74,9 +80,10 @@ fn answer(question: &Rc<Question>, id: &'static str, all: bool) {
 /// Lists a new operation; it stays listed until `end`.
 pub fn start(title: String, item: PathBuf) -> Arc<Job> {
     let job = Arc::new(Job {
-        title,
+        title: Mutex::new(title),
         item,
         started: Instant::now(),
+        held: Mutex::default(),
         done: AtomicU64::new(0),
         total: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
@@ -89,6 +96,23 @@ pub fn start(title: String, item: PathBuf) -> Arc<Job> {
 
 pub fn end(job: &Arc<Job>) {
     lock(&JOBS).retain(|listed| !Arc::ptr_eq(listed, job));
+}
+
+/// Takes `job` off the list while `wait` waits for an answer, and out of its time: a question left for hours does not
+/// make the rest look slow.
+pub fn hold<T>(job: &Arc<Job>, wait: impl FnOnce() -> T) -> T {
+    let since = Instant::now();
+    end(job);
+    let answer = wait();
+    *lock(&job.held) += since.elapsed();
+    lock(&JOBS).push(job.clone());
+    answer
+}
+
+pub fn show(open_window: &OpenWindowAction) {
+    if !panels::is_open(PROGRESS_ID) {
+        open_window.open_value(Progress);
+    }
 }
 
 /// How far the job writing `path` has come, for the pie Finder draws on an item while it is copied in.
@@ -116,6 +140,14 @@ pub fn listed(job: &Arc<Job>) -> bool {
 }
 
 impl Job {
+    pub fn set_title(&self, title: String) {
+        *lock(&self.title) = title;
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed().saturating_sub(*lock(&self.held))
+    }
+
     /// Shows `heading` while the work counts what it has to do; `set_total` ends it.
     pub fn prepare(&self, heading: String) {
         *lock(&self.preparing) = Some(heading);
@@ -243,7 +275,9 @@ impl Component for ProgressWindow {
             // A job that cannot count its bytes (expanding an archive), or is still counting them, shows a moving bar
             // and no line.
             let preparing = job.preparing();
-            let title = preparing.clone().unwrap_or_else(|| job.title.clone());
+            let title = preparing
+                .clone()
+                .unwrap_or_else(|| lock(&job.title).clone());
             let bar = match (total, &preparing) {
                 (0, _) | (_, Some(_)) => ProgressView::indeterminate(title.clone()),
                 (total, None) => {
@@ -254,7 +288,7 @@ impl Component for ProgressWindow {
                 (true, _) => tr!("stopping").to_owned(),
                 _ if preparing.is_some() => String::new(),
                 (false, 0) => String::new(),
-                (false, total) => status(done, total, job.started.elapsed()),
+                (false, total) => status(done, total, job.elapsed()),
             };
             let stop = job.clone();
             let icon = icons::icon(&job.item, ASKED_ICON)
@@ -288,8 +322,12 @@ impl Component for ProgressWindow {
                 .into_element()
         });
         // Finder's window is 404 pt wide and as tall as its rows (docs/finder-behavior: «Copiar» window).
+        let width = match questions.iter().any(|question| question.marked) {
+            true => MARKED_WIDTH,
+            false => WINDOW_WIDTH,
+        };
         VStack::new()
-            .width(Size::px(WINDOW_WIDTH))
+            .width(Size::px(width))
             .padding(Gaps::new_all(16.0))
             .spacing(16.0)
             .children(
@@ -302,6 +340,8 @@ impl Component for ProgressWindow {
 }
 
 const WINDOW_WIDTH: f32 = 404.0;
+// Room for four answers with Keep Both marked: in Spanish they pass Finder's width.
+const MARKED_WIDTH: f32 = 440.0;
 
 // docs/finder-behavior: Finder's conflict row in its «Copiar» window, a 34 pt item icon with an 18 pt alert badge.
 const ASKED_ICON: f32 = 34.0;
@@ -328,7 +368,14 @@ impl Component for Asked {
             .size(ASKED_BADGE);
         let buttons = question.buttons.iter().map(|(id, label)| {
             let (question, id) = (question.clone(), *id);
+            let marked =
+                question.marked && (question.buttons.last()).is_some_and(|(last, _)| *last == id);
             Button::new(label.clone())
+                .maybe(marked, |button| {
+                    button
+                        .style(ButtonStyle::bordered_prominent)
+                        .keyboard_shortcut(Shortcut::DEFAULT_ACTION)
+                })
                 .on_press(move |_| answer(&question, id, *all.peek()))
                 .into_element()
         });
@@ -340,32 +387,36 @@ impl Component for Asked {
                     .width(Size::px(ASKED_ICON))
                     .height(Size::px(ASKED_ICON))
                     .child(icon)
-                    .child(
+                    .maybe_child(question.heading.is_none().then(|| {
                         rect()
                             .position(
                                 Position::new_absolute()
                                     .left(ASKED_ICON - ASKED_BADGE)
                                     .top(ASKED_ICON - ASKED_BADGE),
                             )
-                            .child(badge),
-                    ),
+                            .child(badge)
+                    })),
             )
             .child(
                 VStack::new()
                     .width(Size::flex(1.0))
                     .spacing(10.0)
                     .cross_align(Alignment::Start)
+                    .maybe_child(
+                        (question.heading.clone()).map(|heading| Text::new(heading).font(HEADLINE)),
+                    )
                     .child(Text::new(question.message.clone()))
+                    // On its own line: beside four buttons it does not fit.
+                    .maybe_child(
+                        question
+                            .apply_all
+                            .then(|| Checkbox::new(tr!("apply-to-all"), all)),
+                    )
                     .child(
                         HStack::new()
                             .width(Size::fill())
                             .spacing(6.0)
                             .cross_align(Alignment::Center)
-                            .maybe_child(
-                                question
-                                    .apply_all
-                                    .then(|| Checkbox::new(tr!("apply-to-all"), all)),
-                            )
                             .child(rect().width(Size::flex(1.0)))
                             .children(buttons),
                     ),
@@ -417,5 +468,32 @@ mod tests {
         assert!(!job.advance(5));
         assert_eq!(job.done.load(Ordering::Relaxed), 10);
         end(&job);
+    }
+
+    #[test]
+    fn return_gives_the_last_answer_only_where_it_is_marked() {
+        thread_local! {
+            static ANSWER: Cell<Option<&'static str>> = const { Cell::new(None) };
+        }
+        for (marked, answer) in [(true, Some("keep-both")), (false, None)] {
+            ANSWER.set(None);
+            ask(Question {
+                heading: None,
+                message: "¿Quieres reemplazarlo?".into(),
+                item: std::env::temp_dir(),
+                buttons: ["replace", "keep-both"]
+                    .map(|id| (id, id.to_owned()))
+                    .into(),
+                marked,
+                apply_all: false,
+                reply: Box::new(|id, _| ANSWER.set(Some(id))),
+            });
+            let app = Application::new(crate::ID).window("Copiar", || ProgressWindow);
+            let size = torin::prelude::Size2D::new(WINDOW_WIDTH, 200.0);
+            let mut window = bk::testing::TestWindow::new(app, size);
+            window.runner.sync_and_update();
+            window.runner.press_key(Key::Named(NamedKey::Enter));
+            assert_eq!(ANSWER.get(), answer);
+        }
     }
 }

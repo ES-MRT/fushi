@@ -983,3 +983,20 @@ expand-panel = Mostrar carpetas
 collapse-panel = Ocultar carpetas
 new-folder-inside = Nombre de la nueva carpeta en “{ $folder }”:
 create = Crear
+# `fushi --bring`: the files of another computer, copied after the first steps.
+bring-unfinished = { $size ->
+    [unknown] La copia de “{ $name }” se quedó a medias.
+   *[other] La copia de “{ $name }” se quedó a medias. Faltan { $size }.
+}
+bring-not-connected = “{ $name }” no está conectado. Conéctalo para copiar tus archivos.
+bring-locked = “{ $name }” está bloqueado o no confía en esta computadora. Desbloquéalo y toca “Confiar”.
+bring-no-room = No hay espacio para copiar los archivos de “{ $name }”. Faltan { $size }.
+bring-done = Tus archivos ya están aquí
+bring-copied = Se copiaron { $size }.
+bring-unread = { $count ->
+    [one] 1 archivo no se pudo leer.
+   *[other] { $count } archivos no se pudieron leer.
+}
+bring-which = Ver cuáles
+bring-unread-list = Archivos que no se pudieron leer
+not-now = Ahora no

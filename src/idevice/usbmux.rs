@@ -160,6 +160,23 @@ fn listen(mut heard: impl FnMut(Event) -> bool) -> io::Result<()> {
     }
 }
 
+/// The devices on USB now, by UDID, each reachable by it from here on.
+pub fn attached() -> io::Result<Vec<String>> {
+    let (_, reply) = ask("ListDevices", Vec::new())?;
+    let Some(Value::Array(listed)) = reply.get("DeviceList") else {
+        return Err(invalid("ListDevices without DeviceList"));
+    };
+    Ok(listed
+        .iter()
+        .filter_map(device)
+        .filter(|device| device.usb)
+        .map(|device| {
+            lockdown::reach(&device.udid, Route::Usb(device.id), true);
+            device.udid
+        })
+        .collect())
+}
+
 /// A raw pipe to TCP `port` on the device: after usbmuxd says yes, the socket carries the device's bytes.
 pub fn connect(device: i64, port: u16) -> io::Result<UnixStream> {
     let extra = vec![

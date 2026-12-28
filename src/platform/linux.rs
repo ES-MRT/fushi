@@ -1175,6 +1175,17 @@ pub fn open(path: &Path) {
     }
 }
 
+/// Starts the app with the desktop file ID `id`, without its extension; false when it is not installed.
+pub fn launch_app(id: &str) -> bool {
+    let (id, levels) = (format!("{id}.desktop"), levels());
+    let mut entries = levels.iter().flat_map(|level| &level.entries);
+    let entry = entries.find(|entry| entry.id == id && !entry.hidden && usable(entry));
+    if let Some(entry) = entry {
+        launch_focused(entry.clone(), None, String::new());
+    }
+    entry.is_some()
+}
+
 /// The apps that open `path`, the default first: what File ▸ Open With lists.
 pub fn open_with_apps(path: &Path) -> Vec<App> {
     let levels = levels();
@@ -1488,6 +1499,44 @@ pub fn volumes() -> Vec<Volume> {
     found
 }
 
+/// The file system whose UUID is `uuid`, mounted or not; none while no disk connected holds it. It calls D-Bus.
+pub fn disk(uuid: &str) -> io::Result<Option<Volume>> {
+    system_bus()
+        .and_then(|bus| disk_on(&bus, uuid))
+        .map_err(io::Error::other)
+}
+
+fn disk_on(bus: &zbus::blocking::Connection, uuid: &str) -> zbus::Result<Option<Volume>> {
+    let found = disks::disks(bus)?
+        .into_iter()
+        .filter(|disk| disk.uuid == uuid);
+    // A Btrfs file system over several devices shows once for each, mounted on one of them.
+    let disk = found.max_by_key(|disk| disk.mount_points.len());
+    Ok(disk.map(|disk| Volume {
+        name: disk.label,
+        path: disk.mount_points.into_iter().next(),
+        ejectable: disk.ejectable && !disk.system,
+        id: disk.id,
+    }))
+}
+
+/// Where `disk` is mounted, read-only when this call mounts it. One another user mounted (the session that sets the
+/// computer up) opens for that user alone, so it is mounted again; polkit asks the person when it must.
+pub fn mount_read_only(disk: &Volume) -> io::Result<PathBuf> {
+    system_bus()
+        .and_then(|bus| mount_read_only_on(&bus, disk))
+        .map_err(io::Error::other)
+}
+
+fn mount_read_only_on(bus: &zbus::blocking::Connection, disk: &Volume) -> zbus::Result<PathBuf> {
+    match &disk.path {
+        Some(path) if fs::read_dir(path).is_ok() => return Ok(path.clone()),
+        Some(_) => disks::unmount(bus, &disk.id, false)?,
+        None => {}
+    }
+    disks::mount_read_only(bus, &disk.id).map(PathBuf::from)
+}
+
 /// How many mounted volumes share the volume's drive; a share counts alone.
 pub fn disk_volumes(volume: &Volume) -> usize {
     match volume.id.is_empty() {
@@ -1679,6 +1728,18 @@ pub fn serve_tools(list: fn() -> String, call: fn(&str, &str) -> String) -> io::
     tools1::serve(list, call).map_err(io::Error::other)
 }
 
+/// Has the session bus start Fushi through its user unit, or finds it running; false where no service is installed.
+pub fn start_service() -> bool {
+    const BUS: &str = "org.freedesktop.DBus";
+    let start = (crate::ID, 0u32);
+    zbus::blocking::Connection::session()
+        .and_then(|bus| {
+            let path = "/org/freedesktop/DBus";
+            bus.call_method(Some(BUS), path, Some(BUS), "StartServiceByName", &start)
+        })
+        .is_ok()
+}
+
 /// The computer's name: machine-info(5)'s pretty name, which hostnamed keeps, else the host name.
 pub fn computer_name() -> String {
     read_text(Path::new("/etc/machine-info"))
@@ -1713,6 +1774,16 @@ pub fn saved_searches_dir() -> PathBuf {
 /// Where Fushi keeps iOS device backups: `$XDG_DATA_HOME/fushi/backups/<udid>` (docs/ios-devices.md).
 pub fn backups_dir() -> PathBuf {
     data_home().join("fushi").join("backups")
+}
+
+/// Where the copies `fushi --bring` has under way are noted: `$XDG_STATE_HOME/fushi/bring`.
+pub fn bring_dir() -> PathBuf {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("fushi")
+        .join("bring")
 }
 
 /// Where files opened from an iOS device are copied: `$XDG_CACHE_HOME/fushi/opened`, on disk rather than in the
@@ -2315,5 +2386,144 @@ mod tests {
         );
         assert!(app_entry(&store.join("loose.desktop")).is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // A UDisks2 with one USB disk; its file system is the folder `folder` while `mounted`.
+    #[derive(Clone)]
+    struct FakeDisk {
+        folder: PathBuf,
+        mounted: bool,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct FakeBlock;
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Block")]
+    impl FakeBlock {
+        #[zbus(property)]
+        fn preferred_device(&self) -> Vec<u8> {
+            b"/dev/sdz1\0".to_vec()
+        }
+        #[zbus(property)]
+        fn id_label(&self) -> &str {
+            "Disco de Ana"
+        }
+        #[zbus(property, name = "IdUUID")]
+        fn id_uuid(&self) -> &str {
+            "5e1f-22"
+        }
+        #[zbus(property)]
+        fn drive(&self) -> zbus::zvariant::OwnedObjectPath {
+            zbus::zvariant::OwnedObjectPath::try_from(DRIVE).unwrap()
+        }
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
+    impl FakeDisk {
+        #[zbus(property)]
+        fn mount_points(&self) -> Vec<Vec<u8>> {
+            let mut folder = self.folder.as_os_str().as_bytes().to_vec();
+            folder.push(0);
+            self.mounted.then_some(folder).into_iter().collect()
+        }
+        fn mount(&mut self, options: HashMap<String, zbus::zvariant::OwnedValue>) -> String {
+            let asked = options.get("options").map(|asked| asked.to_string());
+            lock(&self.calls).push(format!("mount {}", asked.unwrap_or_default()));
+            self.mounted = true;
+            self.folder.display().to_string()
+        }
+        fn unmount(&mut self, _options: HashMap<String, zbus::zvariant::OwnedValue>) {
+            lock(&self.calls).push("unmount".to_owned());
+            self.mounted = false;
+        }
+    }
+
+    struct FakeDrive(Arc<Mutex<Vec<String>>>);
+    #[zbus::interface(name = "org.freedesktop.UDisks2.Drive")]
+    impl FakeDrive {
+        #[zbus(property)]
+        fn can_power_off(&self) -> bool {
+            true
+        }
+        fn power_off(&self, _options: HashMap<String, zbus::zvariant::OwnedValue>) {
+            lock(&self.0).push("power off".to_owned());
+        }
+    }
+
+    const DRIVE: &str = "/org/freedesktop/UDisks2/drives/Stick";
+
+    fn fake_udisks2<'a>(
+        bus: zbus::blocking::connection::Builder<'a>,
+        disk: &FakeDisk,
+    ) -> zbus::Result<zbus::blocking::connection::Builder<'a>> {
+        let block = "/org/freedesktop/UDisks2/block_devices/sdz1";
+        bus.serve_at("/org/freedesktop/UDisks2", zbus::fdo::ObjectManager)?
+            .serve_at(DRIVE, FakeDrive(disk.calls.clone()))?
+            .serve_at(block, FakeBlock)?
+            .serve_at(block, disk.clone())
+    }
+
+    #[test]
+    fn a_disk_is_found_by_its_uuid_and_mounted_read_only_unless_its_files_open_already() {
+        use std::os::unix::net::UnixStream;
+        use zbus::blocking::connection::Builder;
+
+        let there = env::temp_dir();
+        let closed = there.join("fushi-no-such-mount");
+        for (folder, mounted, calls) in [
+            (&there, false, &["mount \"ro\""][..]),
+            (&there, true, &[]),
+            // As another user's /run/media folder, which answers nothing to this one.
+            (&closed, true, &["unmount", "mount \"ro\""]),
+        ] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let fake = FakeDisk {
+                folder: folder.clone(),
+                mounted,
+                calls: Arc::default(),
+            };
+            let served = fake.clone();
+            let daemon = std::thread::spawn(move || {
+                let bus = Builder::async_io_unix_stream(theirs)
+                    .server(zbus::Guid::generate())
+                    .unwrap()
+                    .p2p();
+                fake_udisks2(bus, &served).unwrap().build().unwrap()
+            });
+            let bus = Builder::async_io_unix_stream(ours).p2p().build().unwrap();
+            let _daemon = daemon.join().unwrap();
+
+            assert_eq!(disk_on(&bus, "another").unwrap(), None);
+            let disk = disk_on(&bus, "5e1f-22").unwrap().unwrap();
+            assert_eq!((disk.name.as_str(), disk.ejectable), ("Disco de Ana", true));
+            assert_eq!(disk.path.is_some(), mounted);
+            assert_eq!(&mount_read_only_on(&bus, &disk).unwrap(), folder);
+            assert_eq!(*lock(&fake.calls), calls);
+        }
+    }
+
+    /// The fake disk for a Fushi window, which must run with the same private bus as its system bus; its file system is
+    /// the folder `FAKE_DISK`: `FAKE_DISK=<folder> DBUS_SYSTEM_BUS_ADDRESS=<bus> cargo test serve_fake_disk -- --ignored`.
+    #[test]
+    #[ignore]
+    fn serve_fake_disk() {
+        let fake = FakeDisk {
+            folder: PathBuf::from(env::var_os("FAKE_DISK").unwrap()),
+            mounted: false,
+            calls: Arc::default(),
+        };
+        let bus = zbus::blocking::connection::Builder::system().unwrap();
+        let bus = fake_udisks2(bus, &fake).unwrap();
+        let _bus = bus
+            .name("org.freedesktop.UDisks2")
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut told = 0;
+        loop {
+            let calls = lock(&fake.calls).clone();
+            calls[told..].iter().for_each(|call| println!("{call}"));
+            told = calls.len();
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }

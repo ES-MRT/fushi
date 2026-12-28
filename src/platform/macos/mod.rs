@@ -910,6 +910,30 @@ pub fn backups_dir() -> PathBuf {
         .join("Library/Application Support/org.malaysia.Fushi/Backup")
 }
 
+/// Where the copies `fushi --bring` has under way are noted.
+pub fn bring_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join("Library/Application Support/org.malaysia.Fushi/Bring")
+}
+
+// `fushi --bring` copies from a disk by its UDisks2 UUID and starts apps by their desktop file: on macOS, a test
+// platform, it only copies from an iPhone.
+pub fn disk(_uuid: &str) -> io::Result<Option<Volume>> {
+    Ok(None)
+}
+
+pub fn mount_read_only(_disk: &Volume) -> io::Result<PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub fn launch_app(_id: &str) -> bool {
+    false
+}
+
+pub fn start_service() -> bool {
+    false
+}
+
 /// Finder's Last Opened: Spotlight's `kMDItemLastUsedDate`, which only opening an item sets.
 pub fn last_opened(path: &Path) -> Option<std::time::SystemTime> {
     let url = file_url(path)?;

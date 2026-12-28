@@ -10,7 +10,7 @@ pub mod backup;
 mod crypto;
 mod curl;
 #[cfg(test)]
-mod fake;
+pub mod fake;
 mod lockdown;
 // shortcut: restore runs only against the device the tests play; the window holds Restore until the owner
 // approves it on a real device, then it needs a libirecovery `Restorable` and ASR.
@@ -587,6 +587,49 @@ pub fn copy_out(
     let mut done = 0;
     copy_into(&mut files, path, target, &mut done, progress)?;
     Ok(done)
+}
+
+/// One connection to a device's files, for a copy of many: each file would otherwise open one of its own.
+pub struct Files(Afc);
+
+impl Files {
+    pub fn open(udid: &str) -> io::Result<Files> {
+        // The routes the registry keeps come later, on threads: a device on USB is known at once this way.
+        let _ = usbmux::attached();
+        Afc::connect(udid).map(Files)
+    }
+
+    pub fn info(&mut self, path: &str) -> io::Result<Info> {
+        self.0.info(path)
+    }
+
+    pub fn list(&mut self, path: &str) -> io::Result<Vec<Entry>> {
+        entries(&mut self.0, path)
+    }
+
+    /// Copies the file `path` to `target`, which must not exist; `progress` gets the bytes copied so far, and
+    /// answering false ends it as `ops::stopped`.
+    pub fn copy(
+        &mut self,
+        path: &str,
+        target: &Path,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<()> {
+        copy_into(&mut self.0, path, target, &mut 0, progress).map_err(|error| match error.kind() {
+            io::ErrorKind::Interrupted => crate::ops::stopped(),
+            _ => error,
+        })
+    }
+}
+
+/// The devices on USB now, each with its files when it trusts this computer and is unlocked.
+pub fn on_usb() -> Vec<(Phone, Option<Files>)> {
+    // Without a usbmuxd there is no device: Linux starts it when one is plugged in.
+    usbmux::attached()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|udid| (describe(&udid), Files::open(&udid).ok()))
+        .collect()
 }
 
 fn copy_into(

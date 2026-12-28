@@ -988,3 +988,20 @@ expand-panel = Show Folders
 collapse-panel = Hide Folders
 new-folder-inside = Name of new folder inside “{ $folder }”:
 create = Create
+# `fushi --bring`: the files of another computer, copied after the first steps.
+bring-unfinished = { $size ->
+    [unknown] The copy of “{ $name }” did not finish.
+   *[other] The copy of “{ $name }” did not finish. { $size } left.
+}
+bring-not-connected = “{ $name }” is not connected. Connect it to copy your files.
+bring-locked = “{ $name }” is locked or does not trust this computer. Unlock it and tap “Trust”.
+bring-no-room = There is no room for the files of “{ $name }”. { $size } more is needed.
+bring-done = Your files are here
+bring-copied = { $size } copied.
+bring-unread = { $count ->
+    [one] 1 file could not be read.
+   *[other] { $count } files could not be read.
+}
+bring-which = Show Which
+bring-unread-list = Files that could not be read
+not-now = Not Now

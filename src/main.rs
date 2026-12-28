@@ -1,5 +1,6 @@
 mod bars;
 mod batch_rename;
+mod bring;
 mod clipboard;
 mod connect;
 mod customize;
@@ -46,6 +47,7 @@ mod views;
 mod window;
 mod zip;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use bk::app::{Instance, Launch, Settings, Window, WindowGroup, launch};
@@ -92,6 +94,14 @@ fn main() -> Result<(), RunError> {
     if arguments.get(1).map(String::as_str) == Some(open_panel::ARGUMENT) {
         return open_panel::run();
     }
+    if arguments.get(1).map(String::as_str) == Some(bring::PHONES) {
+        println!("{}", bring::phones());
+        return Ok(());
+    }
+    if arguments.get(1).map(String::as_str) == Some(bring::ARGUMENT) {
+        let plan = arguments.get(2).map(Path::new).unwrap_or(Path::new(""));
+        std::process::exit(bring::hand_over(plan));
+    }
     bk::i18n::use_app_language(ID);
     match launch(ID) {
         Ok(Launch::Forwarded) => return Ok(()),
@@ -111,6 +121,7 @@ fn main() -> Result<(), RunError> {
     std::thread::spawn(idevice::clean_opened);
     // The MIME database and the apps' entries are read off the UI thread, so the first open does not stall.
     std::thread::spawn(platform::warm);
+    std::thread::spawn(bring::serve);
     let app = Application::new(ID)
         .theme(
             Theme::tengen()
