@@ -1081,6 +1081,10 @@ impl Component for NameField {
                 .into_element();
         }
         let look = bk::theme::resolved();
+        // An inactive window draws no ring or caret, as the kit's fields; an alert popup has no window and is active.
+        let active = try_consume_root_context::<WindowControls>()
+            .is_none_or(|controls| controls.status.read().activated);
+        let ringed = active && *focused.read();
         rect()
             .width(Size::fill())
             .height(Size::px(style.height))
@@ -1094,10 +1098,10 @@ impl Component for NameField {
             .overflow(Overflow::Clip)
             .corner_radius(CONTROL_RADIUS)
             .background_style(ShapeStyle::Role(Role::TextBackground))
-            .maybe(*focused.read(), |field| {
+            .maybe(ringed, |field| {
                 field.focus_ring(CONTROL_RADIUS, look.focus_ring)
             })
-            .maybe(!*focused.read(), |field| {
+            .maybe(!ringed, |field| {
                 field.border(
                     Border::new()
                         .width(FIELD_LINE)
@@ -1113,6 +1117,10 @@ impl Component for NameField {
                     style.font.line_height as f32,
                     color(Palette::current().label),
                 )
+                .cursor(match active {
+                    true => color(Palette::current().accent),
+                    false => Color::TRANSPARENT,
+                })
                 .width(if long { Size::auto() } else { Size::fill() })
                 .auto_focus(true)
                 .selection(0..stem)
