@@ -7,6 +7,7 @@ use bk::prelude::*;
 use bk::views::navigation::History;
 use torin::prelude::{Gaps, Position};
 
+use crate::folder::is_folder;
 use crate::localize::tr;
 use crate::location::Location;
 use crate::platform::Volume;
@@ -88,7 +89,7 @@ pub fn path_bar(
                     control
                         .style(finder_path_style)
                         .primary_action(move |index: usize| match targets.get(index) {
-                            Some(Location::Local(path)) if !path.is_dir() => platform::open(path),
+                            Some(Location::Local(path)) if !is_folder(path) => platform::open(path),
                             Some(location) => history.write().push(location.clone()),
                             None => {}
                         })
@@ -109,7 +110,7 @@ pub fn path_bar(
                         .drop_destination(move |(index, paths): (usize, Vec<PathBuf>)| {
                             if let Some(location @ Location::Local(folder)) =
                                 drop_targets.get(index)
-                                && folder.is_dir()
+                                && is_folder(folder)
                             {
                                 on_drop.call((location.clone(), paths));
                             }

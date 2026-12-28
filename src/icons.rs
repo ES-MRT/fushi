@@ -150,7 +150,10 @@ pub fn kind_icon(path: &Path, size: f32) -> Option<Bytes> {
     if crate::live::on_silent_volume(path) {
         return None;
     }
-    if path.is_dir() || path.starts_with(tags::TAG_ROWS) || device_stand_in(path).is_some() {
+    if crate::folder::is_folder(path)
+        || path.starts_with(tags::TAG_ROWS)
+        || device_stand_in(path).is_some()
+    {
         return icon(path, size);
     }
     let pixels = pixels(size);
@@ -250,7 +253,8 @@ pub fn symbol(name: &str) -> Option<Bytes> {
 /// A folder's color, from its last tag that tints, and its figure or emoji; None for an item that is not a folder
 /// or shows an image of its own.
 pub fn style(path: &Path) -> Option<Style> {
-    if !path.is_dir() || platform::has_custom_icon(path) {
+    // A share keeps no tags or records, and asking it would hold the window.
+    if platform::on_share(path) || !path.is_dir() || platform::has_custom_icon(path) {
         return None;
     }
     let tint = TINTS.with(|tints| {

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::folder::is_folder;
 use crate::folder_style::{self, Adornment};
 use crate::localize::tr;
 use crate::places::{Place, PlaceKind};
@@ -91,7 +92,15 @@ pub fn mime_type(path: &Path) -> String {
     if let Some(known) = lock(&TYPES).get(path) {
         return known.clone();
     }
-    let found = MIME.of_path(path);
+    // By its name alone on a share: its first bytes are a trip to the server, and the UI thread asks this.
+    let found = match on_share(path) {
+        true if is_folder(path) => "inode/directory".to_owned(),
+        true => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            MIME.guess(&name, |_| Vec::new())
+        }
+        false => MIME.of_path(path),
+    };
     let mut types = lock(&TYPES);
     if types.len() >= TYPES_KEPT {
         types.clear();
@@ -354,7 +363,7 @@ static SPECIAL_FOLDERS: LazyLock<Vec<(PathBuf, &str)>> = LazyLock::new(|| {
 });
 
 fn icon_names(path: &Path) -> Vec<String> {
-    if path.is_dir() {
+    if is_folder(path) {
         let special = if bk::trash::trash_directory().as_deref() == Some(path) {
             Some(if bk::trash::has_items(path) {
                 "user-trash-full"
@@ -661,7 +670,7 @@ fn render_pdf(path: &Path, index: u32, pixels: u32) -> Option<(Vec<u8>, u32)> {
 /// `previews` off draws the kind's icon even where a thumbnail would show. A symlink carries Finder's alias badge.
 pub fn icon(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
     let icon = unbadged(path, size, previews)?;
-    match path.is_symlink() {
+    match !on_share(path) && path.is_symlink() {
         true => alias_badged(&icon, size).or(Some(icon)),
         false => Some(icon),
     }
@@ -717,9 +726,10 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
         .scale_factor
         .read();
     // A symlink shows its kind's icon with the alias badge, never its target's thumbnail, as Finder's.
+    let (shared, folder) = (on_share(path), is_folder(path));
     if previews
-        && !path.is_symlink()
-        && path.is_file()
+        && (shared || !path.is_symlink() && path.is_file())
+        && !folder
         && f64::from(size) >= thumbnail_minimum(&mime_type(path)) * scale
         && let Some(png) = thumbnail(path, size)
     {
@@ -728,14 +738,12 @@ fn unbadged(path: &Path, size: u32, previews: bool) -> Option<Vec<u8>> {
             false => png,
         });
     }
-    let names = match path.is_dir().then(|| directory_icon(path)).flatten() {
+    let names = match (folder && !shared).then(|| directory_icon(path)).flatten() {
         Some(icon) if icon.contains('/') => return read_small(&path.join(icon), ICON_BYTES),
         Some(icon) => [icon].into_iter().chain(icon_names(path)).collect(),
         None => {
             let names = icon_names(path);
-            if path.is_dir()
-                && let Some(svg) = names.first().and_then(|name| colored_folder(name))
-            {
+            if folder && let Some(svg) = names.first().and_then(|name| colored_folder(name)) {
                 return Some(svg);
             }
             names
@@ -2234,6 +2242,10 @@ pub fn is_package(_path: &Path) -> bool {
 /// The value of the extended attribute `name` of `path`, following a symlink; None when it has none.
 pub fn attribute(path: &Path, name: &str) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
+    // GVfs's FUSE dir has none, and says so only after asking the server for the file.
+    if on_share(path) {
+        return None;
+    }
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let name = std::ffi::CString::new(name).ok()?;
     // SAFETY: both strings are NUL-terminated; a null buffer of size 0 asks only for the value's size.
@@ -2577,6 +2589,16 @@ mod tests {
 
     /// The fake disk for a Fushi window, which must run with the same private bus as its system bus; its file system is
     /// the folder `FAKE_DISK`: `FAKE_DISK=<folder> DBUS_SYSTEM_BUS_ADDRESS=<bus> cargo test serve_fake_disk -- --ignored`.
+    #[test]
+    fn a_share_is_its_own_folder_and_no_other() {
+        let share = gvfs_root().join("dav:host=example.org,user=ana");
+        assert!(is_share(&share) && on_share(&share));
+        assert!(!is_share(&share.join("a")) && on_share(&share.join("a")));
+        assert!(!is_share(gvfs_root()) && !on_share(gvfs_root()));
+        // Known with no question to the server: this one is not even mounted.
+        assert!(is_folder(&share) && crate::ops::is_mount_point(&share));
+    }
+
     #[test]
     #[ignore]
     fn serve_fake_disk() {

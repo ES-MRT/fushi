@@ -436,8 +436,9 @@ fn use_flag(
 
 /// Get Info's Preview section: a text file's text, a picture, a thumbnail, else the 128 pt icon (get-info.md).
 fn preview(path: &Path) -> Element {
-    let file = path.is_file();
-    if let Some(text) = quick_look::text(path).filter(|_| file) {
+    // One on a share shows its thumbnail, made off the UI thread: the file itself is a download.
+    let file = !platform::on_share(path) && path.is_file();
+    if let Some(text) = file.then(|| quick_look::text(path)).flatten() {
         return rect()
             .padding(Gaps::new(0.0, 0.0, 0.0, PREVIEW_INDENT))
             .child(

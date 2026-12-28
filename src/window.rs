@@ -35,7 +35,7 @@ use crate::connect;
 use crate::customize;
 use crate::desktop::{self, StackBy};
 use crate::edit_tags;
-use crate::folder::{self, Item, ItemData};
+use crate::folder::{self, Item, ItemData, is_folder};
 use crate::go_to;
 use crate::info::{self, Info, Inspector, Summary};
 use crate::live::DeviceFolder;
@@ -443,7 +443,7 @@ impl Component for FinderWindow {
             },
         );
         let scope = match history.peek().current().as_local() {
-            Some(folder) if in_folder && folder.is_dir() => folder.to_path_buf(),
+            Some(folder) if in_folder && is_folder(folder) => folder.to_path_buf(),
             _ => platform::this_computer(),
         };
         // The shown view's order, Name A to Z as None: switching views lists again only when it differs.
@@ -1018,7 +1018,7 @@ impl Component for FinderWindow {
                 }
                 // Recents, the Trash and the other places that are not folders stay out of Go ▸ Recent Folders.
                 if let Some(folder) = current.as_local().filter(|folder| {
-                    !desktop && folder.is_dir() && trash_folder.as_deref() != Some(*folder)
+                    !desktop && is_folder(folder) && trash_folder.as_deref() != Some(*folder)
                 }) {
                     let mut recent = recent_folders.peek().clone();
                     recent.retain(|listed| listed != folder);
@@ -1450,7 +1450,7 @@ impl Component for FinderWindow {
                     .into_iter()
                     .filter(|path| path.is_dir())
                     .for_each(|folder| open_folder(&tab_opener, Location::Local(folder), true)),
-                false if current.is_dir() => files.drop_into(paths, current),
+                false if is_folder(&current) => files.drop_into(paths, current),
                 false => {}
             }
         });
@@ -1587,7 +1587,7 @@ impl Component for FinderWindow {
             selection.read();
             files.column.read();
             let (selected, current) = (files.selected(), files.current());
-            info::inspect(match selected.is_empty() && current.is_dir() {
+            info::inspect(match selected.is_empty() && is_folder(&current) {
                 true => vec![current],
                 false => selected,
             });
@@ -2213,7 +2213,7 @@ impl Component for FinderWindow {
                 // Holding Option on Enclosing Folder leaves this window for one on the parent (feature-catalogue.md, not measured).
                 _ if id == ENCLOSING_FOLDER_ALONE.id => {
                     let current = files.current();
-                    if let Some(parent) = current.parent().filter(|_| current.is_dir()) {
+                    if let Some(parent) = current.parent().filter(|_| is_folder(&current)) {
                         open_window.open_value(Open::at(
                             Location::Local(parent.to_path_buf()),
                             vec![current.clone()],
@@ -2223,7 +2223,7 @@ impl Component for FinderWindow {
                 }
                 _ if id == ENCLOSING_FOLDER_NEW_WINDOW.id => {
                     let current = files.current();
-                    if let Some(parent) = current.parent().filter(|_| current.is_dir()) {
+                    if let Some(parent) = current.parent().filter(|_| is_folder(&current)) {
                         open_window.open_value(Open::at(
                             Location::Local(parent.to_path_buf()),
                             vec![current.clone()],
@@ -2302,7 +2302,7 @@ impl Component for FinderWindow {
         let has_selection = !selection.read().is_empty();
         use_menu_enabled(BACK.id, history.read().can_go_back());
         use_menu_enabled(FORWARD.id, history.read().can_go_forward());
-        let real_folder = current.is_dir();
+        let real_folder = is_folder(&current);
         use_menu_enabled(
             ENCLOSING_FOLDER.id,
             real_folder && enclosing(&location, &volumes.read()).is_some(),
@@ -2490,7 +2490,9 @@ impl Component for FinderWindow {
         use_menu_enabled(MAKE_ALIAS.id, writable);
         use_menu_enabled(
             SHOW_ORIGINAL.id,
-            selected.iter().any(|item| item.path.is_symlink()),
+            selected
+                .iter()
+                .any(|item| !platform::on_share(&item.path) && item.path.is_symlink()),
         );
         use_menu_enabled(
             MOVE_TO_TRASH.id,
@@ -3872,12 +3874,12 @@ fn enclosing(location: &Location, volumes: &[Volume]) -> Option<Location> {
 }
 
 /// The home trash's `files/` and this user's trash on each mounted volume, which Empty Trash empties together.
-// A volume that does not answer is left out: its trash would hold the UI thread.
+// A volume that does not answer is left out: its trash would hold the UI thread. A share has none.
 pub fn all_trashes(volumes: &[Volume]) -> Vec<PathBuf> {
     let tops: Vec<PathBuf> = volumes
         .iter()
         .filter_map(|volume| volume.path.clone())
-        .filter(|top| !crate::live::on_silent_volume(top))
+        .filter(|top| !crate::live::on_silent_volume(top) && !platform::is_share(top))
         .collect();
     trash::trash_directories(&tops)
 }

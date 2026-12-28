@@ -2231,8 +2231,10 @@ pub fn column_chain(folder: &Path, listing: Listing) -> Vec<ChainLevel> {
     let mut chain: Vec<_> = folder
         .ancestors()
         .zip(folder.ancestors().skip(1))
-        .take_while(|(_, parent)| {
-            fs::metadata(parent).is_ok_and(|metadata| metadata.dev() == device)
+        .take_while(|(child, parent)| {
+            // GVfs's folder of shares is no folder of the share.
+            !platform::is_share(child)
+                && fs::metadata(parent).is_ok_and(|metadata| metadata.dev() == device)
         })
         .map_while(|(child, parent)| {
             let items = listed(parent, listing);
@@ -2896,7 +2898,11 @@ pub const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 // Finder previews a picture itself, fitted to the box, not its thumbnail.
 // shortcut: pictures are told by their extension; read the MIME type when one without it must preview.
+// One on a share shows its thumbnail, made off the UI thread: the whole file is a download.
 fn picture_bytes(item: &Item) -> Option<Vec<u8>> {
+    if platform::on_share(&item.path) {
+        return None;
+    }
     let extension = item.path.extension()?.to_str()?.to_ascii_lowercase();
     PICTURES
         .contains(&extension.as_str())
@@ -2911,6 +2917,9 @@ fn picture_bytes(item: &Item) -> Option<Vec<u8>> {
 // shortcut: plain text is guessed from the first 2 KB, and only that much shows, unscrolled; read the MIME type and
 // add a scroller when longer files matter.
 fn text_preview(item: &Item, (width, height): (f32, f32)) -> Option<Element> {
+    if platform::on_share(&item.path) {
+        return None;
+    }
     let head = folder::head(&item.path, 2048).filter(|head| !head.is_empty())?;
     let text = match std::str::from_utf8(&head) {
         Ok(text) => text,

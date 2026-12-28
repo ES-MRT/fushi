@@ -11,6 +11,7 @@ use bk::sidebar::SidebarSection;
 use torin::prelude::Gaps;
 
 use crate::ID;
+use crate::folder::is_folder;
 use crate::localize::tr;
 use crate::location::Location;
 use crate::menus::{
@@ -95,7 +96,7 @@ pub fn sidebar(
     let menu_of = |row: SidebarItem, location: Location, removable: bool, kind: RowKind| {
         // A folder, a volume, the Trash or a tag takes a drop, as Finder's sidebar; Recents and the computer do not.
         let takes_drop = match &location {
-            Location::Local(path) => !crate::live::on_silent_volume(path) && path.is_dir(),
+            Location::Local(path) => !crate::live::on_silent_volume(path) && is_folder(path),
             Location::Tag(_) => true,
             _ => false,
         };
@@ -145,7 +146,7 @@ pub fn sidebar(
     let added = user_favorites.iter().map(|path| {
         let location = Location::Local(path.clone());
         let row = SidebarItem::new(platform::display_name(path))
-            .symbol(match path.is_dir() {
+            .symbol(match is_folder(path) {
                 true => Symbol::Folder,
                 false => Symbol::Document,
             })

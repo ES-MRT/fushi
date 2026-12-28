@@ -53,12 +53,19 @@ pub fn watch(
     changed: impl Fn(Vec<PathBuf>) + Send + 'static,
 ) -> io::Result<Watcher> {
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
-    let mut watched: Vec<_> = folders
+    let add = |inotify: &Inotify, folders: Vec<PathBuf>| -> Vec<_> {
+        (folders.into_iter())
+            .filter_map(|folder| Some((inotify.add_watch(&folder, EVENTS).ok()?, folder)))
+            .collect()
+    };
+    // Watching a folder on a share asks its server, which the caller, the UI thread, does not wait for.
+    let (far, near) = folders
         .into_iter()
-        .filter_map(|folder| Some((inotify.add_watch(&folder, EVENTS).ok()?, folder)))
-        .collect();
+        .partition(|folder| crate::platform::on_share(folder));
+    let mut watched = add(&inotify, near);
     let (stopped, stop) = io::pipe()?;
     std::thread::spawn(move || {
+        watched.extend(add(&inotify, far));
         let mut burst = Burst::default();
         let mut lost = Vec::new();
         loop {

@@ -1,11 +1,13 @@
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
+
+use crate::platform::lock;
 
 /// A listed file, shared: a listing's stages, the window's sorted and grouped copies and the views hold one
 /// `ItemData` per file. Eq lets a shared item, and a shared batch of them, compare by pointer first.
@@ -185,6 +187,23 @@ pub fn head(path: &Path, limit: u64) -> Option<Vec<u8>> {
 
 const HIDDEN_BYTES: u64 = 1 << 20;
 
+// Whether each item listed on a share is a folder, emptied whole at SHARED_KEPT.
+static SHARED: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(Mutex::default);
+const SHARED_KEPT: usize = 100_000;
+
+/// `Path::is_dir` for the UI thread: on a share it is what the listing found, as each question there is a trip to the
+/// server, and one that hangs would hold the window.
+pub fn is_folder(path: &Path) -> bool {
+    match crate::platform::on_share(path) {
+        true if crate::platform::is_share(path) => true,
+        true => {
+            let known = lock(&SHARED).get(path).copied();
+            known.unwrap_or_else(|| path.is_dir())
+        }
+        false => path.is_dir(),
+    }
+}
+
 /// The first stage: `dir`'s shown entries by name alone, in Finder's order of shown names, each with the directory
 /// entry its metadata comes from. Nothing is stat'ed: `d_type` tells a folder (ext4, Btrfs, XFS with `ftype`,
 /// tmpfs); where it cannot, std asks `lstat`. A link counts as a file until `fill`.
@@ -220,6 +239,14 @@ pub fn names(dir: &Path, show_hidden: bool) -> io::Result<Vec<(Item, fs::DirEntr
             Some((item, entry))
         })
         .collect();
+    if crate::platform::on_share(dir) {
+        let mut shared = lock(&SHARED);
+        if shared.len() >= SHARED_KEPT {
+            shared.clear();
+        }
+        shared.insert(dir.to_path_buf(), true);
+        shared.extend((named.iter()).map(|(item, _)| (item.path.clone(), item.is_dir)));
+    }
     named.sort_by(|(a, _), (b, _)| natural_order(&a.display, &b.display));
     Ok(named)
 }

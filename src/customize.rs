@@ -453,5 +453,6 @@ fn tag_dot(color: TagColor, applied: bool) -> Rect {
 
 /// Whether Customize Folder is offered for `path`: one folder, not a package.
 pub fn offered(path: &Path) -> bool {
-    path.is_dir() && !platform::is_package(path)
+    // A share keeps none of what Customize Folder writes.
+    !platform::on_share(path) && path.is_dir() && !platform::is_package(path)
 }

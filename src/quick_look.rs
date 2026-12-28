@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::SystemTime;
 
 use bk::WindowGlass;
-use bk::app::{COPY, OpenWindowAction, Publisher, use_dismiss_window, use_published};
+use bk::app::{COPY, OpenWindowAction, Publisher, use_dismiss_window, use_published, use_task};
 use bk::buttons::MenuButton;
 use bk::pasteboard::Pasteboard;
 use bk::platform::{Timers, WindowControls};
@@ -264,15 +264,35 @@ impl Component for QuickLookPanel {
         });
         use_drop(move || ticker.invalidate());
         let shown = items.read().get(index).cloned();
-        let item = shown.as_deref().and_then(folder::item);
+        // A file on a share is read off the UI thread: a large picture is seconds away.
+        let far = use_task(
+            shown.clone().filter(|path| platform::on_share(path)),
+            None,
+            |path| {
+                let item = folder::item(&path?)?;
+                let head = head_of(&item);
+                Some((item, head))
+            },
+        );
+        let read = move |path: &Path| match platform::on_share(path) {
+            true => far.read().clone().filter(|(item, _)| item.path == *path),
+            false => folder::item(path).map(|item| (item, None)),
+        };
+        let item = shown.as_deref().and_then(read).map(|(item, _)| item);
         // Read once per item, not on every zoom step or slideshow tick.
         let shown = use_memo(move || {
             let items = items.read();
             let index = (*at.read()).min(items.len().saturating_sub(1));
             items
                 .get(index)
-                .and_then(|path| folder::item(path))
-                .map(|item| Rc::new(preview_of(&item)))
+                .and_then(|path| read(path))
+                .map(|(item, head)| {
+                    let head = match platform::on_share(&item.path) {
+                        true => head,
+                        false => head_of(&item),
+                    };
+                    Rc::new(preview_of(&item, head))
+                })
                 .inspect(|shown| {
                     // A thumbnail asked for arrives later: the preview is worked out again then.
                     if let Preview::Generic | Preview::Movie(_, None) | Preview::Pdf(_, None, _) =
@@ -711,7 +731,7 @@ fn open_label(path: &Path) -> Option<String> {
             app = platform::display_name(path)
         ));
     }
-    if path.is_dir() {
+    if folder::is_folder(path) {
         return None;
     }
     platform::open_with_apps(path)
@@ -795,9 +815,21 @@ pub fn pixel_size(path: &Path) -> Option<(u32, u32)> {
     bk::symbol::pixel_size(&folder::head(path, HEADER_BYTES)?)
 }
 
+// What `preview_of` draws from the file itself: a whole picture, or the start of a text.
+fn head_of(item: &Item) -> Option<Vec<u8>> {
+    if item.is_dir {
+        return None;
+    }
+    match kind_of(&platform::content_types(&item.path)) {
+        Kind::Picture => picture_bytes(&item.path),
+        Kind::Table | Kind::RichText | Kind::Text => folder::head(&item.path, TEXT_BYTES),
+        Kind::Movie | Kind::Pdf | Kind::Generic => None,
+    }
+}
+
 // A picture Skia cannot decode, a larger one, or a kind Fushi cannot draw, falls back to the platform's thumbnail (a PDF's page), then to
 // the generic layout.
-fn preview_of(item: &Item) -> Preview {
+fn preview_of(item: &Item, head: Option<Vec<u8>>) -> Preview {
     if item.is_dir {
         return Preview::Generic;
     }
@@ -806,12 +838,9 @@ fn preview_of(item: &Item) -> Preview {
             .filter(decodes)
             .map(|pixels| Preview::Picture(bytes, pixels))
     };
-    let read = || {
-        folder::head(&item.path, TEXT_BYTES)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    };
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     let shown = match kind_of(&platform::content_types(&item.path)) {
-        Kind::Picture => picture_bytes(&item.path).and_then(picture),
+        Kind::Picture => head.and_then(picture),
         Kind::Movie if platform::SANDBOXED_PREVIEWS => {
             Some(Preview::Movie(item.path.clone(), poster(&item.path)))
         }
@@ -821,10 +850,9 @@ fn preview_of(item: &Item) -> Preview {
             platform::page_count(&item.path),
         )),
         Kind::Movie | Kind::Pdf => None,
-        Kind::Table => read().map(|text| Preview::Table(csv_rows(&text))),
-        Kind::RichText => folder::head(&item.path, TEXT_BYTES)
-            .map(|rtf| Preview::Text(simple::text::extract(Format::Rtf, &rtf))),
-        Kind::Text => read().map(Preview::Text),
+        Kind::Table => head.map(|bytes| Preview::Table(csv_rows(&text(bytes)))),
+        Kind::RichText => head.map(|rtf| Preview::Text(simple::text::extract(Format::Rtf, &rtf))),
+        Kind::Text => head.map(|bytes| Preview::Text(text(bytes))),
         Kind::Generic => None,
     };
     shown
@@ -1095,8 +1123,12 @@ fn index_sheet(
     (wanted, Some(grid), true)
 }
 
-/// A file read as UTF-8 text, as far as `TEXT_BYTES`; `None` for anything else.
+/// A file read as UTF-8 text, as far as `TEXT_BYTES`; `None` for anything else, and for a file on a share, which the UI
+/// thread does not wait for.
 pub fn text(path: &Path) -> Option<String> {
+    if platform::on_share(path) {
+        return None;
+    }
     utf8_head(folder::head(path, TEXT_BYTES)?).filter(|text| !text.contains('\0'))
 }
 
