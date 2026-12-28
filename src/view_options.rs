@@ -901,8 +901,7 @@ impl Component for IconOptions {
         let spacing = option_mirror!(shown, grid_spacing);
         let text = text_size_mirror!(shown, icon_text_size);
         let preview = option_mirror!(shown, icon_preview);
-        // Finder's ticked slider: a 4 pt track 1 pt inside its frame, a 10 × 18 knob, 2 pt ticks 3 pt below, and the
-        // fill of a panel that never takes the keyboard.
+        // Finder's ticked slider: a 4 pt track 1 pt inside its frame, a 10 × 18 knob, 2 pt ticks 3 pt below.
         let slider = |text: &'static str, value: State<f32>| {
             Slider::new(text, value).style(move |style: SliderStyle| SliderStyle {
                 width: width - 104.0,
@@ -910,7 +909,6 @@ impl Component for IconOptions {
                 knob_size: (10.0, 18.0),
                 tick_size: 2.0,
                 tick_gap: 3.0,
-                fill: StateValue::new(ShapeStyle::Role(Role::AccentInactive)),
                 tick: StateValue::new(ShapeStyle::Role(Role::TertiaryLabel)),
                 ..style
             })

@@ -38,11 +38,11 @@ Counted on 2026-12-14 from the status word that opens each row's «Fushi today»
 
 | Part | Rows | done | partial | missing | omit | other |
 |---|---|---|---|---|---|---|
-| A. Menus, shortcuts, `defaults`, Settings | 188 | 132 | 26 | 15 | 14 | 1 |
+| A. Menus, shortcuts, `defaults`, Settings | 188 | 132 | 27 | 14 | 14 | 1 |
 | B. Pointer, drags, window chrome | 91 | 51 | 28 | 9 | 3 | 0 |
 | C. Views, view options, panels | 98 | 55 | 39 | 3 | 1 | 0 |
 | D. Search, tags, services, archives, servers, file operations | 99 | 43 | 38 | 9 | 9 | 0 |
-| All parts (rows that two parts share count twice) | 476 | 281 | 131 | 36 | 27 | 1 |
+| All parts (rows that two parts share count twice) | 476 | 281 | 132 | 35 | 27 | 1 |
 
 ## Top missing by user impact
 
@@ -56,7 +56,7 @@ Ranked by how often a Finder user meets the gap. Each lists only what is still m
 6. **Drag and drop's last pieces.** No app in a window takes a drop, file promises (Photos, Mail) are not received, spring-loading has no blink or setting. Owners: views, chrome, Linux. Rows B2, B4.
 7. **Toolbar and title bar.** Items do not move by ⌘-drag outside the palette, and no file or app can be ⌘-dragged onto the bar. Owners: toolbar, chrome. Rows A3, B3, B4.
 8. **File operations.** No byte-level resume of a copy (a resumed copy copies its interrupted item again whole), no Compress with Password (it needs AES: a crypto crate or the system's 7z; shown disabled) or with options. Owner: file-ops. Rows A1, A3, D5, D7.
-9. **Window chrome on Linux.** Minimize All only by ⌥-click on BK's minimize light (no Window menu item, and Malaysia has no minimize), no tiling menu on the green light, no ⌘-drag of a background window; BK's Linux tab bar does not reorder or move tabs; the text caret is the text colour (sweep C14, deferred: Freya 0.5.4's `Input`). Owner: chrome. Rows B1, B2, B4.
+9. **Window chrome on Linux.** Minimize All only by ⌥-click on BK's minimize light (no Window menu item, and Malaysia has no minimize), no tiling menu on the green light, no ⌘-drag of a background window; BK's Linux tab bar does not reorder or move tabs; the caret of the inline rename editor is the text colour, where Finder's is the accent (sweep C14; BK's `FieldEditor`). Owner: chrome. Rows B1, B2, B4.
 
 The sweep's bug log (Inputs) lists the rest, with owners; the rows it contradicts cite it.
 
@@ -268,7 +268,7 @@ Trigger column: domain `com.apple.finder` unless noted; most need `killall Finde
 | Slow animations | `FXEnableSlowAnimation -bool true` | Slow-motion Finder animations (debug). 27: bin. | bin (undocumented) | BK debug flag. | **missing**. | chrome |
 | Show all extensions | `NSGlobalDomain AppleShowAllExtensions -bool true` | Shows extensions even for "Hide extension" files. 27: bin + cache; Settings ▸ Advanced. | mths; mdc; Settings page | Linux has no hide-extension flag (LI §10), so names always show extensions. | **done on macOS**: Settings ▸ Advanced «Mostrar extensiones…» (`show_all_extensions`): off, a file with `NSURLHasHiddenExtensionKey` shows its name without the extension and rename edits it without one; on, every extension shows (`platform::show_all_extensions`, `hides_extension`). Linux: drawn disabled, because Linux has no hide-extension flag and every name shows its extension (`EXTENSIONS_HIDE`). | file-ops |
 | Resize animation speed | `NSGlobalDomain NSWindowResizeTime -float 0.001` | Speed of Cocoa sheet/resize animations. 27: cache (AppKit), not in Finder. | mths | BK animation durations. | **missing** (BK; low value). | chrome |
-| Sidebar size | `NSGlobalDomain NSTableViewDefaultSizeMode -int 1\|2\|3` | Small/medium/large sidebar rows and icons (System Settings ▸ Appearance). 27: cache. | mths; mdc | Fushi setting (no GTK equivalent). | **missing**: sidebar fixed. | chrome |
+| Sidebar size | `NSGlobalDomain NSTableViewDefaultSizeMode -int 1\|2\|3` | Small/medium/large sidebar rows and icons (System Settings ▸ Appearance). 27: cache. | mths; mdc | The desktop's `sidebar_icon_size` (BK's appearance settings). | **partial**: rows, text and symbols follow it, 24, 32 and 40 pt rows (BK's `SIDEBAR_ROW_HEIGHTS`); the title starts at 46 pt at every size, where macOS moves it to 42 and 48 ([BK's control metrics](https://github.com/ES-MRT/barrierkit/blob/main/docs/research/macos-control-metrics.md#sidebar-and-window-macos-27)). | chrome |
 | No .DS_Store on network | `com.apple.desktopservices DSDontWriteNetworkStores -bool true` | Stops reading/writing `.DS_Store` on SMB shares. 27: cache. | Apple https://support.apple.com/en-us/102064 (HT208209); mths | Fushi never writes into folders; view state lives in Fushi storage. | **done** by design. | views |
 | No .DS_Store on USB | `com.apple.desktopservices DSDontWriteUSBStores -bool true` | Same on USB volumes. 27: name absent from the shared cache, likely no effect (not verified). | mths | As above. | **done** by design. | views |
 | Quick Look text selection | `QLEnableTextSelection -bool true` | Made text selectable in Quick Look. 27: absent from Finder and the shared cache, gone; text selection appears standard now (not verified). | Community (old mths versions) | Same in Fushi. | **missing**: a text preview is a plain BK `Text` label (`quick_look.rs`), which takes no selection. | views |
@@ -443,7 +443,7 @@ Finder resources (read only, this Mac, macOS 27.2.1):
 | Overflow «»» menu | Narrow the window | Items that do not fit leave from the right into a «»» menu, one capsule part at a time. | [TB] ("More Toolbar Items"); session notes `finder-narrow-toolbar.md` | Same in Fushi | **partial**: BK `Titlebar` more-items menu; `toolbar.rs` `menu_form` (commit 3221ac5; Back/Forward leaves last since c0bc878, BK 8ce251e8; the View control collapses to its pop-up since bc8f5dd, BK c0726df1); each item leaves within about 10 pt of Finder's widths once Finder's third-party Keka item is taken off (BK 0d426f41, measured 2026-11-30); without Keka, Action and Edit Tags leave together, as Finder's rule gives when Action alone frees less than the «»» button takes | chrome |
 | Back/Forward history menu | Press and hold (or ⌃-click) Back or Forward | Lists the folders before or after this one; choose one to jump. | `LocalizableMerged.strings` TL_HELP_BACK «Mostrar las carpetas visualizadas previamente»; menu itself not measured | Same in Fushi | **done**: a long press or secondary click on Back or Forward lists the folders behind or ahead, each a jump (0320366, BK `IconButton::menu`, `toolbar.rs` `history_menu`); not driven on screen (AX cannot open it) | chrome |
 | Group button with ⌥ | Hold ⌥ and click the Group button | Shows the sort menu (Sort Groups By / Sort By) instead of Group By. | `LocalizableMerged.strings` TL_HELP_ARNG «(mantener presionada la tecla Opción para cambiar el orden)» | Same in Fushi | **done**: with ⌥ held (Alt on Linux) the Group button opens View ▸ Sort By's rows (f9e9fda, BK ac5bcf18 `MenuButton::alternate_items`) | chrome |
-| Search field | Click the magnifier; ⌘F | The circle grows into a field. | [finder-window.md](../finder-window.md), toolbar item 8 | Same in Fushi | **partial**: it grows open (commit 7e6ee9a; BK c0726df1) and its caret sits before the placeholder, as Finder's (sweep C7 rechecked), but the caret is the text colour where Finder's is the accent (C14, deferred: Freya 0.5.4's `Input`); what it finds is Part D's | chrome |
+| Search field | Click the magnifier; ⌘F | The circle grows into a field. | [finder-window.md](../finder-window.md), toolbar item 8 | Same in Fushi | **partial**: it grows open (commit 7e6ee9a; BK c0726df1) and its caret sits before the placeholder, as Finder's (sweep C7 rechecked), and its caret is the accent, 2 pt wide, as Finder's (C14); what it finds is Part D's | chrome |
 
 ### B4. Window, tabs, desktop
 
