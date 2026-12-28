@@ -5,9 +5,13 @@ use std::collections::HashMap;
 use std::io;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+use crate::localize::tr;
+use crate::platform::gvfs;
 
 const GOA: &str = "org.gnome.OnlineAccounts";
 const GOA_PATH: &str = "/org/gnome/OnlineAccounts";
@@ -49,16 +53,29 @@ pub fn mount() {
 
 /// Mounts the account whose files are at `uri`, or finds it mounted; false when no account is. It mounts the volume GVfs
 /// makes of each account, whose id is that URI: only this way GVfs asks the account for its password, where
-/// `gio mount URI` asks the person (GVfs `monitor/goa/goavolume.c`).
+/// `gio mount URI` asks the person (GVfs `monitor/goa/goavolume.c`). GVfs refuses a second mount while one runs, such as
+/// the one a new window starts: it waits for that one's end.
 pub fn mount_one(uri: &str) -> io::Result<bool> {
-    let output = gio(&["mount", "-d", uri])?;
-    let message = String::from_utf8_lossy(&output.stderr);
-    match output.status.success() {
-        true => Ok(true),
-        false if message.contains("No volume for given ID") => Ok(false),
-        false => Err(io::Error::other(
-            message.trim().trim_start_matches("gio: ").to_owned(),
-        )),
+    loop {
+        let output = gio(&["mount", "-d", uri])?;
+        let message = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() {
+            return Ok(true);
+        }
+        if message.contains("No volume for given ID") {
+            return Ok(false);
+        }
+        if message.contains("already pending") {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        // GVfs knows the account, and it is not one to mount: its password expired.
+        return match Connection::session().and_then(|bus| offered(&bus)) {
+            Ok(offered) if !offered.iter().any(|known| known == uri) => {
+                Err(io::Error::other(tr!("account-expired")))
+            }
+            _ => Err(gvfs::copy_error(&message)),
+        };
     }
 }
 

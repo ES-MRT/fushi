@@ -751,6 +751,7 @@ connect-name = Nombre:
 connect-domain = Dominio:
 connect-password = Contraseña:
 connect-failed = Hubo un problema al conectarse al servidor “{ $server }”.
+account-expired = La cuenta necesita que inicies sesión de nuevo en los ajustes del sistema.
 cancel-button = Cancelar
 folder-not-found = No se encuentra la carpeta “{ $name }”.
 # File ▸ Eject with a volume shown (Finder N57), and a disk in use (NE31).

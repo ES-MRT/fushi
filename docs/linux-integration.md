@@ -825,6 +825,8 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
    whose password expired (`AttentionNeeded`); this last one mounts again when
    the password is right. One ejected stays so until Fushi starts again.
    Accounts are added in the system's settings.
+   An account opened while it is still mounting waits for that mount, and one
+   whose password expired says to sign in again (`accounts::mount_one`).
 
    | Service | Works | Does not |
    |---|---|---|
