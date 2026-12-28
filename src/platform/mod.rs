@@ -166,6 +166,8 @@ pub enum Show {
     Items,
     /// Open Get Info for each item.
     ItemProperties,
+    /// Connect to each server or cloud account, whose URI is the path, and open it.
+    Servers,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +182,17 @@ pub struct ShowRequest {
 const ITEMS: &str = "x-fushi-show-items:";
 const ITEM_PROPERTIES: &str = "x-fushi-show-item-properties:";
 
+// The addresses `fushi URI` connects to: those of GNOME Online Accounts' files and of Connect to Server.
+const SERVERS: [&str; 7] = [
+    "onedrive://",
+    "davs://",
+    "dav://",
+    "smb://",
+    "sftp://",
+    "ftp://",
+    "ftps://",
+];
+
 impl ShowRequest {
     /// The request as the URIs `Instance::open` takes: one per folder, or one holding every item (space-separated
     /// file URIs, which escape spaces), so the items keep sharing one window.
@@ -187,6 +200,9 @@ impl ShowRequest {
         let uris = self.paths.iter().map(|path| bk::portal::file_uri(path));
         match self.show {
             Show::Folders => uris.collect(),
+            Show::Servers => (self.paths.iter())
+                .map(|uri| uri.to_string_lossy().into_owned())
+                .collect(),
             Show::Items => vec![format!("{ITEMS}{}", uris.collect::<Vec<_>>().join(" "))],
             Show::ItemProperties => vec![format!(
                 "{ITEM_PROPERTIES}{}",
@@ -200,6 +216,11 @@ impl ShowRequest {
         let (show, paths) = match url {
             bk::prelude::OpenedUrl::File(path) if path.is_dir() => (Show::Folders, vec![path]),
             bk::prelude::OpenedUrl::File(path) => (Show::Items, vec![path]),
+            bk::prelude::OpenedUrl::Other(uri)
+                if SERVERS.iter().any(|kind| uri.starts_with(kind)) =>
+            {
+                (Show::Servers, vec![PathBuf::from(uri)])
+            }
             bk::prelude::OpenedUrl::Other(text) => {
                 let (show, uris) = [
                     (Show::Items, ITEMS),
@@ -249,6 +270,9 @@ mod tests {
         assert_eq!(folders.uris(), ["file:///tmp/a%20b.txt", "file:///tmp/c"]);
         let folder = ShowRequest::from_opened(OpenedUrl::File(std::env::temp_dir())).unwrap();
         assert_eq!(folder.show, Show::Folders);
+        let cloud = "davs://ana@example.org/remote.php/webdav".to_owned();
+        let server = ShowRequest::from_opened(OpenedUrl::Other(cloud.clone())).unwrap();
+        assert_eq!((server.show, server.uris()), (Show::Servers, vec![cloud]));
         assert_eq!(
             ShowRequest::from_opened(OpenedUrl::Other("mailto:ana@example.org".into())),
             None

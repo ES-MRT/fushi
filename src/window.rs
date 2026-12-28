@@ -106,6 +106,7 @@ fn requested() -> Option<Open> {
                 let together = (request.paths.iter()).all(|path| path.parent() == Some(&folder));
                 together.then(|| Open::at(Location::Local(folder), request.paths))
             }
+            Show::Servers => Open::server(request.paths.first()?),
             Show::ItemProperties => None,
         }
     })
@@ -124,6 +125,8 @@ pub struct Open {
     pub smart_folder: bool,
     /// Find… with no window in front: the search field open.
     pub searching: bool,
+    /// The URI of a server or cloud account the window connects to, then opens.
+    pub server: Option<String>,
     /// The desktop, on `~/Desktop`: no window chrome, Finder's desktop grid and look (docs/desktop.md).
     pub desktop: bool,
     /// Where the window is now. BK fronts the window whose value equals the wanted one, so a window that has moved to
@@ -139,8 +142,17 @@ impl Open {
             select,
             smart_folder: false,
             searching: false,
+            server: None,
             desktop: false,
         }
+    }
+
+    /// A window on the home folder that connects to `uri` and opens its share.
+    fn server(uri: &Path) -> Option<Self> {
+        Some(Self {
+            server: Some(uri.to_str()?.to_owned()),
+            ..Self::at(Location::Local(home()), Vec::new())
+        })
     }
 }
 
@@ -288,6 +300,7 @@ impl Component for FinderWindow {
         let search = use_state(String::new);
         let smart_start = opened.as_ref().is_some_and(|open| open.smart_folder);
         let search_start = opened.as_ref().is_some_and(|open| open.searching);
+        let server_start = opened.as_ref().and_then(|open| open.server.clone());
         let search_presented = use_state(|| smart_start || search_start);
         // The criteria rows under the scope bar (search.md): their keywords join the typed text.
         let criteria = use_state(|| match smart_start {
@@ -1466,9 +1479,9 @@ impl Component for FinderWindow {
                 ),
             }
         });
-        let connect_shown = use_state(|| false);
+        let connect_shown = use_state(|| server_start.is_some());
         let connect_address = use_state(String::new);
-        let connecting = use_state(|| None::<String>);
+        let connecting = use_state(|| server_start);
         let dismiss = use_dismiss_window();
         let (quick_look_key, quick_look_steps) = quick_look::use_steps();
         let panels_open = panels::use_open_panels();
@@ -1553,6 +1566,21 @@ impl Component for FinderWindow {
                     activated: window_status.read().activated,
                 },
             );
+        });
+        // A share whose account is removed or whose password expired goes with no change in its folder: the window leaves
+        // it as it leaves an ejected volume.
+        let shares = use_hook(|| Rc::new(RefCell::new(Vec::<PathBuf>::new())));
+        use_side_effect(move || {
+            let now: Vec<PathBuf> = (volumes.read().iter())
+                .filter_map(|volume| volume.path.clone())
+                .filter(|path| platform::is_share(path))
+                .collect();
+            let current = files.current();
+            let gone = |share: &PathBuf| !now.contains(share) && current.starts_with(share);
+            if shares.borrow().iter().any(gone) {
+                files.select_in(self::home(), Vec::new());
+            }
+            shares.replace(now);
         });
         // The inspector follows the selection the user changes, or the folder when nothing is selected.
         use_side_effect(move || {
@@ -4979,6 +5007,9 @@ impl Files {
                     open_window.open_value(Open::at(Location::Local(folder), select));
                 }
             }
+            Show::Servers => (request.paths.iter())
+                .filter_map(|uri| Open::server(uri))
+                .for_each(|open| open_window.open_value(open)),
             Show::ItemProperties => request
                 .paths
                 .into_iter()

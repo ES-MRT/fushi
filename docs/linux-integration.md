@@ -817,25 +817,38 @@ in-process ([baloo-searchstore]). Fushi cannot use it without KDE's library.
 7. **Online accounts.** `src/platform/accounts.rs` reads the accounts of GNOME
    Online Accounts on the session bus and mounts the `Uri` of each one that has
    the `org.gnome.OnlineAccounts.Files` interface ([goa-files]) with
-   `gio mount`: OneDrive, Nextcloud and WebDAV. GVfs takes the credentials from
-   the account. They show as step 5 says, OneDrive by that name and with a
-   cloud. Fushi mounts them when a window opens and when an account or its
-   Files switch changes, and unmounts one whose account is removed; one ejected
-   stays so until Fushi starts again. Accounts are added in the system's
-   settings. Google Drive is not among them: GNOME Online Accounts 3.58 turned
-   its files off and GVfs 1.59 deprecated its backend ([goa-news], [gvfs-news]).
-8. **Copies.** A file goes to or from a share with `gio copy`
+   `gio mount -d <Uri>`. That mounts the volume GVfs makes of the account, so
+   GVfs asks the account for the password; `gio mount <Uri>` would ask the
+   person ([gvfs-goa-volume]). They show as step 5 says, OneDrive by that name
+   and with a cloud. Fushi mounts them when a window opens and when an account
+   changes, and unmounts one that is removed, whose Files switch is off, or
+   whose password expired (`AttentionNeeded`); this last one mounts again when
+   the password is right. One ejected stays so until Fushi starts again.
+   Accounts are added in the system's settings.
+
+   | Service | Works | Does not |
+   |---|---|---|
+   | Nextcloud, WebDAV | browse, read, write, move, rename, delete, free space | Trash, modes, tags, links |
+   | OneDrive (not tested with a real account) | browse, read, write, delete | Trash, free space, modes, tags, links; GVfs keeps an upload in memory |
+   | Google Drive | nothing | GNOME Online Accounts 3.58 turned its files off and GVfs 1.59 deprecated its backend ([goa-news], [gvfs-news]) |
+   | iCloud Drive | nothing | Apple gives no public API or WebDAV for it |
+8. **Open from outside.** `fushi <URI>` opens a window that connects to a server
+   or an account and shows its folder: `fushi davs://ana@example.org/remote.php/webdav`,
+   `fushi onedrive://ana@example.org/`. An account's `Uri` property is that URI.
+   It takes the schemes in `SERVERS` (`src/platform/mod.rs`). The share's folder
+   under `$XDG_RUNTIME_DIR/gvfs/` works too, once it is mounted.
+9. **Copies.** A file goes to or from a share with `gio copy`
    (`platform::copy_on_share`), never through the FUSE dir: there GVfs sends the
    file after `close` and tells nobody when that fails ([gvfsd-fuse-c]). After
    any copy Fushi compares the sizes, as a server that goes away midway reads as
    the end of the file; a move deletes the source only then. New files (ZIP,
    rotated pictures) are made on this disk and copied there whole
    (`ops::make_item`).
-9. **Delete.** A share has no Trash, so Move to Trash asks and deletes for
-   good, as Finder does on a server. Replace deletes the old item once the new
-   one has its name. The share's own folder is never moved, renamed or deleted
-   (`ops::is_mount_point`): deleting it would empty the account.
-10. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
+10. **Delete.** A share has no Trash, so Move to Trash asks and deletes for
+    good, as Finder does on a server. Replace deletes the old item once the new
+    one has its name. The share's own folder is never moved, renamed or deleted
+    (`ops::is_mount_point`): deleting it would empty the account.
+11. **macOS.** The test platform hands the URI to `open`, so Finder's own sheet
     asks and mounts.
 
 **Not yet.** A keyring for passwords; the URI's path inside the share (the
@@ -1319,6 +1332,7 @@ folder, on a private bus that is Fushi's system bus.
 [gtk-settings]: https://docs.gtk.org/gtk4/property.Settings.gtk-icon-theme-name.html
 [gvfsd-fuse]: https://man.archlinux.org/man/gvfsd-fuse.1
 [gvfsd-fuse-c]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/client/gvfsfusedaemon.c
+[gvfs-goa-volume]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/monitor/goa/goavolume.c
 [goa-files]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/data/dbus-interfaces.xml
 [goa-news]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/NEWS
 [gvfs-news]: https://gitlab.gnome.org/GNOME/gvfs/-/blob/1.62.0/NEWS

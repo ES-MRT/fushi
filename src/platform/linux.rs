@@ -2012,6 +2012,17 @@ pub fn connect(
     ask: &mut dyn FnMut(Ask) -> Option<String>,
 ) -> io::Result<Option<PathBuf>> {
     let before = gvfs_shares();
+    // GVfs adds the folder once the mount is done; give the FUSE dir a moment to list it.
+    let opened = || {
+        (0..20).find_map(|tried| {
+            std::thread::sleep(Duration::from_millis(100 * u64::from(tried > 0)));
+            let share = gvfs::share_for(uri, &before, &gvfs_shares())?;
+            Some(gvfs_root().join(share))
+        })
+    };
+    if accounts::mount_one(uri)? {
+        return opened().map(Some).ok_or(io::ErrorKind::TimedOut.into());
+    }
     let mut child = Command::new("gio")
         .args(["mount", "--", uri])
         // gio's own prompts (User, Domain, Password, Choice) are what `gvfs::waiting_for` reads.
@@ -2064,12 +2075,8 @@ pub fn connect(
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     let mounted = child.wait()?.success() || errors.contains("already mounted");
-    // GVfs adds the folder once the mount is done; give the FUSE dir a moment to list it, but not after a failure.
-    for _ in 0..20 * usize::from(mounted) {
-        if let Some(share) = gvfs::share_for(uri, &before, &gvfs_shares()) {
-            return Ok(Some(gvfs_root().join(share)));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if mounted && let Some(share) = opened() {
+        return Ok(Some(share));
     }
     Err(io::Error::other(
         errors.trim().trim_start_matches("gio: ").to_owned(),
