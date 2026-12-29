@@ -126,7 +126,7 @@ Captures: `01` (initial), `02` (blue tag and a symbol), `03` (after an emoji).
 **A classic custom icon blocks a symbol.** Choosing a symbol or emoji on a folder with a pasted image icon opens a 304 × 258 critical alert (capture `05`):
 
 - text `AL15`: «Para mostrar el emoji o símbolo seleccionado, primero debes eliminar el ícono actual. Esta acción no se puede deshacer.»;
-- buttons `AL15.1` «Eliminar y personalizar» (destructive, red) and `AL15.2` «Mantener ícono actual» (the default).
+- buttons `AL15.1` «Eliminar y personalizar» (destructive, red, on top) and `AL15.2` «Mantener ícono actual» (gray, with the focus ring). Its keys were not pressed in Finder; by `NSAlert`'s rule for a destructive first button neither is the default, so Return presses nothing and Space presses `AL15.2` (BK's `macos-control-metrics.md`, "Alerts", keys of `NSAlert` on macOS 27.3).
 
 «Eliminar y personalizar» deletes the folder's `Icon\r` file and writes the symbol.
 
