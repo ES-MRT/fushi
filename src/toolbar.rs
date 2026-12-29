@@ -167,11 +167,7 @@ pub fn toolbar(
         .toolbar(
             ToolbarItem::new(
                 ToolbarItemPlacement::PrimaryAction,
-                ViewControl {
-                    mode,
-                    on_action: on_action.clone(),
-                    disabled: chosen.page,
-                },
+                view_control(mode, on_action.clone()).disabled(chosen.page),
             )
             .collapsed(
                 ToolGroup::new()
@@ -465,39 +461,15 @@ fn view_index(mode: ViewMode) -> usize {
         .unwrap_or_default()
 }
 
-#[derive(PartialEq)]
-struct ViewControl {
-    mode: ViewMode,
-    on_action: Callback<String, ()>,
-    disabled: bool,
-}
-
-impl Component for ViewControl {
-    fn render(&self) -> impl IntoElement {
-        let shown = use_reactive(&view_index(self.mode));
-        let mut selection = use_state(|| *shown.peek());
-        // The segment the mode last set, so only the user's pick differs: against the mode itself, a stale pick undoes a menu command that lands before these effects run.
-        let mut synced = use_state(|| *shown.peek());
-        let on_action = self.on_action.clone();
-        use_side_effect(move || {
-            let chosen = *selection.read();
-            if chosen != *synced.peek() {
-                synced.set(chosen);
-                on_action.call(VIEWS[chosen].1.id.to_string());
-            }
-        });
-        use_side_effect(move || {
-            synced.set_if_modified(*shown.read());
-            selection.set_if_modified(*shown.read());
-        });
-        VIEWS
-            .iter()
-            .fold(
-                SegmentedControl::new(tr!("view"), selection),
-                |control, (_, action, symbol)| control.segment_image(*symbol, action.title()),
-            )
-            .disabled(self.disabled)
-    }
+fn view_control(mode: ViewMode, on_action: Callback<String, ()>) -> SegmentedControl {
+    let selection = Binding::new(
+        move || view_index(mode),
+        move |chosen: usize| on_action.call(VIEWS[chosen].1.id.to_string()),
+    );
+    VIEWS.iter().fold(
+        SegmentedControl::new(tr!("view"), selection),
+        |control, (_, action, symbol)| control.segment_image(*symbol, action.title()),
+    )
 }
 
 fn view_menu(mode: ViewMode, on_action: Callback<String, ()>) -> MenuButton {

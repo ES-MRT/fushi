@@ -24,20 +24,20 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
         .window("Fushi", move || FinderWindow(Some(open.clone())))
         .options(|window| window.window_style(WindowStyle::HiddenTitleBar));
     // Before the app runs, its settings live in memory only: this window is a first run.
-    // Wide enough for the toolbar's four view segments: the walk below then also runs their mirror of the view mode.
+    // Wide enough for the toolbar's four view segments, which follow each view command of the walk below.
     let mut window = TestWindow::new(app, Size2D::new(1100.0, 436.0));
-    let path = tr!("path").to_string();
-    let path_bar = |window: &TestWindow| {
+    let shows = |window: &TestWindow, role, label: &str| {
         window
             .runner
             .find(|_, element| {
                 let node = &element.accessibility().builder;
-                (node.role() == AccessibilityRole::Navigation
-                    && node.label() == Some(path.as_str()))
-                .then_some(())
+                (node.role() == role && node.label() == Some(label)).then_some(())
             })
             .is_some()
     };
+    assert!(shows(&window, AccessibilityRole::TabList, tr!("view")));
+    let path = tr!("path").to_string();
+    let path_bar = |window: &TestWindow| shows(window, AccessibilityRole::Navigation, &path);
     assert!(!path_bar(&window));
     window.perform(TOGGLE_PATH_BAR.id);
     assert!(path_bar(&window));
