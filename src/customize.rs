@@ -373,7 +373,7 @@ impl Component for CustomizeFolder {
             )
             .alert(alert_shown, move || {
                 let (apply, folder, names) = (apply.clone(), folder.clone(), names.clone());
-                Alert::new(tr!("remove-icon-to-customize"), "")
+                crate::window::wide(Alert::new(tr!("remove-icon-to-customize"), ""))
                     .critical()
                     .confirm(tr!("remove-and-customize"), move |_| {
                         if platform::set_custom_icon(&folder, None).is_ok() {

@@ -862,8 +862,8 @@ pub fn tag_dot(color: Option<TagColor>, diameter: f32) -> Image {
         Some(color) => Image::data(
             format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="{radius}" fill="{}" stroke="{}" stroke-width="1"/></svg>"#,
-                bk::color_picker::hex(color.rgba()),
-                bk::color_picker::hex(color.rim()),
+                color.rgba().to_hex(),
+                color.rim().to_hex(),
             )
             .into_bytes(),
         ),
@@ -1611,7 +1611,7 @@ fn mode_titles() -> [&'static str; 4] {
 }
 
 /// A Visualización row: its label, then its control, as in Finder's View Options; a disabled row dims its label too.
-fn labeled(label: &'static str, enabled: bool, control: impl IntoElement) -> Rect {
+fn labeled(label: &'static str, enabled: bool, control: impl IntoElement + 'static) -> Rect {
     row(
         30.0,
         20.0,

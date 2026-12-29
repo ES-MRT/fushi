@@ -37,6 +37,8 @@ const GENERIC_GAP: f32 = 22.0;
 // Finder's text sits 10 pt above the icon's middle.
 const GENERIC_TEXT_RAISE: Gaps = Gaps::new(0.0, 0.0, 20.0, 0.0);
 const TEXT_BYTES: u64 = 256 * 1024;
+// Finder's Back/Forward capsule in a Quick Look bar (docs/finder-behavior/quick-look.md, "Title bar").
+const ARROWS_WIDTH: f32 = 60.0;
 // The close and full-screen buttons' gap, and the content's corner: the window's 20 pt less the inset (quick-look.md).
 const BUTTON_GAP: f32 = 6.0;
 const CONTENT_RADIUS: f32 = 15.0;
@@ -383,7 +385,16 @@ impl Component for QuickLookPanel {
             true => bar
                 .toolbar(bar_item(
                     ToolbarItemPlacement::Navigation,
-                    ToolGroup::new().children(arrows(index, count, *sheet.read(), go)),
+                    ToolGroup::new()
+                        .navigation()
+                        .style(|style: ToolGroupStyle| ToolGroupStyle {
+                            item_size: (
+                                crate::toolbar::slot_width(&style, ARROWS_WIDTH, 2),
+                                style.item_size.1,
+                            ),
+                            ..style
+                        })
+                        .children(arrows(index, count, *sheet.read(), go)),
                 ))
                 .toolbar(bar_item(
                     ToolbarItemPlacement::Navigation,

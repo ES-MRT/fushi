@@ -1839,7 +1839,10 @@ impl Component for FinderWindow {
                     };
                     sorted.set(views::sort_for(id));
                 }
-                _ if id == TOGGLE_SIDEBAR.id => sidebar_shown.toggle(),
+                // The split view slides its sidebar only inside an animation.
+                _ if id == TOGGLE_SIDEBAR.id => {
+                    with_animation(Animation::default(), || sidebar_shown.toggle())
+                }
                 _ if id == TOGGLE_PREVIEW.id => match *mode.peek() {
                     ViewMode::Gallery => {
                         let mut view_settings = view_settings;
@@ -1854,7 +1857,9 @@ impl Component for FinderWindow {
                 },
                 _ if id == TOGGLE_PATH_BAR.id => path_bar_shown.toggle(),
                 _ if id == TOGGLE_STATUS_BAR.id => status_bar_shown.toggle(),
-                _ if id == TOGGLE_TOOLBAR.id => toolbar_shown.toggle(),
+                _ if id == TOGGLE_TOOLBAR.id => {
+                    with_animation(Animation::default(), || toolbar_shown.toggle())
+                }
                 // The desktop has no search field, so Finder searches in a window of its own.
                 _ if desktop && [SEARCH.id, SEARCH_BY_NAME.id].contains(&id) => open_window
                     .open_value(Open {
@@ -3492,11 +3497,19 @@ pub fn warning(
     message: impl Into<Cow<'static, str>>,
 ) -> Alert {
     // Finder's badge art is 28 pt of the 32 pt badge.
-    Alert::new(title, message).critical().icon(
+    wide(Alert::new(title, message)).critical().icon(
         rect()
             .padding(Gaps::new_all(2.0))
             .child(Image::data(APP_ICON).size(28.0)),
     )
+}
+
+/// Finder's alerts grow to 304 pt before their texts wrap (item-flows.md, "Invalid names"); BK's stop at `NSAlert`'s 260.
+pub fn wide(alert: Alert) -> Alert {
+    alert.style(|style| AlertStyle {
+        max_width: 304.0,
+        ..style
+    })
 }
 
 /// The app's choice of ⇧⌘., as Finder's `AppleShowAllFiles`: one for every window.
@@ -4498,7 +4511,8 @@ impl Files {
                 scope,
                 name,
                 to_sidebar,
-            } => Alert::new(tr!("save-search-title"), "")
+            } => wide(Alert::new(tr!("save-search-title"), ""))
+                // Wide for its 260 pt name field.
                 .accessory_view(
                     VStack::new()
                         .spacing(8.0)

@@ -49,7 +49,7 @@ pub struct Chosen {
 }
 
 // The slot that makes a group of `count` items `width` wide, separators included.
-fn slot_width(style: &ToolGroupStyle, width: f32, count: usize) -> f32 {
+pub fn slot_width(style: &ToolGroupStyle, width: f32, count: usize) -> f32 {
     let count = count as f32;
     let separators = if style.separator.is_some() {
         count - 1.0

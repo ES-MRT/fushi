@@ -34,15 +34,15 @@ macOS 27.2.1 (26B131), es-419. Statuses are judged from the committed code of Fu
 
 ## Counts
 
-Counted on 2026-12-14 from the status word that opens each row's «Fushi today» cell. A row without one counts as omit when it says so, else as other: the Fushi-only Sidebar ▸ Trash row (part A).
+Counted on 2026-12-28 from the status word that opens each row's «Fushi today» cell. A row without one counts as omit when it says so, else as other: the Fushi-only Sidebar ▸ Trash row (part A).
 
 | Part | Rows | done | partial | missing | omit | other |
 |---|---|---|---|---|---|---|
-| A. Menus, shortcuts, `defaults`, Settings | 188 | 132 | 27 | 14 | 14 | 1 |
-| B. Pointer, drags, window chrome | 91 | 51 | 28 | 9 | 3 | 0 |
+| A. Menus, shortcuts, `defaults`, Settings | 188 | 133 | 28 | 13 | 13 | 1 |
+| B. Pointer, drags, window chrome | 91 | 52 | 27 | 9 | 3 | 0 |
 | C. Views, view options, panels | 98 | 55 | 39 | 3 | 1 | 0 |
 | D. Search, tags, services, archives, servers, file operations | 99 | 43 | 38 | 9 | 9 | 0 |
-| All parts (rows that two parts share count twice) | 476 | 281 | 132 | 35 | 27 | 1 |
+| All parts (rows that two parts share count twice) | 476 | 283 | 132 | 34 | 26 | 1 |
 
 ## Top missing by user impact
 
@@ -56,7 +56,7 @@ Ranked by how often a Finder user meets the gap. Each lists only what is still m
 6. **Drag and drop's last pieces.** No app in a window takes a drop, file promises (Photos, Mail) are not received, spring-loading has no blink or setting. Owners: views, chrome, Linux. Rows B2, B4.
 7. **Toolbar and title bar.** Items do not move by ⌘-drag outside the palette, and no file or app can be ⌘-dragged onto the bar. Owners: toolbar, chrome. Rows A3, B3, B4.
 8. **File operations.** No byte-level resume of a copy (a resumed copy copies its interrupted item again whole), no Compress with Password (it needs AES: a crypto crate or the system's 7z; shown disabled) or with options. Owner: file-ops. Rows A1, A3, D5, D7.
-9. **Window chrome on Linux.** Minimize All only by ⌥-click on BK's minimize light (no Window menu item, and Malaysia has no minimize), no tiling menu on the green light, no ⌘-drag of a background window; BK's Linux tab bar does not reorder or move tabs; the caret of the inline rename editor is the text colour, where Finder's is the accent (sweep C14; BK's `FieldEditor`). Owner: chrome. Rows B1, B2, B4.
+9. **Window chrome on Linux.** Minimize All only by ⌥-click on BK's minimize light (no Window menu item, and Malaysia has no minimize), no tiling menu on the green light, no ⌘-drag of a background window; BK's Linux tab bar does not reorder or move tabs. Owner: chrome. Rows B1, B2, B4.
 
 The sweep's bug log (Inputs) lists the rest, with owners; the rows it contradicts cite it.
 
@@ -268,7 +268,7 @@ Trigger column: domain `com.apple.finder` unless noted; most need `killall Finde
 | Slow animations | `FXEnableSlowAnimation -bool true` | Slow-motion Finder animations (debug). 27: bin. | bin (undocumented) | BK debug flag. | **missing**. | chrome |
 | Show all extensions | `NSGlobalDomain AppleShowAllExtensions -bool true` | Shows extensions even for "Hide extension" files. 27: bin + cache; Settings ▸ Advanced. | mths; mdc; Settings page | Linux has no hide-extension flag (LI §10), so names always show extensions. | **done on macOS**: Settings ▸ Advanced «Mostrar extensiones…» (`show_all_extensions`): off, a file with `NSURLHasHiddenExtensionKey` shows its name without the extension and rename edits it without one; on, every extension shows (`platform::show_all_extensions`, `hides_extension`). Linux: drawn disabled, because Linux has no hide-extension flag and every name shows its extension (`EXTENSIONS_HIDE`). | file-ops |
 | Resize animation speed | `NSGlobalDomain NSWindowResizeTime -float 0.001` | Speed of Cocoa sheet/resize animations. 27: cache (AppKit), not in Finder. | mths | BK animation durations. | **missing** (BK; low value). | chrome |
-| Sidebar size | `NSGlobalDomain NSTableViewDefaultSizeMode -int 1\|2\|3` | Small/medium/large sidebar rows and icons (System Settings ▸ Appearance). 27: cache. | mths; mdc | The desktop's `sidebar_icon_size` (BK's appearance settings). | **partial**: rows, text and symbols follow it, 24, 32 and 40 pt rows (BK's `SIDEBAR_ROW_HEIGHTS`); the title starts at 46 pt at every size, where macOS moves it to 42 and 48 ([BK's control metrics](https://github.com/ES-MRT/barrierkit/blob/main/docs/research/macos-control-metrics.md#sidebar-and-window-macos-27)). | chrome |
+| Sidebar size | `NSGlobalDomain NSTableViewDefaultSizeMode -int 1\|2\|3` | Small/medium/large sidebar rows and icons (System Settings ▸ Appearance). 27: cache. | mths; mdc | The desktop's `sidebar_icon_size` (BK's appearance settings). | **done**: rows, text and symbols follow it, 24, 32 and 40 pt rows (BK's `SIDEBAR_ROW_HEIGHTS`); the title starts at 42, 46 and 48 pt, as on macOS ([BK's control metrics](https://github.com/ES-MRT/barrierkit/blob/main/docs/research/macos-control-metrics.md#sidebar-and-window-macos-27)). | chrome |
 | No .DS_Store on network | `com.apple.desktopservices DSDontWriteNetworkStores -bool true` | Stops reading/writing `.DS_Store` on SMB shares. 27: cache. | Apple https://support.apple.com/en-us/102064 (HT208209); mths | Fushi never writes into folders; view state lives in Fushi storage. | **done** by design. | views |
 | No .DS_Store on USB | `com.apple.desktopservices DSDontWriteUSBStores -bool true` | Same on USB volumes. 27: name absent from the shared cache, likely no effect (not verified). | mths | As above. | **done** by design. | views |
 | Quick Look text selection | `QLEnableTextSelection -bool true` | Made text selectable in Quick Look. 27: absent from Finder and the shared cache, gone; text selection appears standard now (not verified). | Community (old mths versions) | Same in Fushi. | **missing**: a text preview is a plain BK `Text` label (`quick_look.rs`), which takes no selection. | views |

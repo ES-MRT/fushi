@@ -35,12 +35,12 @@ Times are from the trigger (the AX call); "one frame" means the next frame alrea
 
 | Interaction | What changes | Motion | Curve and duration | BarrierKit today |
 |---|---|---|---|---|
-| Search circle → field (§1) | field width; neighbors pushed | spring | ω0 23.4, ζ 0.81 = `Spring(268 ms, bounce 0.19)`; settled ≈ 200 ms | critically damped `Spring(240 ms)`: change the damping |
-| Search field → circle (§1) | field width | spring | ω0 24.7, ζ 0.85 = `Spring(255 ms, bounce 0.15)`; settled ≈ 220 ms | critically damped `Spring(170 ms)`: too fast |
+| Search circle → field (§1) | field width; neighbors pushed | spring | ω0 23.4, ζ 0.81 = `Spring(268 ms, bounce 0.19)`; settled ≈ 200 ms | `Spring(268 ms, bounce 0.19)`: matches |
+| Search field → circle (§1) | field width | spring | ω0 24.7, ζ 0.85 = `Spring(255 ms, bounce 0.15)`; settled ≈ 220 ms | `Spring(255 ms, bounce 0.15)`: matches |
 | View control segmented ↔ pop-up during the morph (§1) | representation | one frame, mid-morph (59 ms open, ≈ 103 ms close) | — | — |
 | Search placeholder, leading magnifier (§1) | ink | appear and vanish in one frame | — | — |
-| Search trailing magnifier (§1) | opacity | fade out on open, fade in on close | ≈ 160–190 ms, t50 111 / 150 ms | missing |
-| Search focus ring, active window (§1) | opacity | fades in after the morph | ease-out (0, 0, 0.58, 1), 193 ms from ≈ 210 ms | drawn at once |
+| Search trailing magnifier (§1) | opacity | fade out on open, fade in on close | ≈ 160–190 ms, t50 111 / 150 ms | fades both ways on a glyph spring |
+| Search focus ring, active window (§1) | opacity | fades in after the morph | ease-out (0, 0, 0.58, 1), 193 ms from ≈ 210 ms | `TOOLBAR_SEARCH_RING_MS` 193 with `ease_out_appkit` after the morph: matches |
 | Toolbar pressed look under `AXPress` (§2) | fill +20 levels, glyph white | one frame on and off | — | matches the **hovered** veil |
 | Share, Edit Tags, Back enabling (§2) | ink | one frame | — | matches |
 | Edit Tags popover (§2) | scale and opacity from the arrow tip | spring, 1.3 % overshoot | ω0 20.1, ζ 0.81 = `Spring(312 ms, bounce 0.19)`; settled ≈ 455 ms | none on Linux |
@@ -51,8 +51,8 @@ Times are from the trigger (the AX call); "one frame" means the next frame alrea
 | Toolbar capsules gaining or losing a member (§5) | glass edge | spring | ω0 29–33, ζ 0.77–0.88 = `Spring(188–214 ms, bounce 0.12–0.23)` | no token |
 | Items entering or leaving the overflow menu (§5) | items, neighbors | one frame | — | — |
 | Sidebar selection (§6) | highlight | one frame, with the content | — | — |
-| Sidebar section expand and collapse (§6) | rows | slide, both ways | ease-out (0, 0, 0.58, 1), 200 ms | `outline-expand` matches; `SidebarSection` (248 ms, 90° turn) and the instant collapse do not |
-| Sidebar chevron (§6) | glyph | flips, no rotation | — | turns 90° |
+| Sidebar section expand and collapse (§6) | rows | slide, both ways | ease-out (0, 0, 0.58, 1), 200 ms | `SidebarSection` and `OutlineView` slide both ways on `outline-expand` with `ease_out_appkit`: matches |
+| Sidebar chevron (§6) | glyph | flips, no rotation | — | matches |
 | Icon selection (§7) | square and label pill | one frame | — | — |
 | Rename editor (§7) | editor, caret | editor one frame; caret fades in | caret ≈ 230 ms; blink ≈ 1 s | — |
 | Window active ↔ inactive (§8) | inks, accent | one frame, 144–217 ms | — | matches |
@@ -148,11 +148,11 @@ At 800 pt the open field still takes 242 pt, so every item but Back/Forward goes
 
 ### Compared with BarrierKit
 
-BarrierKit's `ToolbarSearch` (`crates/bk/src/compact.rs`) animates one progress value on a critically damped `Spring` of `TOOLBAR_SEARCH_EXPAND_MS` 240 ms and `TOOLBAR_SEARCH_COLLAPSE_MS` 170 ms, fitted at 60 fps on the visible leading edge.
+BarrierKit's `ToolbarSearch` (`crates/bk/src/compact.rs`) animates the width on an underdamped `Spring`: `TOOLBAR_SEARCH_EXPAND_MS` 268 ms with bounce 0.19, `TOOLBAR_SEARCH_COLLAPSE_MS` 255 ms with bounce 0.15.
 
-1. **Damping**: the 180 Hz frames want an underdamped spring, ζ 0.81–0.85 (bounce 0.15–0.19), period 255–268 ms, both ways. A critically damped spring fits 1.4 to 1.7 times worse at its best ω0. BarrierKit's 170 ms collapse (t50 45 ms) runs well ahead of the measured t50 of 75 ms.
+1. **Damping**: the 180 Hz frames want an underdamped spring, ζ 0.81–0.85 (bounce 0.15–0.19), period 255–268 ms, both ways. A critically damped spring fits 1.4 to 1.7 times worse at its best ω0.
 2. **The visible edge is not the curve**: the 59 ms representation swap of the View control and the hold while the field fills the freed room make the leading edge jump. Fitting that edge mixes layout with motion.
-3. **Not in BarrierKit yet**: the placeholder and leading magnifier that appear with no fade at the swap, the half-size trailing magnifier that fades out on open and the full-size one that fades in on close, and the focus ring's 193 ms ease-out after the morph (BarrierKit draws `FOCUS_RING` at once). The lit circle and the 18 pt disc are `AXPress`'s pressed look, not part of the morph: do not copy them.
+3. **The other inks**: BarrierKit shows the placeholder and leading magnifier with no fade at the swap, fades the half-size trailing magnifier out on open and the full-size one in on close, and eases `FOCUS_RING` in over 193 ms after the morph. The lit circle and the 18 pt disc are `AXPress`'s pressed look, not part of the morph: do not copy them.
 
 ## 2. Toolbar buttons: pressed look, enabling, the tags popover
 
@@ -333,8 +333,8 @@ Trigger: `ax act wid:<id> 0.0.0.11 AXShowAlternateUI` on the «Ubicaciones» (Lo
 
 ### Compared with BarrierKit
 
-- `duration.outline-expand` 200 ms with `ease_out_appkit` (0, 0, 0.58, 1) matches Finder's expand exactly. BarrierKit makes `OutlineView` collapse instant "as `NSOutlineView`"; Finder's sidebar collapses on the same 200 ms ease-out.
-- BarrierKit's `SidebarSection` (`duration.disclosure` 248 ms, `ease_default`, a 90° chevron turn) does not match Finder's sidebar. To look like Finder it needs 200 ms ease-out both ways, a chevron that flips with no turn, labels dropped at the start of a collapse, and the section below jumping on expand and sliding on collapse.
+- `duration.outline-expand` 200 ms with `ease_out_appkit` (0, 0, 0.58, 1) matches Finder's expand exactly. BarrierKit's `OutlineView` expands and collapses on it.
+- BarrierKit's `SidebarSection` matches: 200 ms ease-out both ways and a chevron that flips with no turn. It differs in two details: on expand the section below follows the rows instead of jumping, and a collapse keeps the row labels.
 - The selection needs no motion token: a 185 × 32 box inset 10 pt, continuous corner ≈ 8–10 pt, fills #333437 and #424346, and a heavier selected label.
 
 ## 7. Icon selection and the rename editor

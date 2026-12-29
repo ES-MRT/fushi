@@ -1081,7 +1081,7 @@ impl Component for NameField {
                 .into_element();
         }
         let look = bk::theme::resolved();
-        // An inactive window draws no ring or caret, as the kit's fields; an alert popup has no window and is active.
+        // An inactive window draws no ring, as the kit's fields; an alert popup has no window and is active.
         let active = try_consume_root_context::<WindowControls>()
             .is_none_or(|controls| controls.status.read().activated);
         let ringed = active && *focused.read();
@@ -1117,9 +1117,10 @@ impl Component for NameField {
                     style.font.line_height as f32,
                     color(Palette::current().label),
                 )
-                .cursor(match active {
-                    true => color(Palette::current().accent),
-                    false => Color::TRANSPARENT,
+                // The field pads its text itself.
+                .style(|style| TextViewStyle {
+                    padding_x: 0.0,
+                    ..style
                 })
                 .width(if long { Size::auto() } else { Size::fill() })
                 .auto_focus(true)
@@ -1364,8 +1365,11 @@ fn arrows(mut history: State<History<Location>>) -> Element {
 }
 
 fn tool(symbol: Symbol, title: &'static str, width: f32) -> IconButton {
+    // The ink of the pop-ups beside it; the kit's borderless button is gray.
     IconButton::new(symbol, title).style(move |style| IconButtonStyle {
         size: (width, CONTROL_HEIGHT),
+        icon: StateValue::new(ShapeStyle::Role(Role::Label))
+            .disabled(ShapeStyle::Role(Role::TertiaryLabel)),
         ..style
     })
 }

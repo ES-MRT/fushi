@@ -8,7 +8,7 @@ repository = "https://github.com/ES-MRT/fushi"
 license = "MIT"
 
 [dependencies]
-bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main" }
+bk = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["color-picker"] }
 ctappearance = { git = "https://github.com/ES-MRT/barrierkit", branch = "main" }
 simple = { git = "https://github.com/ES-MRT/barrierkit", branch = "main", features = ["thumbnailing"] }
 i18n-embed = { version = "0.16", features = ["fluent-system"] }

@@ -604,6 +604,12 @@ fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right:
                 Symbol::EllipsisCircle,
                 item_menu(&items.iter().collect::<Vec<_>>(), place, Vec::new()),
             )
+            // The gray of Rotate beside it and of both captions.
+            .style(|style| MenuButtonStyle {
+                chevron: StateValue::new(ShapeStyle::Role(Role::SecondaryLabel))
+                    .disabled(ShapeStyle::Role(Role::TertiaryLabel)),
+                ..style
+            })
             .on_activate(on_action),
         )
         .child(

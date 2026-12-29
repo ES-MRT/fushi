@@ -369,7 +369,9 @@ impl Component for Field {
             answer.call(value);
         };
         let field = match password {
-            true => SecureField::new(secret, label)
+            // The row's label stands beside the field; the kit would repeat it inside as a placeholder.
+            true => SecureField::new(secret, "")
+                .accessibility_label(label)
                 .auto_focus(true)
                 .into_element(),
             false => TextField::new(text, "")

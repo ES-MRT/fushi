@@ -136,11 +136,8 @@ fn tag_row_icon(name: &str) -> Bytes {
             .map(|(_, color)| *color)
     });
     let (fill, stroke) = match color {
-        Some(color) => (bk::color_picker::hex(color.rim()), "none".to_owned()),
-        None => (
-            "none".to_owned(),
-            bk::color_picker::hex(TagColor::Gray.rim()),
-        ),
+        Some(color) => (color.rim().to_hex(), "none".to_owned()),
+        None => ("none".to_owned(), TagColor::Gray.rim().to_hex()),
     };
     Bytes::from(format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="{TAG_ROW_DOT}" fill="{fill}" stroke="{stroke}"/></svg>"#
