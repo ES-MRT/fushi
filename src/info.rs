@@ -343,6 +343,17 @@ fn row_in(label_width: f32, label: &'static str, value: String) -> impl IntoElem
         )
 }
 
+// Finder's sections open with AppKit's disclosure button, gray in Dark where the kit's SwiftUI triangle is white (docs/reference/finder-behavior/get-info-text-expanded.png; BK's macos-control-metrics.md, "Disclosure triangle").
+fn triangle() -> Rgba {
+    let look = bk::theme::resolved();
+    match (look.contrast, look.scheme.is_dark()) {
+        (false, false) => Rgba::rgb8(0xc0, 0xc0, 0xc0),
+        (false, true) => Rgba::rgb8(0x80, 0x80, 0x80),
+        (true, false) => Rgba::rgba8(0, 0, 0, 0.74),
+        (true, true) => Rgba::rgba8(255, 255, 255, 0.68),
+    }
+}
+
 /// One of Get Info's sections: its row, then `content`.
 fn section(title: &'static str, expanded: State<bool>, content: impl IntoElement) -> Element {
     rect()
@@ -353,6 +364,7 @@ fn section(title: &'static str, expanded: State<bool>, content: impl IntoElement
                 .is_expanded(expanded)
                 .style(|style| DisclosureGroupStyle {
                     row_height: SECTION_ROW,
+                    chevron: StateValue::new(ShapeStyle::Color(triangle())),
                     font: SUBHEADLINE,
                     ..style
                 })

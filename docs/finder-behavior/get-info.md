@@ -88,7 +88,7 @@ Header date strings: relative words for recent days, «hoy, 1:44 pm» (today), �
 
 ## Sections
 
-Each section has a disclosure triangle (`AXDisclosureTriangle`, 15 × 15 at x = 6) and a title at x = 21 in system 11 white. A one-point separator line sits above each section. Source: AX dump, [get-info-text-expanded.png](../reference/finder-behavior/get-info-text-expanded.png).
+Each section has a disclosure triangle (`AXDisclosureTriangle`, 15 × 15 at x = 6) and a title at x = 21 in system 11 white. The triangle is AppKit's disclosure button: its ink is rgb(128,128,128) in Dark, 8 × 5 px when open. A one-point separator line sits above each section. Source: AX dump, [get-info-text-expanded.png](../reference/finder-behavior/get-info-text-expanded.png).
 
 Pixels of the 2026-12-10 Finder captures (`fushi-lab/compare-2026-12-10`, raw pixels) (the text file's window, 927 tall):
 

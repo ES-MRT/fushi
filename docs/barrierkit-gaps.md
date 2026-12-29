@@ -34,6 +34,7 @@ already does it and the piece waits to move (step 5 below).
 | Recents writer | Recents and Go ▸ Recents ([§1](linux-integration.md#1-sidebar-favorites-locations-recents-trash)) | `note_new_recent_document_url` in `document.rs` (AppKit `NSDocumentController.noteNewRecentDocumentURL(_:)`) | BK's `simple::recents`; Fushi only names itself (`linux.rs` `RECENTS_APP`). |
 | Staged task on a pool | Listings and the rows' details in stages, the newest request winning, on a pool that serves the folder on screen first; a single answer off the UI thread is BK's `use_task` | No name yet: a pool-backed form of `use_task` (SwiftUI `.task(id:)`) | In Fushi: `live::use_listing`, `live::use_shown_details`, `src/pool.rs`. |
 | Command undo | Undo of file operations ([§7](linux-integration.md#7-file-operations-and-live-updates)) | `UndoManager::register_undo` (AppKit `NSUndoManager.registerUndo(withTarget:handler:)`) | In Fushi: `src/ops.rs`. |
+| Disclosure button inks | Get Info's section triangles ([get-info.md](finder-behavior/get-info.md), "Sections") | No name yet: the inks of AppKit's disclosure `NSButton` for a `DisclosureGroup` (BK's `macos-control-metrics.md`, "Disclosure triangle") | In Fushi: `src/info.rs` `triangle()`. |
 
 ## Order of work
 
