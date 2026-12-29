@@ -212,7 +212,6 @@ impl Component for CustomizeFolder {
             icon_size: MORE_PLUS,
             shape: Shape::Capsule,
             icon_only_background: StateValue::new(ShapeStyle::Color(ink(MORE_DISC))),
-            chevron: StateValue::new(ShapeStyle::Role(Role::Label)),
             ..style
         })
         .on_activate(move |id: String| match id.strip_prefix(TAG) {

@@ -809,7 +809,12 @@ fn locked_view(
                     let mut password = password;
                     password.write().reset();
                     unlock(typed);
-                })),
+                }))
+                // Finder centers the field's text (docs/reference/finder-behavior/quick-look-pdf-locked.png).
+                .control_style(|style: TextFieldStyle| TextFieldStyle {
+                    text_align: TextAlign::Center,
+                    ..style
+                }),
         )
         .maybe_child(wrong.then(|| {
             Text::new(tr!("quick-look-pdf-wrong-password"))

@@ -1261,7 +1261,6 @@ fn panel_bar(
             height: CONTROL_HEIGHT,
             icon_only_size: (width, CONTROL_HEIGHT),
             icon_only_background: style.background.clone(),
-            chevron: StateValue::new(ShapeStyle::Role(Role::Label)),
             chevron_gap: CHEVRON_GAP,
             shape: control_shape(),
             ..style

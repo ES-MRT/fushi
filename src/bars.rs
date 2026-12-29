@@ -150,13 +150,11 @@ fn from_disk(path: &Path, volumes: &[Volume], home: Option<&Path>) -> Vec<PathBu
     folders
 }
 
-// Finder's path bar is small and gray (docs/reference/finder-window-dark.png): 11 pt secondary text, icons and chevrons scaled with it.
+// Finder's path bar is small and gray (docs/reference/finder-window-dark.png): 11 pt secondary text and smaller icons.
 fn finder_path_style(style: PathControlStyle) -> PathControlStyle {
-    let scale = SUBHEADLINE.size as f32 / style.font.size as f32;
     PathControlStyle {
         // Finder draws a segment's icon at 14 pt, AppKit's small control size (fitted pixel for pixel).
         icon_size: 14.0,
-        chevron_size: style.chevron_size * scale,
         label: StateValue::new(ShapeStyle::Role(Role::SecondaryLabel)),
         chevron: StateValue::new(ShapeStyle::Role(Role::SecondaryLabel)),
         font: SUBHEADLINE,

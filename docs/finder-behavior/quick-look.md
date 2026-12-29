@@ -152,7 +152,8 @@ the window captured by id: [libro.pdf](../reference/finder-behavior/quick-look-p
 1. Finder's panel shows the pages in a scrolling column and a column of page thumbnails on the right, as for
    paginas.pdf above. It shows no outline.
 2. A password-locked PDF shows a 510 × 543 panel: a document icon with a padlock, «Este documento está protegido con
-   contraseña.», «Ingresa la contraseña a continuación.» and a password field.
+   contraseña.», «Ingresa la contraseña a continuación.» and a password field with its help text «Contraseña»
+   centered.
 3. Fushi (`src/pdf_view.rs`) draws the pages as 256-pixel tiles from BK's sandboxed reader
    (`simple::thumbnailing::reader`) at the zoom level the panel's zoom and the screen's scale need; a lower level's
    tile shows scaled until the sharp one arrives. ⌘+, ⌘− and a pinch zoom; dragging selects text on one page and ⌘C
