@@ -2624,8 +2624,11 @@ impl Component for Preview {
         });
         use_side_effect({
             let paths = paths.clone();
+            // What the field showed, not what the items carry now: a tag added elsewhere meanwhile stays.
+            let mut shown = tokens.peek().clone();
             move || {
-                let (chosen, before) = (tokens.read().clone(), tags::common(&paths));
+                let chosen = tokens.read().clone();
+                let before = std::mem::replace(&mut shown, chosen.clone());
                 if chosen != before {
                     let saved: Vec<PathBuf> = paths
                         .iter()
