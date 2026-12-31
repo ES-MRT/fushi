@@ -37,6 +37,12 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
             .is_some()
     };
     assert!(shows(&window, AccessibilityRole::TabList, tr!("view")));
+    let named = |window: &TestWindow, name: &str| {
+        let found = window.runner.find(|_, element| {
+            (element.accessibility().builder.label() == Some(name)).then_some(())
+        });
+        found.is_some()
+    };
     let path = tr!("path").to_string();
     let path_bar = |window: &TestWindow| shows(window, AccessibilityRole::Navigation, &path);
     assert!(!path_bar(&window));
@@ -49,16 +55,21 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
         }
     }
     // Tab stays in each view, where it picks the next name as Finder's, and does not walk on: `Table::tab_selects`.
-    window.perform(AS_ICONS.id);
-    let started = Instant::now();
-    while !shows(&window, AccessibilityRole::ListItem, "note.txt") {
-        assert!(started.elapsed() < Duration::from_secs(20));
-        window.run_for(Duration::from_millis(20));
-    }
     for view in [AS_ICONS, AS_LIST, AS_COLUMNS, AS_GALLERY] {
         window.perform(view.id);
-        window.run_for(Duration::from_millis(50));
-        let focus = window.runner.sync_and_update().focus;
+        // A view takes the default focus some frames after it mounts, and one with no names yet lets Tab walk on.
+        let started = Instant::now();
+        let focus = loop {
+            window.run_for(Duration::from_millis(20));
+            let focus = window.runner.sync_and_update().focus;
+            let mounted = window
+                .runner
+                .find(|_, element| (element.accessibility().a11y_id == Some(focus)).then_some(()));
+            if mounted.is_some() && named(&window, "inner") {
+                break focus;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{}", view.id);
+        };
         window.runner.press_key(Key::Named(NamedKey::Tab));
         assert_eq!(window.runner.sync_and_update().focus, focus, "{}", view.id);
     }
