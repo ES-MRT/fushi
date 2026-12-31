@@ -1905,6 +1905,7 @@ pub fn icon_view(
             }
         })
         .selection(selection)
+        .tab_selects(true)
         .primary_action(open)
         .on_scroll_target_visibility_change({
             let mut rows = shown_details.rows;
@@ -3053,6 +3054,7 @@ fn column_view(
     let (prefix, drawn) = (chain_prefix(chain), drawn.clone());
     let browser = Browser::new(tr!("contents"), column_nodes(&drawn.0, options))
         .sizes_columns_to_fit(options.column_fits_names)
+        .tab_selects(true)
         .style(move |style| OutlineViewStyle {
             column_width: BROWSER_COLUMN_WIDTH,
             row_height: BROWSER_ROW_HEIGHT + browser_growth(options),

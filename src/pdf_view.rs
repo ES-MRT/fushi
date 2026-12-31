@@ -233,7 +233,7 @@ impl Component for PdfView {
                         Response::Text(page, layout) => {
                             served.texts.insert(page, layout);
                         }
-                        Response::Failed(_) => {}
+                        Response::Failed(_) | Response::Closed => {}
                     }
                 }
             }

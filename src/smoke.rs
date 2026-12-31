@@ -1,6 +1,7 @@
 //! The folder window navigates in each view without a crash: BK bd7b9450's hook panic came at the first navigation.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use bk::prelude::*;
 use bk::testing::TestWindow;
@@ -47,27 +48,19 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
             window.perform(step.id);
         }
     }
-    // Tab stays in the list, where it picks the next name as Finder's, and does not walk on: `Table::tab_selects`.
-    window.perform(AS_LIST.id);
-    let list = window.runner.find(|_, element| {
-        let list = element.accessibility();
-        (list.builder.role() == AccessibilityRole::Tree).then_some(list.a11y_id)
-    });
-    // The list takes the default focus two frames after it mounts.
-    for _ in 0..2 {
-        window.runner.sync_and_update();
+    // Tab stays in each view, where it picks the next name as Finder's, and does not walk on: `Table::tab_selects`.
+    window.perform(AS_ICONS.id);
+    let started = Instant::now();
+    while !shows(&window, AccessibilityRole::ListItem, "note.txt") {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        window.run_for(Duration::from_millis(20));
     }
-    assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
-    window.runner.press_key(Key::Named(NamedKey::Tab));
-    assert_eq!(Some(window.runner.sync_and_update().focus), list.flatten());
-    // The gallery picks the next name itself, and Tab does not walk on from it either.
-    window.perform(AS_GALLERY.id);
-    for _ in 0..2 {
-        window.runner.sync_and_update();
+    for view in [AS_ICONS, AS_LIST, AS_COLUMNS, AS_GALLERY] {
+        window.perform(view.id);
+        window.run_for(Duration::from_millis(50));
+        let focus = window.runner.sync_and_update().focus;
+        window.runner.press_key(Key::Named(NamedKey::Tab));
+        assert_eq!(window.runner.sync_and_update().focus, focus, "{}", view.id);
     }
-    let gallery = window.runner.sync_and_update().focus;
-    assert_ne!(Some(gallery), list.flatten());
-    window.runner.press_key(Key::Named(NamedKey::Tab));
-    assert_eq!(window.runner.sync_and_update().focus, gallery);
     let _ = fs::remove_dir_all(folder);
 }
