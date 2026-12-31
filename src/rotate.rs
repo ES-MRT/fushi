@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Whether Rotate takes `path`: a JPEG or a PNG, by its extension.
 pub fn rotatable(path: &Path) -> bool {
@@ -15,6 +16,9 @@ pub fn rotatable(path: &Path) -> bool {
 /// the file's name in one rename, so a full disk leaves the original whole as Finder's Rotate does; the tags
 /// (the `user.*` attributes a rename's inode change would drop) ride along onto the staged copy.
 pub fn rotate(path: &Path, clockwise: bool) -> io::Result<()> {
+    // Two turns of one picture share its staged file: the second waits for the first.
+    static TURNING: Mutex<()> = Mutex::new(());
+    let _turning = crate::platform::lock(&TURNING);
     // The rename would leave a copy where an alias was: the picture the alias names is the one that turns.
     let path = &fs::canonicalize(path)?;
     let bytes = fs::read(path)?;

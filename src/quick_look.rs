@@ -20,7 +20,7 @@ use simple::text::Format;
 
 use crate::folder::{self, Item};
 use crate::localize::tr;
-use crate::{format, icons, platform, toolbar};
+use crate::{format, icons, ops, platform, toolbar, window};
 
 /// The window group of Finder's Quick Look panel.
 pub const ID: &str = "quick-look";
@@ -56,6 +56,10 @@ const CELL_PADDING: f32 = 5.0;
 // shortcut: the panel sizes a table from an average glyph width, not its laid-out width; measure it if wide tables misfit.
 const CELL_GLYPH: f32 = 6.5;
 const TABLE_MIN: (f32, f32) = (360.0, 180.0);
+// shortcut: a table shows its first 10,000 cells, 100 columns at most, as each is an element built on every draw; draw
+// only the rows in view once someone reads longer ones here.
+const TABLE_CELLS: usize = 10_000;
+const TABLE_COLUMNS: usize = 100;
 // shortcut: a picture stops at 1024 pt and a thumbnail shows in an 800 pt square, where Finder fits the screen;
 // upgrade once BK reports the screen's visible frame.
 const PICTURE_MAX: f32 = 1024.0;
@@ -281,6 +285,8 @@ impl Component for QuickLookPanel {
         let item = shown.as_deref().and_then(read).map(|(item, _)| item);
         // Read once per item, not on every zoom step or slideshow tick.
         let shown = use_memo(move || {
+            // A rotated picture is another file.
+            restyled.read();
             let items = items.read();
             let index = (*at.read()).min(items.len().saturating_sub(1));
             items
@@ -304,16 +310,18 @@ impl Component for QuickLookPanel {
         });
         // A HEIF picture shows its thumbnail first, then itself at full size, decoded in the sandbox off the UI thread.
         let full_size = use_hook(|| Rc::new(RefCell::new(None::<mpsc::Sender<PathBuf>>)));
-        let decoded = use_published(None::<(PathBuf, Vec<u8>, (u32, u32))>, {
+        let decoded = use_published(None::<(PathBuf, Bytes, (u32, u32))>, {
             let full_size = full_size.clone();
             move |publisher| {
                 let (asked, paths) = mpsc::channel::<PathBuf>();
                 *full_size.borrow_mut() = Some(asked);
                 std::thread::spawn(move || {
-                    for path in paths {
+                    while let Ok(path) = paths.recv() {
+                        // Stepping through several leaves only the last to decode.
+                        let path = paths.try_iter().last().unwrap_or(path);
                         if let Some(png) = platform::full_picture(&path) {
                             let pixels = bk::symbol::pixel_size(&png);
-                            publisher.send(pixels.map(|pixels| (path, png, pixels)));
+                            publisher.send(pixels.map(|pixels| (path, png.into(), pixels)));
                         }
                     }
                 });
@@ -447,9 +455,9 @@ impl Component for QuickLookPanel {
                 bar.toolbar(bar_item(
                     ToolbarItemPlacement::PrimaryAction,
                     IconButton::new(symbol, label).on_press(move |_| {
-                        if crate::rotate::rotate(&path, clockwise).is_ok() {
-                            icons::restyle(std::slice::from_ref(&path));
-                        }
+                        // A large PNG takes seconds to turn.
+                        let path = path.clone();
+                        std::thread::spawn(move || rotate(path, clockwise));
                     }),
                 ))
             }
@@ -606,6 +614,27 @@ impl Component for QuickLookPanel {
     }
 }
 
+// Turns the picture shown, one undo step as the browser's Rotate.
+fn rotate(path: PathBuf, clockwise: bool) {
+    if let Err(error) = crate::rotate::rotate(&path, clockwise) {
+        // shortcut: the panel has no alert to say it in; give it one as the browser's.
+        return eprintln!("fushi: rotating a picture: {error}");
+    }
+    window::record_from_thread(ops::Step {
+        action: match clockwise {
+            true => "rotate-right",
+            false => "rotate-left",
+        },
+        name: platform::display_name(&path),
+        count: 1,
+        changes: vec![ops::Change::Rotated {
+            path: path.clone(),
+            clockwise,
+        }],
+    });
+    window::on_ui(move |_| icons::restyle(&[path]));
+}
+
 // Full screen: a picture fits the black screen, text and a table fill it as their panel views, the generic layout grows
 // (quick-look.md "Full screen").
 fn full_screen_preview(
@@ -642,7 +671,7 @@ fn full_screen_preview(
 }
 
 // Each movie mounts its own player, so a new item starts a new one.
-fn movie(path: &Path, poster: &Option<(Vec<u8>, (u32, u32))>, area: (f32, f32)) -> Element {
+fn movie(path: &Path, poster: &Option<Poster>, area: (f32, f32)) -> Element {
     rect()
         .expanded()
         .key(path.to_string_lossy().into_owned())
@@ -655,12 +684,7 @@ fn movie(path: &Path, poster: &Option<(Vec<u8>, (u32, u32))>, area: (f32, f32)) 
 }
 
 // Each PDF mounts its own reader.
-fn pdf(
-    path: &Path,
-    poster: &Option<(Vec<u8>, (u32, u32))>,
-    area: (f32, f32),
-    zoom: State<f32>,
-) -> Element {
+fn pdf(path: &Path, poster: &Option<Poster>, area: (f32, f32), zoom: State<f32>) -> Element {
     rect()
         .expanded()
         .key(path.to_string_lossy().into_owned())
@@ -782,13 +806,15 @@ fn kind_of(types: &[String]) -> Kind {
     }
 }
 
+/// A picture file's bytes and its pixel size, shown while the file's own view opens.
+pub type Poster = (Bytes, (u32, u32));
+
 #[derive(PartialEq)]
 enum Preview {
-    Picture(Vec<u8>, (u32, u32)),
-    // A movie, with its thumbnail and that thumbnail's pixel size.
-    Movie(PathBuf, Option<(Vec<u8>, (u32, u32))>),
-    // A PDF, with its first page's thumbnail and the page count the thumbnail found.
-    Pdf(PathBuf, Option<(Vec<u8>, (u32, u32))>, Option<u32>),
+    Picture(Bytes, (u32, u32)),
+    Movie(PathBuf, Option<Poster>),
+    // A PDF, with the page count its thumbnail found.
+    Pdf(PathBuf, Option<Poster>, Option<u32>),
     Text(String),
     Table(Vec<Vec<String>>),
     Generic,
@@ -836,7 +862,7 @@ fn preview_of(item: &Item, head: Option<Vec<u8>>) -> Preview {
     let picture = |bytes: Vec<u8>| {
         bk::symbol::pixel_size(&bytes)
             .filter(decodes)
-            .map(|pixels| Preview::Picture(bytes, pixels))
+            .map(|pixels| Preview::Picture(bytes.into(), pixels))
     };
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     let shown = match kind_of(&platform::content_types(&item.path)) {
@@ -850,7 +876,7 @@ fn preview_of(item: &Item, head: Option<Vec<u8>>) -> Preview {
             platform::page_count(&item.path),
         )),
         Kind::Movie | Kind::Pdf => None,
-        Kind::Table => head.map(|bytes| Preview::Table(csv_rows(&text(bytes)))),
+        Kind::Table => head.map(|bytes| Preview::Table(table_rows(csv_rows(&text(bytes))))),
         Kind::RichText => head.map(|rtf| Preview::Text(simple::text::extract(Format::Rtf, &rtf))),
         Kind::Text => head.map(|bytes| Preview::Text(text(bytes))),
         Kind::Generic => None,
@@ -860,11 +886,10 @@ fn preview_of(item: &Item, head: Option<Vec<u8>>) -> Preview {
         .unwrap_or(Preview::Generic)
 }
 
-// A file's thumbnail and its pixel size, shown while its own view opens.
-fn poster(path: &Path) -> Option<(Vec<u8>, (u32, u32))> {
+fn poster(path: &Path) -> Option<Poster> {
     let png = platform::thumbnail(path, THUMBNAIL_PIXELS)?;
     let pixels = bk::symbol::pixel_size(&png)?;
-    Some((png, pixels))
+    Some((png.into(), pixels))
 }
 
 // The size the preview wants under the bar, the preview filling `area`, and whether the bar titles it: Finder's generic
@@ -1038,6 +1063,14 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
         row.push(field);
         rows.push(row);
     }
+    rows
+}
+
+fn table_rows(mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let columns = columns.clamp(1, TABLE_COLUMNS);
+    rows.truncate(TABLE_CELLS / columns);
+    rows.iter_mut().for_each(|row| row.truncate(columns));
     rows
 }
 
@@ -1298,5 +1331,9 @@ mod tests {
             ]
         );
         assert_eq!(csv_rows("last,row"), vec![types(&["last", "row"])]);
+        let long = table_rows(csv_rows(&"a,b\n".repeat(60_000)));
+        assert_eq!((long.len(), long[0].len()), (5_000, 2));
+        let wide = table_rows(csv_rows(&",".repeat(250_000)));
+        assert_eq!((wide.len(), wide[0].len()), (1, 100));
     }
 }

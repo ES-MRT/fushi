@@ -4,22 +4,20 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use bk::app::{Publisher, use_published};
+use bk::app::use_published;
 use bk::prelude::*;
 use torin::prelude::Position;
 
 use crate::localize::tr;
-use crate::platform::{self, lock};
-use crate::quick_look::fitted_size;
+use crate::platform::{self, VideoFrame, lock};
+use crate::quick_look::{Poster, fitted_size};
 
 // shortcut: frames decode at most 960 pixels wide or high, enough for the panel at 1× and cheap to convert and pipe;
 // decode at the panel's pixel size once full screen needs it sharp.
 const MOVIE_PIXELS: u32 = 960;
-// A paused worker looks for play, a seek or the panel closing this often.
-const IDLE: Duration = Duration::from_millis(30);
 // The controls' capsule over the movie's foot.
 const CONTROLS_INSET: f32 = 12.0;
 const PLAYHEAD_WIDTH: f32 = 240.0;
@@ -31,7 +29,7 @@ const CONTROLS_PADDING: f32 = 6.0;
 #[derive(PartialEq)]
 pub struct Movie {
     pub path: PathBuf,
-    pub poster: Option<(Vec<u8>, (u32, u32))>,
+    pub poster: Option<Poster>,
     pub area: (f32, f32),
 }
 
@@ -40,6 +38,18 @@ struct Control {
     playing: bool,
     seek: Option<u64>,
     closed: bool,
+}
+
+struct Player {
+    control: Mutex<Control>,
+    changed: Condvar,
+}
+
+impl Player {
+    fn tell(&self, change: impl FnOnce(&mut Control)) {
+        change(&mut lock(&self.control));
+        self.changed.notify_one();
+    }
 }
 
 // What the worker shows: `serial` changes with each frame, so most comparisons stop there.
@@ -55,22 +65,28 @@ struct Shown {
 impl Component for Movie {
     fn render(&self) -> impl IntoElement {
         // Finder starts a movie when its panel opens.
-        let control = use_hook(|| {
-            Arc::new(Mutex::new(Control {
-                playing: true,
-                seek: None,
-                closed: false,
-            }))
+        let player = use_hook(|| {
+            Arc::new(Player {
+                control: Mutex::new(Control {
+                    playing: true,
+                    seek: None,
+                    closed: false,
+                }),
+                changed: Condvar::new(),
+            })
         });
         let shown = use_published(Shown::default(), {
-            let (path, control) = (self.path.clone(), control.clone());
+            let (path, player) = (self.path.clone(), player.clone());
             move |publisher| {
-                std::thread::spawn(move || play(&path, &control, &publisher));
+                std::thread::spawn(move || {
+                    let open = |start| platform::play_video(&path, MOVIE_PIXELS, start);
+                    play(&player, open, |shown| publisher.send(shown));
+                });
             }
         });
         use_drop({
-            let control = control.clone();
-            move || lock(&control).closed = true
+            let player = player.clone();
+            move || player.tell(|asked| asked.closed = true)
         });
         // The playhead follows the movie; a value it did not write is the user's drag, a seek.
         let playhead = use_state(|| 0.0f32);
@@ -89,13 +105,13 @@ impl Component for Movie {
             }
         });
         use_side_effect({
-            let (control, written) = (control.clone(), written.clone());
+            let (player, written) = (player.clone(), written.clone());
             move || {
                 let wanted = *playhead.read();
                 if wanted != written.get() {
                     written.set(wanted);
-                    lock(&control).seek =
-                        Some((f64::from(wanted) * shown.peek().length_us as f64) as u64);
+                    let at = (f64::from(wanted) * shown.peek().length_us as f64) as u64;
+                    player.tell(|asked| asked.seek = Some(at));
                 }
             }
         });
@@ -113,13 +129,7 @@ impl Component for Movie {
             }
             (None, None) => rect().into_element(),
         };
-        let toggle = {
-            let control = control.clone();
-            move |_| {
-                let mut control = lock(&control);
-                control.playing = !control.playing;
-            }
-        };
+        let toggle = move |_| player.tell(|asked| asked.playing = !asked.playing);
         let button = match now.playing {
             true => IconButton::new(Symbol::Pause, tr!("quick-look-pause")),
             false => IconButton::new(Symbol::Play, tr!("quick-look-play")),
@@ -158,12 +168,16 @@ impl Component for Movie {
     }
 }
 
-// The worker: opens the movie at `start`, shows each frame at its time, and reopens it where a seek asks.
-fn play(path: &std::path::Path, control: &Mutex<Control>, publisher: &Publisher<Shown>) {
+// The worker: opens the movie at `start`, shows each frame at its time, and opens it again where a seek asks.
+fn play<Frames: Iterator<Item = VideoFrame>>(
+    player: &Player,
+    open: impl Fn(u64) -> Option<(u64, Frames)>,
+    show: impl Fn(Shown),
+) {
     let mut shown = Shown::default();
     let mut start = 0;
     'open: loop {
-        let Some((length, frames)) = platform::play_video(path, MOVIE_PIXELS, start) else {
+        let Some((length, frames)) = open(start) else {
             return;
         };
         shown.length_us = length;
@@ -171,8 +185,8 @@ fn play(path: &std::path::Path, control: &Mutex<Control>, publisher: &Publisher<
         let mut origin: Option<(Instant, u64)> = None;
         let mut fresh = true;
         for frame in frames {
+            let mut asked = lock(&player.control);
             loop {
-                let mut asked = lock(control);
                 if asked.closed {
                     return;
                 }
@@ -180,44 +194,50 @@ fn play(path: &std::path::Path, control: &Mutex<Control>, publisher: &Publisher<
                     start = at;
                     continue 'open;
                 }
-                shown.playing = asked.playing;
+                if shown.playing != asked.playing {
+                    shown.playing = asked.playing;
+                    shown.serial += 1;
+                    show(shown.clone());
+                }
                 // A seek while paused still shows the frame it lands on.
-                if asked.playing || fresh {
+                if !asked.playing && !fresh {
+                    origin = None;
+                    asked = (player.changed.wait(asked)).unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                }
+                let (when, from) = *origin.get_or_insert((Instant::now(), frame.time_us));
+                let due = when + Duration::from_micros(frame.time_us.saturating_sub(from));
+                let early = due.saturating_duration_since(Instant::now());
+                if early.is_zero() {
                     break;
                 }
-                drop(asked);
-                origin = None;
-                std::thread::sleep(IDLE);
+                asked = (player.changed.wait_timeout(asked, early))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
             }
-            let (when, from) = *origin.get_or_insert((Instant::now(), frame.time_us));
-            let due = when + Duration::from_micros(frame.time_us.saturating_sub(from));
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            drop(asked);
             fresh = false;
             shown.serial += 1;
             shown.at_us = frame.time_us.min(length);
             shown.frame = Some((frame.width, frame.height, Bytes::from(frame.rgba)));
-            publisher.send(shown.clone());
+            show(shown.clone());
         }
         // At the end the movie pauses; play starts it over, a seek goes there.
-        lock(control).playing = false;
+        let mut asked = lock(&player.control);
+        asked.playing = false;
         shown.playing = false;
         shown.serial += 1;
-        publisher.send(shown.clone());
-        loop {
-            std::thread::sleep(IDLE);
-            let mut asked = lock(control);
-            if asked.closed {
-                return;
-            }
-            if let Some(at) = asked.seek.take() {
-                start = at;
-                continue 'open;
-            }
-            if asked.playing {
-                start = 0;
-                continue 'open;
-            }
+        show(shown.clone());
+        let mut asked = player
+            .changed
+            .wait_while(asked, |asked| {
+                !asked.closed && asked.seek.is_none() && !asked.playing
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if asked.closed {
+            return;
         }
+        start = asked.seek.take().unwrap_or(0);
     }
 }
 
@@ -232,7 +252,47 @@ fn clock(us: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clock;
+    use super::*;
+
+    #[test]
+    fn a_movie_paused_or_waiting_for_a_far_frame_still_answers() {
+        let player = Arc::new(Player {
+            control: Mutex::new(Control {
+                playing: true,
+                seek: None,
+                closed: false,
+            }),
+            changed: Condvar::new(),
+        });
+        // The second frame is stamped ten hours after the first.
+        let open = |start| {
+            let frame = move |time_us| VideoFrame {
+                width: 1,
+                height: 1,
+                time_us,
+                rgba: vec![0; 4],
+            };
+            Some((
+                36_000_000_000,
+                [start, 36_000_000_000].map(frame).into_iter(),
+            ))
+        };
+        let (shown, seen) = std::sync::mpsc::channel();
+        let played = player.clone();
+        std::thread::spawn(move || {
+            play(&played, open, |now| {
+                let _ = shown.send((now.at_us, now.playing));
+            })
+        });
+        let next = || seen.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next(), Ok((0, true)));
+        assert_eq!(next(), Ok((0, true)));
+        player.tell(|asked| asked.playing = false);
+        assert_eq!(next(), Ok((0, false)));
+        player.tell(|asked| asked.seek = Some(7));
+        assert_eq!(next(), Ok((7, false)));
+        player.tell(|asked| asked.closed = true);
+    }
 
     #[test]
     fn clock_writes_minutes_and_seconds_and_hours_past_one() {

@@ -24,7 +24,7 @@ use torin::prelude::{Gaps, Position};
 
 use crate::localize::tr;
 use crate::platform::lock;
-use crate::quick_look::{ZOOM_MAX, fitted_size};
+use crate::quick_look::{Poster, ZOOM_MAX, fitted_size};
 
 // docs/finder-behavior/quick-look.md "Size per item type": pages 1000 pt wide with a 120 pt column of thumbnails.
 pub const PAGE_WIDTH: f32 = 1000.0;
@@ -50,7 +50,7 @@ const SELECTION: Rgba = Rgba::rgba8(0, 122, 255, 0.3);
 #[derive(PartialEq)]
 pub struct PdfView {
     pub path: PathBuf,
-    pub poster: Option<(Vec<u8>, (u32, u32))>,
+    pub poster: Option<Poster>,
     pub area: (f32, f32),
     pub zoom: State<f32>,
 }
@@ -79,7 +79,12 @@ struct Served {
     texts: HashMap<usize, TextLayout>,
     asked_text: HashSet<usize>,
     shown: HashSet<usize>,
+    // What Find last found, with its query and how many pages had their text.
+    hits: (String, usize, Hits),
 }
+
+// Each a page and its characters.
+type Hits = Rc<Vec<(usize, Range<usize>)>>;
 
 impl Component for PdfView {
     fn render(&self) -> impl IntoElement {
@@ -128,6 +133,7 @@ impl Component for PdfView {
                 texts: HashMap::new(),
                 asked_text: HashSet::new(),
                 shown: HashSet::new(),
+                hits: Default::default(),
             }))
         });
         let password = use_state(PasswordField::default);
@@ -263,6 +269,18 @@ impl Component for PdfView {
                 })
                 .collect();
 
+            let (column_scrolled, column_height) = *column_scroll.read();
+            let column_height = match column_height > 0.0 {
+                true => column_height,
+                false => self.area.1,
+            };
+            let thumbnail_height = THUMBNAIL * thumbnail_ratio(&sizes);
+            let thumbnail_shown = |page: usize| {
+                let top = page as f32 * (thumbnail_height + PAGE_GAP);
+                top + thumbnail_height + THUMBNAIL >= column_scrolled
+                    && top <= column_scrolled + column_height
+            };
+
             // Ask for the tiles in view, and stop the pages that scrolled away.
             {
                 let mut slot = lock(&slot);
@@ -286,16 +304,9 @@ impl Component for PdfView {
                         let points = TILE_SIDE as f32 / level_scale(level);
                         let (columns, rows) = tile_count(sizes[page], level);
                         let page_left = (column_width - sizes[page].0 * scale) / 2.0;
-                        for row in 0..rows {
-                            let y = tops[page] + row as f32 * points * scale;
-                            if y + points * scale < scrolled || y > scrolled + viewport {
-                                continue;
-                            }
-                            for column in 0..columns {
-                                let x = page_left + column as f32 * points * scale;
-                                if x + points * scale < left || x > left + view_width {
-                                    continue;
-                                }
+                        let side = points * scale;
+                        for row in in_view(tops[page], side, rows, (scrolled, viewport)) {
+                            for column in in_view(page_left, side, columns, (left, view_width)) {
                                 let key = TileKey {
                                     page,
                                     level,
@@ -320,23 +331,8 @@ impl Component for PdfView {
                         }
                     }
                     // The thumbnails in view, after the pages.
-                    let (column_scrolled, column_height) = *column_scroll.read();
-                    let column_height = if column_height > 0.0 {
-                        column_height
-                    } else {
-                        self.area.1
-                    };
-                    let column_height = if column_height > 0.0 {
-                        column_height
-                    } else {
-                        self.area.1
-                    };
                     for page in 0..sizes.len() {
-                        let top = page as f32 * (THUMBNAIL * thumbnail_ratio(&sizes) + PAGE_GAP);
-                        if multipage
-                            && top + THUMBNAIL * 2.0 >= column_scrolled
-                            && top <= column_scrolled + column_height
-                        {
+                        if multipage && thumbnail_shown(page) {
                             let key = TileKey {
                                 page,
                                 level: THUMBNAIL_LEVEL,
@@ -351,22 +347,25 @@ impl Component for PdfView {
                 }
             }
 
-            // Search hits, each a page and its characters.
-            let hits: Vec<(usize, Range<usize>)> = match *finding.read() {
+            let hits: Hits = match *finding.read() {
                 true => {
-                    let served = served.borrow();
-                    let query = query.read();
-                    (0..sizes.len())
-                        .filter_map(|page| Some((page, served.texts.get(&page)?)))
-                        .flat_map(|(page, layout)| {
-                            layout
-                                .find(&query)
-                                .into_iter()
-                                .map(move |range| (page, range))
-                        })
-                        .collect()
+                    let mut served = served.borrow_mut();
+                    let (query, read) = (query.read(), served.texts.len());
+                    if (served.hits.0.as_str(), served.hits.1) != (query.as_str(), read) {
+                        let found = (0..sizes.len())
+                            .filter_map(|page| Some((page, served.texts.get(&page)?)))
+                            .flat_map(|(page, layout)| {
+                                layout
+                                    .find(&query)
+                                    .into_iter()
+                                    .map(move |range| (page, range))
+                            })
+                            .collect();
+                        served.hits = (query.clone(), read, Rc::new(found));
+                    }
+                    served.hits.2.clone()
                 }
-                false => Vec::new(),
+                false => Hits::default(),
             };
             let at = (*current.read()).min(hits.len().saturating_sub(1));
 
@@ -377,8 +376,12 @@ impl Component for PdfView {
                 let mut drawn_keys = HashSet::new();
                 let (columns, rows) = tile_count(sizes[page], level);
                 let mut tiles = Vec::new();
-                for row in 0..rows {
-                    for column in 0..columns {
+                // One tile more on each side, as the view scrolls before it draws again.
+                let side = TILE_SIDE as f32 / level_scale(level) * scale;
+                let around = |(start, length): (f32, f32)| (start - side, length + 2.0 * side);
+                let across = in_view(page_left, side, columns, around((left, view_width)));
+                for row in in_view(tops[page], side, rows, around((scrolled, viewport))) {
+                    for column in across.clone() {
                         let key = TileKey {
                             page,
                             level,
@@ -505,7 +508,6 @@ impl Component for PdfView {
                 });
             // Quick Look's column: each page's thumbnail; a click shows the page.
             let thumbnails = multipage.then(|| {
-                let ratio = thumbnail_ratio(&sizes);
                 ScrollView::new()
                     .width(Size::px(COLUMN))
                     .height(Size::fill())
@@ -529,14 +531,17 @@ impl Component for PdfView {
                                     column: 0,
                                     row: 0,
                                 };
-                                let picture = served_now.tiles.get(&key).map(|tile| {
+                                let tile = thumbnail_shown(page)
+                                    .then(|| served_now.tiles.get(&key))
+                                    .flatten();
+                                let picture = tile.map(|tile| {
                                     Image::rgba(tile.width, tile.height, tile.rgba.clone())
-                                        .frame(THUMBNAIL, THUMBNAIL * ratio)
+                                        .frame(THUMBNAIL, thumbnail_height)
                                 });
                                 let top = tops[page];
                                 rect()
                                     .width(Size::px(THUMBNAIL))
-                                    .height(Size::px(THUMBNAIL * ratio))
+                                    .height(Size::px(thumbnail_height))
                                     .background(Color::WHITE)
                                     .a11y_alt(tr!(
                                         "quick-look-pdf-page",
@@ -605,6 +610,14 @@ impl Component for PdfView {
                             .right(PAGE_GAP + if multipage { COLUMN } else { 0.0 })
                             .top(PAGE_GAP),
                     )
+                    // Esc puts Find away, not the panel.
+                    .on_key_down(move |event: Event<KeyboardEventData>| {
+                        if event.key == Key::Named(NamedKey::Escape) {
+                            event.stop_propagation();
+                            let mut finding = finding;
+                            finding.set(false);
+                        }
+                    })
                     .child(
                         HStack::new()
                             .spacing(6.0)
@@ -614,13 +627,10 @@ impl Component for PdfView {
                                 SearchField::new(query, tr!("quick-look-pdf-find"))
                                     .width(Size::px(200.0))
                                     .auto_focus(true)
-                                    .on_navigate(move |key: NamedKey| match key {
-                                        NamedKey::Enter => step_on(1),
-                                        NamedKey::Escape => {
-                                            let mut finding = finding;
-                                            finding.set(false);
+                                    .on_navigate(move |key: NamedKey| {
+                                        if key == NamedKey::Enter {
+                                            step_on(1);
                                         }
-                                        _ => {}
                                     }),
                             )
                             .child(Text::new(match hits.len() {
@@ -762,6 +772,12 @@ fn distance(bounds: &Rect, x: f32, y: f32) -> f32 {
     outside(y, bounds.min_y, bounds.max_y) * 10.0 + outside(x, bounds.min_x, bounds.max_x)
 }
 
+// The rows or columns of a page's `side`-long tiles, the first at `origin`, that show in `length` from `start`.
+fn in_view(origin: f32, side: f32, count: u32, (start, length): (f32, f32)) -> Range<u32> {
+    let at = |point: f32| ((point - origin) / side).clamp(0.0, count as f32);
+    at(start).floor() as u32..at(start + length).ceil() as u32
+}
+
 // The thumbnails' height for their width: the first page's.
 fn thumbnail_ratio(sizes: &[(f32, f32)]) -> f32 {
     sizes
@@ -837,5 +853,10 @@ mod tests {
         assert_eq!(bounded((612.0, 792.0)), (612.0, 792.0));
         let (columns, rows) = tile_count(bounded((1e9, 1e9)), simple::pdf::MAX_ZOOM_LEVEL);
         assert!(columns <= 1800 && rows <= 1800);
+        let view = (5_000.0, 800.0);
+        assert_eq!(in_view(12.0, 100.0, rows, view), 49..58);
+        assert_eq!(in_view(12.0, 100.0, 3, view), 3..3);
+        assert_eq!(in_view(5_700.0, 100.0, 3, view), 0..1);
+        assert!(in_view(6_000.0, 100.0, 3, view).is_empty());
     }
 }
