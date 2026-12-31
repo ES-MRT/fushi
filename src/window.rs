@@ -1441,6 +1441,7 @@ impl Component for FinderWindow {
         use_side_effect(move || {
             selection.read();
             items.read();
+            files.column.read();
             quick_look::follow(quick_look_key, files.selected());
         });
         let agent = {
