@@ -1,10 +1,10 @@
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{self, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -2343,10 +2343,9 @@ impl Cached {
 }
 type ListingKey = (PathBuf, bool);
 static LISTINGS: LazyLock<Mutex<HashMap<ListingKey, Cached>>> = LazyLock::new(Mutex::default);
-static LISTING_ASKED: LazyLock<Mutex<HashSet<ListingKey>>> = LazyLock::new(Mutex::default);
+// The listings on their way, and whether their folder changed meanwhile: such a one lands stale, so it is asked again.
+static LISTING_ASKED: LazyLock<Mutex<HashMap<ListingKey, bool>>> = LazyLock::new(Mutex::default);
 static LISTING_WAKERS: Mutex<Vec<Weak<WakeHandle>>> = Mutex::new(Vec::new());
-// Goes up with each `forget_listings`: a listing read before a change lands stale, so it is asked again.
-static LISTINGS_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
 // Past this many folders, those no view asked for lately go. One still on screen stays, as each landing wakes every view
 // and so marks it used: dropping it would list it again, and that landing would drop another, for ever.
 const LISTINGS_KEPT: usize = 256;
@@ -2371,24 +2370,23 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
         cached.in_order(order)
     });
     drop(listings);
-    if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
-        let asked = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed);
+    if !fresh && let Entry::Vacant(asked) = lock(&LISTING_ASKED).entry(key.clone()) {
+        asked.insert(false);
         pool::run(Priority::Visible, move || {
             let items = folder::list(&key.0, key.1).unwrap_or_default();
             let mut listings = lock(&LISTINGS);
             if listings.len() >= LISTINGS_KEPT {
                 listings.retain(|_, cached| cached.used.elapsed() < LISTING_IDLE);
             }
-            let fresh = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed) == asked;
+            let fresh = lock(&LISTING_ASKED).remove(&key) == Some(false);
             let cached = Cached {
                 items,
                 fresh,
                 sorted: None,
                 used: Instant::now(),
             };
-            listings.insert(key.clone(), cached);
+            listings.insert(key, cached);
             drop(listings);
-            lock(&LISTING_ASKED).remove(&key);
             platform::wake_all(&LISTING_WAKERS);
         });
     }
@@ -2404,14 +2402,20 @@ pub fn listed_len(folder: &Path, show_hidden: bool) -> Option<usize> {
 
 /// After a change: the disclosed or column folders that are `stale` list again, their old items shown meanwhile.
 pub fn forget_listings(stale: impl Fn(&Path) -> bool) {
-    let mut listings = lock(&LISTINGS);
-    LISTINGS_FORGOTTEN.fetch_add(1, atomic::Ordering::Relaxed);
-    let forgot = mark_stale(&mut listings, stale);
-    drop(listings);
     // A listing on its way lands stale and wakes the views itself: a change no shown folder saw redraws no window.
-    if forgot {
+    if outdate_listings(stale) {
         platform::wake_all(&LISTING_WAKERS);
     }
+}
+
+/// Folders nothing watches any more are read anew when they next show, as what changes in them meanwhile goes unseen.
+/// Whether one was up to date.
+pub fn outdate_listings(stale: impl Fn(&Path) -> bool) -> bool {
+    let mut listings = lock(&LISTINGS);
+    for ((folder, _), changed) in lock(&LISTING_ASKED).iter_mut() {
+        *changed |= stale(folder);
+    }
+    mark_stale(&mut listings, stale)
 }
 
 fn mark_stale(listings: &mut HashMap<ListingKey, Cached>, stale: impl Fn(&Path) -> bool) -> bool {

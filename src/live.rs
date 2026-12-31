@@ -17,7 +17,7 @@ use crate::idevice::{self, Access, Phone};
 use crate::location::Location;
 use crate::platform::{self, Volume, Watcher, lock};
 use crate::pool::{self, Priority};
-use crate::{search, tags};
+use crate::{search, tags, views};
 
 /// How long a volume has to answer a read before it shows as not responding.
 const VOLUME_WAIT: Duration = Duration::from_secs(2);
@@ -36,7 +36,14 @@ pub fn use_folder_changes(folders: Vec<PathBuf>) -> (State<u64>, Arc<Mutex<Vec<P
     let count = use_hook(|| Arc::new(AtomicU64::new(0)));
     // Kept until taken: the count publishes only its newest value, so two bursts before a render lose none.
     let changed = use_hook(|| Arc::new(Mutex::new(Vec::<PathBuf>::new())));
-    let watching = use_hook(|| Rc::new(RefCell::new((Vec::new(), None::<Watcher>))));
+    let watching = use_hook(|| Rc::new(RefCell::new((Vec::<PathBuf>::new(), None::<Watcher>))));
+    use_drop({
+        let watching = watching.clone();
+        move || {
+            let left = &watching.borrow().0;
+            views::outdate_listings(|folder| left.iter().any(|left| left == folder));
+        }
+    });
     // A watch that could not start, as when no inotify instance was left, is asked for again on the next render.
     let unwatched = !folders.is_empty()
         && matches!(&*watching.borrow(), (watched, None) if *watched == folders);
@@ -48,6 +55,10 @@ pub fn use_folder_changes(folders: Vec<PathBuf>) -> (State<u64>, Arc<Mutex<Vec<P
                 sender.send(count.fetch_add(1, Ordering::Relaxed) + 1);
             }
         };
+        let left = watching.borrow().0.clone();
+        views::outdate_listings(|folder| {
+            left.iter().any(|left| left == folder) && !folders.iter().any(|kept| kept == folder)
+        });
         let watcher = platform::watch(folders.clone(), report.clone()).ok();
         // What changed until then was missed.
         if unwatched && watcher.is_some() {
@@ -518,7 +529,59 @@ fn forget(batches: &mut Vec<Arc<[Item]>>, gone: &HashSet<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use bk::testing::TestWindow;
+    use torin::prelude::Size2D;
+
     use super::*;
+
+    thread_local! {
+        static WATCHED: RefCell<Option<State<Vec<PathBuf>>>> = const { RefCell::new(None) };
+    }
+
+    fn watching() -> impl IntoElement {
+        let folders = use_state(Vec::new);
+        WATCHED.set(Some(folders));
+        use_folder_changes(folders.read().clone());
+        rect()
+    }
+
+    #[test]
+    fn a_folder_that_changed_while_nothing_watched_it_is_read_anew_when_it_shows_again() {
+        let root = std::env::temp_dir().join(format!("fushi-unwatched-{}", std::process::id()));
+        let folder = root.join("a");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("one"), "").unwrap();
+        let items = folder::list(&root, false).unwrap();
+        // Shows the folder as a disclosed one until it lists `count` items.
+        let shows = |count| {
+            let started = Instant::now();
+            while views::listed_len(&folder, false) != Some(count) {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                views::column_folders(&items, &[0, 0], (None, false));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let app = Application::new("com.example.live").window("Live", watching);
+        let mut window = TestWindow::new(app, Size2D::new(100.0, 100.0));
+        let mut watched = WATCHED.take().unwrap();
+        let mut watch = |folders| {
+            watched.set(folders);
+            window.runner.sync_and_update();
+            window.runner.sync_and_update();
+        };
+        watch(vec![folder.clone()]);
+        shows(1);
+        watch(Vec::new());
+        fs::write(folder.join("two"), "").unwrap();
+        shows(2);
+        watch(vec![folder.clone()]);
+        drop(window);
+        fs::write(folder.join("three"), "").unwrap();
+        shows(3);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     const DEAD: &str = "/Volumes/Dead";
 

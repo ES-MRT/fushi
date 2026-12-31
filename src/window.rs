@@ -668,8 +668,10 @@ impl Component for FinderWindow {
         // The column view reads its folders while it renders.
         listings.read();
         use_side_effect(move || {
-            revision.read();
-            views::forget_listings(|_| true);
+            // A new window finds what the others listed as current as they keep it.
+            if *revision.read() > 0 {
+                views::forget_listings(|_| true);
+            }
         });
         // The desktop's open stacks, by their tiles' paths; every stack is closed again when Fushi starts.
         let open_stacks = use_state(HashSet::<PathBuf>::new);
@@ -1130,6 +1132,14 @@ impl Component for FinderWindow {
                 split_view.write().right = Some(right);
             }
         });
+        let column_chain = use_memo(move || {
+            listings.read();
+            let listing = (*sort_order.read(), *show_hidden.read());
+            match (*mode.read(), history.read().current().as_local()) {
+                (ViewMode::Columns, Some(folder)) => views::column_chain(folder, listing),
+                _ => Vec::new(),
+            }
+        });
         // Finder shows at once what other apps change: the folders on screen are watched and listed again.
         let on_screen = use_memo(move || {
             let mut folders: Vec<PathBuf> = history
@@ -1150,7 +1160,16 @@ impl Component for FinderWindow {
                         .map(Path::to_path_buf),
                 );
                 folders.extend(other_expanded.read().iter().cloned());
+                folders.extend(views::column_folders(
+                    &other_items.read(),
+                    &other_column_path.read(),
+                    (*other_sort.read(), *show_hidden.read()),
+                ));
             }
+            // Column view's columns above the window's folder.
+            folders.extend(column_chain.read().iter().filter_map(|(items, index)| {
+                items.get(*index)?.path.parent().map(Path::to_path_buf)
+            }));
             let listing = (*sort_order.read(), *show_hidden.read());
             folders.extend(views::column_folders(
                 &items.read(),
@@ -1245,14 +1264,6 @@ impl Component for FinderWindow {
         let deeper_count = use_memo(move || {
             listings.read();
             views::listed_len(deeper_folder.read().as_deref()?, *show_hidden.read())
-        });
-        let column_chain = use_memo(move || {
-            listings.read();
-            let listing = (*sort_order.read(), *show_hidden.read());
-            match (*mode.read(), history.read().current().as_local()) {
-                (ViewMode::Columns, Some(folder)) => views::column_chain(folder, listing),
-                _ => Vec::new(),
-            }
         });
         // With nothing chosen the browser's keys act in the window folder's own column, as Finder's type-select, Tab and
         // arrows do there.
