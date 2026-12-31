@@ -2,8 +2,6 @@
 //! Not constant-time: the peer is the paired device, on USB or the local network, so timing side channels are out
 //! of scope.
 
-use std::io::Read;
-
 /// Merkle-Damgard padding with a 64-bit bit length (big-endian for SHA, little-endian for MD5).
 fn md_blocks(data: &[u8], little_endian: bool, mut compress: impl FnMut(&[u8; 64])) {
     let bits = (data.len() as u64).wrapping_mul(8);
@@ -222,18 +220,6 @@ fn xtime(a: u8) -> u8 {
     (a << 1) ^ if a & 0x80 != 0 { 0x1b } else { 0 }
 }
 
-fn gmul(mut a: u8, mut b: u8) -> u8 {
-    let mut r = 0;
-    while b != 0 {
-        if b & 1 != 0 {
-            r ^= a;
-        }
-        a = xtime(a);
-        b >>= 1;
-    }
-    r
-}
-
 /// An expanded AES-128/256 key (byte-oriented, tables built at construction).
 pub struct Aes {
     round_keys: Vec<[u8; 16]>,
@@ -315,6 +301,17 @@ impl Aes {
         block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
     }
 
+    fn mix_columns(block: &mut [u8; 16]) {
+        for col in block.as_chunks_mut::<4>().0 {
+            let [a0, a1, a2, a3] = [col[0], col[1], col[2], col[3]];
+            let all = a0 ^ a1 ^ a2 ^ a3;
+            col[0] ^= all ^ xtime(a0 ^ a1);
+            col[1] ^= all ^ xtime(a1 ^ a2);
+            col[2] ^= all ^ xtime(a2 ^ a3);
+            col[3] ^= all ^ xtime(a3 ^ a0);
+        }
+    }
+
     /// Encrypts one block in place.
     pub fn encrypt_block(&self, block: &mut [u8; 16]) {
         let last = self.round_keys.len() - 1;
@@ -327,14 +324,7 @@ impl Aes {
                 *b = self.sbox[s[r + 4 * ((c + r) % 4)] as usize];
             }
             if round != last {
-                for col in block.as_chunks_mut::<4>().0 {
-                    let [a0, a1, a2, a3] = [col[0], col[1], col[2], col[3]];
-                    let all = a0 ^ a1 ^ a2 ^ a3;
-                    col[0] ^= all ^ xtime(a0 ^ a1);
-                    col[1] ^= all ^ xtime(a1 ^ a2);
-                    col[2] ^= all ^ xtime(a2 ^ a3);
-                    col[3] ^= all ^ xtime(a3 ^ a0);
-                }
+                Self::mix_columns(block);
             }
             Self::add_key(block, key);
         }
@@ -352,15 +342,16 @@ impl Aes {
             }
             Self::add_key(block, &self.round_keys[round]);
             if round != 0 {
+                // InvMixColumns is this step, then MixColumns (The Design of Rijndael, 4.1.3).
                 for col in block.as_chunks_mut::<4>().0 {
-                    let a = [col[0], col[1], col[2], col[3]];
-                    for (r, out) in col.iter_mut().enumerate() {
-                        *out = gmul(a[r], 14)
-                            ^ gmul(a[(r + 1) % 4], 11)
-                            ^ gmul(a[(r + 2) % 4], 13)
-                            ^ gmul(a[(r + 3) % 4], 9);
-                    }
+                    let (even, odd) =
+                        (xtime(xtime(col[0] ^ col[2])), xtime(xtime(col[1] ^ col[3])));
+                    col[0] ^= even;
+                    col[1] ^= odd;
+                    col[2] ^= even;
+                    col[3] ^= odd;
                 }
+                Self::mix_columns(block);
             }
         }
     }
@@ -647,15 +638,6 @@ pub fn digest_info_sha256(hash: &[u8; 32]) -> Vec<u8> {
     [&prefix[..], hash].concat()
 }
 
-/// DER DigestInfo for SHA-1 (RFC 8017 §9.2 note 1 prefix) followed by the hash.
-#[cfg(test)]
-pub fn digest_info_sha1(hash: &[u8; 20]) -> Vec<u8> {
-    let prefix = [
-        0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
-    ];
-    [&prefix[..], hash].concat()
-}
-
 /// One TLV: (tag, contents, rest). Definite lengths only.
 fn tlv(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, d) = d.split_first()?;
@@ -749,11 +731,14 @@ pub fn private_key(der: &[u8]) -> Option<RsaPrivate> {
     })
 }
 
-/// Fills `buf` from /dev/urandom (Linux and macOS).
+/// Fills `buf` from the system's random source.
 pub fn random(buf: &mut [u8]) {
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(buf))
-        .expect("/dev/urandom unreadable");
+    // getentropy fills at most 256 bytes a call.
+    for part in buf.chunks_mut(256) {
+        // SAFETY: it writes `part.len()` bytes into `part`.
+        let filled = unsafe { libc::getentropy(part.as_mut_ptr().cast(), part.len()) };
+        assert_eq!(filled, 0, "no random bytes");
+    }
 }
 
 #[cfg(test)]
@@ -971,6 +956,5 @@ acc7836cb9c4c8f1a84e4cccc39a827f";
         assert!(!em[2..256 - 10].contains(&0));
         assert_eq!(&em[256 - 10..], b"\0premaster");
         assert!(cert.encrypt(&[0; 246], &mut random).is_none());
-        assert_eq!(digest_info_sha1(&sha1(b"")).len(), 35);
     }
 }
