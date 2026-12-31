@@ -2072,11 +2072,7 @@ impl Component for FinderWindow {
                     }
                 }
                 _ if id == COPY_PATHNAME.id => {
-                    let selected = files.selected();
-                    let paths = match selected.is_empty() {
-                        true => vec![files.current()],
-                        false => selected,
-                    };
+                    let paths = files.or_folder(files.selected());
                     let quoted = preferences.peek().copy_pathname_quoted;
                     Pasteboard::general().copy(&pathnames(&paths, quoted));
                     let mut copied = copied;
@@ -4378,6 +4374,15 @@ impl Files {
             .unwrap_or_default()
     }
 
+    // `chosen`, or the shown folder when nothing is; Recents, a tag and the like are no folder.
+    fn or_folder(&self, chosen: Vec<PathBuf>) -> Vec<PathBuf> {
+        let folder = Some(self.current()).filter(|folder| !folder.as_os_str().is_empty());
+        match chosen.is_empty() {
+            true => folder.into_iter().collect(),
+            false => chosen,
+        }
+    }
+
     // The folder of `item`: a disclosed row and a search's result lie in another than the window's.
     fn beside(&self, item: &Path) -> PathBuf {
         item.parent()
@@ -5053,11 +5058,7 @@ impl Files {
             }
             return;
         }
-        let paths = match selected.is_empty() {
-            true => vec![self.current()],
-            false => selected,
-        };
-        paths
+        self.or_folder(selected)
             .into_iter()
             .for_each(|path| open_window.open_value(Info(path)));
     }
@@ -5467,12 +5468,7 @@ impl Files {
     /// open in their app.
     // Finder's Action menu opens the shown folder while nothing is selected.
     fn open_in_windows(self, open_window: &OpenWindowAction, tabbed: bool) {
-        let selected = self.selected();
-        let paths = match selected.is_empty() {
-            true => vec![self.current()],
-            false => selected,
-        };
-        for path in paths {
+        for path in self.or_folder(self.selected()) {
             match path.is_dir() {
                 true => open_folder(open_window, Location::Local(path), tabbed),
                 false => platform::open(&path),
