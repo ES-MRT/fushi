@@ -2613,15 +2613,12 @@ impl Component for Preview {
         });
         let picture_file = use_hook({
             let item = items.first().filter(|_| items.len() == 1).cloned();
-            move || Rc::new(item.as_ref().and_then(picture_bytes))
+            // Shared with each render's image, not copied: a photo takes many megabytes.
+            move || item.as_ref().and_then(picture_bytes).map(Bytes::from)
         });
         let dimensions = use_hook({
             let picture = picture_file.clone();
-            move || {
-                (*picture)
-                    .as_ref()
-                    .and_then(|bytes| bk::symbol::pixel_size(bytes))
-            }
+            move || picture.and_then(|bytes| bk::symbol::pixel_size(&bytes))
         });
         let expanded = use_app_storage("preview_info_expanded", false);
         let choices = preview_options::use_choices();
@@ -2689,7 +2686,7 @@ impl Component for Preview {
         // 298, 378, 438, 478, 518 and 578 pt).
         let picture = (self.viewport * 19.0 / 40.0 + 51.0).clamp(192.0, self.tallest);
         let image = match &items[..] {
-            [item] => match picture_file.as_ref() {
+            [item] => match &picture_file {
                 // shortcut: a square frame centres square pictures only; size it from the picture's own
                 // ratio when wide or tall pictures show it.
                 Some(bytes) => Image::data(bytes.clone())
@@ -2700,9 +2697,9 @@ impl Component for Preview {
             },
             _ => stack(items, width.min(picture), true),
         };
-        let created: Vec<SystemTime> = paths
+        let created: Vec<SystemTime> = items
             .iter()
-            .filter_map(|path| fs::metadata(path).ok()?.created().ok())
+            .filter_map(|item| column_date(item, DATE_CREATED))
             .collect();
         let modified: Vec<SystemTime> = items.iter().filter_map(|item| item.modified).collect();
         let measure = |text: &str| bk::menu::measure_text(text, SUBHEADLINE.size as f32);
