@@ -446,7 +446,8 @@ impl Component for CriteriaRow {
     }
 }
 
-// Finder's title path menu (macOS 27.2): the folder, checked, then each folder holding it up to the disk, with icons.
+/// Finder's title path menu (macOS 27.2): the folder, checked, then each folder holding it up to the disk, with icons.
+/// A row's id is its folder's URI, as a name need not be UTF-8.
 pub fn path_menu(current: &Location) -> Vec<MenuItem> {
     let Some(path) = current.as_local() else {
         return Vec::new();
@@ -455,7 +456,7 @@ pub fn path_menu(current: &Location) -> Vec<MenuItem> {
         .filter(|path| !path.as_os_str().is_empty())
         .enumerate()
         .map(|(depth, path)| {
-            let row = MenuItem::action(path.to_string_lossy(), platform::display_name(path))
+            let row = MenuItem::action(bk::portal::file_uri(path), platform::display_name(path))
                 .with_check(CheckState::Checkbox(depth == 0));
             match icons::icon(path, 16.0) {
                 Some(icon) => row.with_icon(MenuIcon::Image(icon)),
@@ -532,7 +533,42 @@ pub fn status_bar(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
+
+    #[test]
+    fn a_path_menu_row_opens_its_folder_whatever_bytes_its_name_has() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = Path::new("/srv").join(std::ffi::OsStr::from_bytes(b"caf\xe9 #1"));
+        let current = Location::Local(folder.join("fotos"));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        // The rows' icons are drawn at a window's scale.
+        let app = Application::new("com.example.bars").window("Path", {
+            let (current, shown) = (current.clone(), shown.clone());
+            move || {
+                shown.replace(path_menu(&current));
+                rect()
+            }
+        });
+        bk::testing::TestWindow::new(app, torin::prelude::Size2D::new(100.0, 100.0));
+        let opened: Vec<Option<Location>> = shown
+            .take()
+            .iter()
+            .map(|row| match row {
+                MenuItem::Action { id, .. } => Location::parse(id),
+                _ => None,
+            })
+            .collect();
+        let folders = current.as_local().unwrap().ancestors();
+        assert_eq!(
+            opened,
+            folders
+                .map(|folder| Some(Location::Local(folder.to_path_buf())))
+                .collect::<Vec<_>>()
+        );
+    }
 
     fn volume(path: &str) -> Volume {
         Volume {

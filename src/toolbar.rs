@@ -87,19 +87,21 @@ pub fn toolbar(
     ),
     on_drop: Callback<(Location, Vec<PathBuf>), ()>,
 ) -> Titlebar {
+    let current = history.read().current().clone();
+    let path_items = crate::bars::path_menu(&current);
+    let open = move |uri: String| {
+        if let Some(folder) = Location::parse(&uri) {
+            history.write().push(folder);
+        }
+    };
     // Finder's Hide Toolbar leaves a plain title bar and hides the sidebar with it.
     if !shown {
-        let current = history.read().current().clone();
         return folder_title(Titlebar::new().title(title), &current, on_drop)
-            .title_menu(crate::bars::path_menu(&current), move |path: String| {
-                history.write().push(Location::Local(PathBuf::from(path)))
-            });
+            .title_menu(path_items, open);
     }
-    let current = history.read().current().clone();
     let has_selection = !chosen.items.is_empty();
     let mut tags_anchor = chosen.tags_anchor;
     let mut share_anchor = chosen.share_anchor;
-    let path_items = crate::bars::path_menu(&current);
     let back_pages = history_menu(history.read().back_list().iter().rev(), -1);
     let forward_pages = history_menu(history.read().forward_list().iter(), 1);
     let go = move |id: String| {
@@ -336,19 +338,15 @@ pub fn toolbar(
                     path_items.clone(),
                 )
                 .menu_indicator(Visibility::Visible)
-                .on_activate(move |path: String| {
-                    history.write().push(Location::Local(PathBuf::from(path)))
-                }),
+                .on_activate(open),
             )
             .id("path")
             .help(tr!("toolbar-help-path"))
             .label(tr!("toolbar-path"))
             .shows_by_default(false)
             .menu_form(
-                vec![MenuItem::submenu(tr!("toolbar-path"), path_items)],
-                Callback::new(move |path: String| {
-                    history.write().push(Location::Local(PathBuf::from(path)))
-                }),
+                vec![MenuItem::submenu(tr!("toolbar-path"), path_items.clone())],
+                Callback::new(open),
             ),
         )
         .toolbar(palette_item(
@@ -381,10 +379,7 @@ pub fn toolbar(
             .label(tr!("search")),
         );
     // Finder's title opens the folder's path, up to the disk, on a secondary click.
-    folder_title(bar, &current, on_drop)
-        .title_menu(crate::bars::path_menu(&current), move |path: String| {
-            history.write().push(Location::Local(PathBuf::from(path)))
-        })
+    folder_title(bar, &current, on_drop).title_menu(path_items, open)
 }
 
 // Finder's folder icon before the title, shown while the pointer is over it: it drags the window's folder, and the
