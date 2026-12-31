@@ -160,7 +160,7 @@ pub fn content(
     icon_size: f32,
     sort_order: State<Option<SortOrder>>,
     column_space: State<Option<Vec<usize>>>,
-    columns: (State<Vec<usize>>, State<Vec<usize>>, &[ChainLevel]),
+    columns: Browsing,
     show_hidden: bool,
     (current, expanded): (&Path, State<HashSet<PathBuf>>),
     grouping: Option<GroupBy>,
@@ -319,22 +319,15 @@ pub fn content(
             .into_element()
         }
         ViewMode::Columns => {
-            let listing = (*sort_order.read(), show_hidden);
-            let (shown, listed) = (items.clone(), items.clone());
+            let (_, _, chain, drawn) = columns;
             // The browser's paths start at the volume's column; the window's own folder is `prefix`.
-            let prefix = chain_prefix(columns.2);
+            let prefix = chain_prefix(chain);
             let (opening, editing, renaming) = (prefix.clone(), prefix.clone(), prefix.clone());
-            // Every column drags and takes drops: a node's path resolves through the folders above the window's.
-            let (dragging, accepting, dropping) =
-                (columns.2.to_vec(), columns.2.to_vec(), columns.2.to_vec());
-            let (drag_items, accept_items, drop_items, here) = (
-                items.clone(),
-                items.clone(),
-                items.clone(),
-                current.to_path_buf(),
-            );
-            let (picturing, picture_items) = (columns.2.to_vec(), items.clone());
-            let view = column_view(items, columns, listing, (options, place, on_action.clone()))
+            // Every column drags and takes drops: a node's path names the item drawn there.
+            let (accepting, dropping) = (drawn.clone(), drawn.clone());
+            let (opened, listed) = (drawn.clone(), drawn.clone());
+            let top = column_root(chain).unwrap_or_else(|| current.to_path_buf());
+            let view = column_view(columns, (options, place, on_action.clone()))
                 .on_selection_frame(selection_frame)
                 // shortcut: only the window's own column renames, as the window renames by its items' indexes.
                 .rename_action(move |path: Vec<usize>| {
@@ -343,40 +336,36 @@ pub fn content(
                     }
                 })
                 .draggable(move |paths: Vec<Vec<usize>>| {
+                    let pressed = rows.pressed();
                     DragPayload::Files(
                         paths
                             .iter()
-                            .filter_map(|path| node_item(&dragging, &drag_items, path, listing))
+                            .filter_map(|path| pressed.item(path))
                             .map(|item| item.path.clone())
                             .collect(),
                     )
                 })
                 .drag_preview(move |path: Vec<usize>| {
-                    let item = node_item(&picturing, &picture_items, &path, listing)?;
-                    icons::icon(&item.path, BROWSER_ICON + browser_growth(options))
+                    let size = BROWSER_ICON + browser_growth(options);
+                    icons::icon(&rows.pressed().item(&path)?.path, size)
                 })
                 .drop_destination(
-                    move |path: Vec<usize>| {
-                        node_item(&accepting, &accept_items, &path, listing)
-                            .is_some_and(|item| is_folder(&item))
-                    },
-                    move |(dropped, target): (Vec<PathBuf>, Vec<usize>)| {
-                        let folder = match &target[..] {
-                            [] => column_root(&dropping).unwrap_or_else(|| here.clone()),
-                            _ => match node_item(&dropping, &drop_items, &target, listing) {
-                                Some(item) if item.is_dir => item.path.clone(),
-                                _ => return,
-                            },
+                    move |path: Vec<usize>| accepting.item(&path).is_some_and(is_folder),
+                    move |(sources, target): (Vec<PathBuf>, Vec<usize>)| {
+                        let folder = match dropping.item(&target) {
+                            _ if target.is_empty() => top.clone(),
+                            Some(item) if item.is_dir => item.path.clone(),
+                            _ => return,
                         };
-                        drop_into.call((dropped, folder));
+                        drop_into.call((sources, folder));
                     },
                 )
                 .primary_action(
                     move |path: Vec<usize>| match path.strip_prefix(&opening[..]) {
                         Some(&[index]) => open(vec![index]),
-                        Some(path) => match item_at(&shown, path, listing) {
+                        Some(_) => match opened.item(&path) {
                             // A folder opened in a later column becomes the window's folder, with a History entry.
-                            Some(item) if is_folder(&item) => open_folder.call(item.path.clone()),
+                            Some(item) if is_folder(item) => open_folder.call(item.path.clone()),
                             Some(item) => platform::open(&item.path),
                             None => {}
                         },
@@ -386,9 +375,9 @@ pub fn content(
                 // The first column is the window's own items; past it the window acts where the browser points
                 // (`column_target`), and `column_space` keeps the column whose empty space was clicked.
                 .context_menu(
-                    move |column: Vec<usize>, row: Option<usize>| {
+                    move |at: Vec<usize>, row: Option<usize>| {
                         // shortcut: no menu in the columns above the window's folder; add one per item there.
-                        let Some(column) = column.strip_prefix(&prefix[..]) else {
+                        let Some(column) = at.strip_prefix(&prefix[..]) else {
                             return Vec::new();
                         };
                         let mut space = column_space;
@@ -396,17 +385,13 @@ pub fn content(
                         match (column.is_empty(), row) {
                             (true, row) => menu(row.into_iter().collect()),
                             // shortcut: no Open With past the first column, whose apps the window looks up by index.
-                            (false, Some(row)) => {
-                                item_at(&listed, &[column, &[row]].concat(), listing)
-                                    .map_or_else(Vec::new, |item| {
-                                        item_menu(&[&item], place, Vec::new())
-                                    })
-                            }
+                            (false, Some(row)) => (listed.column(&at).get(row))
+                                .map_or_else(Vec::new, |item| {
+                                    item_menu(&[item], place, Vec::new())
+                                }),
                             (false, None) => {
-                                item_at(&listed, column, listing).map_or_else(Vec::new, |folder| {
-                                    let has_items = !self::listed(&folder.path, listing).is_empty();
-                                    background_menu((mode, grouped, false), has_items, place)
-                                })
+                                let has_items = !listed.column(&at).is_empty();
+                                background_menu((mode, grouped, false), has_items, place)
                             }
                         }
                     },
@@ -1383,7 +1368,7 @@ fn files_at(items: &[Item], rows: &[usize]) -> DragPayload {
 
 // The kit's views hand a drag the rows of its press.
 fn drag_payload(rows: Rows) -> impl Fn(Vec<usize>) -> DragPayload + 'static {
-    move |pressed: Vec<usize>| files_at(&rows.pressed(), &pressed)
+    move |pressed: Vec<usize>| files_at(rows.pressed().column(&[]), &pressed)
 }
 
 // A drag shows the icon each item shows, as Finder drags what it draws.
@@ -2142,44 +2127,17 @@ fn column_node(item: &Item, options: Options) -> TreeNode {
     .tag_dots(tags::dots(&item.tags))
 }
 
-fn column_nodes(
-    items: &[Item],
-    path: &[usize],
-    listing: Listing,
-    options: Options,
-) -> Vec<TreeNode> {
+// Each column holds one folder open, the one whose items are the next column.
+fn column_nodes(columns: &[(Vec<usize>, Rc<Vec<Item>>)], options: Options) -> Vec<TreeNode> {
+    let Some(((_, items), deeper)) = columns.split_first() else {
+        return Vec::new();
+    };
+    let open = deeper.first().and_then(|(at, _)| at.last());
     items
         .iter()
         .enumerate()
-        .map(|(index, item)| {
-            let node = column_node(item, options);
-            match path.split_first() {
-                Some((&chosen, rest)) if chosen == index && is_folder(item) => {
-                    column_nodes(&listed(&item.path, listing), rest, listing, options)
-                        .into_iter()
-                        .fold(node, TreeNode::child)
-                }
-                _ => node,
-            }
-        })
-        .collect()
-}
-
-// The columns above the window's folder hold only the folder on its path open; its column holds `path`.
-fn chain_nodes(
-    chain: &[ChainLevel],
-    items: &[Item],
-    path: &[usize],
-    (listing, options): (Listing, Options),
-) -> Vec<TreeNode> {
-    let Some(((level, chosen), rest)) = chain.split_first() else {
-        return column_nodes(items, path, listing, options);
-    };
-    level
-        .iter()
-        .enumerate()
-        .map(|(index, item)| match index == *chosen {
-            true => chain_nodes(rest, items, path, (listing, options))
+        .map(|(row, item)| match open == Some(&row) {
+            true => column_nodes(deeper, options)
                 .into_iter()
                 .fold(column_node(item, options), TreeNode::child),
             false => column_node(item, options),
@@ -2187,24 +2145,64 @@ fn chain_nodes(
         .collect()
 }
 
-/// The item at a browser `path` in column view: the folders above the window's (`chain`) lead down to its `items`,
-/// and a path that leaves the chain lists the folders it passes.
-fn node_item(
-    chain: &[ChainLevel],
-    items: &[Item],
-    path: &[usize],
-    listing: Listing,
-) -> Option<Item> {
-    let Some(((level, chosen), rest)) = chain.split_first() else {
-        return item_at(items, path, listing);
-    };
-    let (&first, tail) = path.split_first()?;
-    let item = level.get(first)?;
-    match (first == *chosen, tail.is_empty()) {
-        (_, true) => Some(item.clone()),
-        (true, false) => node_item(rest, items, tail, listing),
-        (false, false) => item_at(&listed(&item.path, listing), tail, listing),
+/// The columns a view draws, from the first, each under the browser path of its folder; the other views draw one. A
+/// row number names an item only here: a newer listing may hold another one in that row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawn(Vec<(Vec<usize>, Rc<Vec<Item>>)>);
+
+impl Drawn {
+    /// The columns that `path` opens from `items` on: the ones in `kept` as they are, the others as they list now.
+    pub fn along(
+        items: &Rc<Vec<Item>>,
+        path: &[usize],
+        listing: Listing,
+        Drawn(kept): &Drawn,
+    ) -> Self {
+        let mut drawn = Self(vec![(Vec::new(), items.clone())]);
+        for at in (1..=path.len()).map(|depth| &path[..depth]) {
+            let Some(folder) = drawn.item(at).filter(|item| is_folder(item)) else {
+                break;
+            };
+            let column = match kept.iter().find(|(kept, _)| kept == at) {
+                Some((_, column)) => column.clone(),
+                None => Rc::new(listed(&folder.path, listing)),
+            };
+            drawn.0.push((at.to_vec(), column));
+        }
+        drawn
     }
+
+    /// The same columns after those of the folders above the window's.
+    fn under(self, chain: &[ChainLevel]) -> Self {
+        let prefix = chain_prefix(chain);
+        let above = chain.iter().enumerate();
+        Self(
+            above
+                .map(|(depth, (items, _))| (prefix[..depth].to_vec(), items.clone()))
+                .chain((self.0.into_iter()).map(|(at, items)| ([&prefix[..], &at].concat(), items)))
+                .collect(),
+        )
+    }
+
+    /// The items of the column under `path`.
+    pub fn column(&self, path: &[usize]) -> &[Item] {
+        let mut columns = self.0.iter();
+        columns
+            .find(|(at, _)| at == path)
+            .map_or(&[], |(_, items)| items)
+    }
+
+    pub fn item(&self, path: &[usize]) -> Option<&Item> {
+        let (&row, column) = path.split_last()?;
+        self.column(column).get(row)
+    }
+}
+
+/// What a view draws of `rows`: in column view, with the folders above (`chain`) and the ones open on its browser path.
+pub fn drawn(rows: Rows, chain: &[ChainLevel], browser_path: &[usize], listing: Listing) -> Drawn {
+    let prefix = chain_prefix(chain);
+    let inside = browser_path.strip_prefix(&prefix[..]).unwrap_or_default();
+    Drawn::along(&rows.items.read(), inside, listing, &rows.drawn.read()).under(chain)
 }
 
 /// The folder column view's first column lists: the volume root above the chain, or none without a chain.
@@ -2214,7 +2212,15 @@ fn column_root(chain: &[ChainLevel]) -> Option<PathBuf> {
 }
 
 /// A folder's items in a column above the window's folder, and which of them leads down to it.
-pub type ChainLevel = (Vec<Item>, usize);
+pub type ChainLevel = (Rc<Vec<Item>>, usize);
+
+/// Column view's browser path, the rows chosen in its last column, the folders above the window's and what is drawn.
+pub type Browsing<'a> = (
+    State<Vec<usize>>,
+    State<Vec<usize>>,
+    &'a [ChainLevel],
+    &'a Drawn,
+);
 
 /// The folders from `folder`'s volume root down to its parent, each listed as the window lists, with the index
 /// of the folder below it: Finder's column view has a column for each (docs/finder-behavior/column-view.md).
@@ -2236,7 +2242,7 @@ pub fn column_chain(folder: &Path, listing: Listing) -> Vec<ChainLevel> {
         .map_while(|(child, parent)| {
             let items = listed(parent, listing);
             let index = items.iter().position(|item| item.path == child)?;
-            Some((items, index))
+            Some((Rc::new(items), index))
         })
         .collect();
     chain.reverse();
@@ -2456,57 +2462,46 @@ pub struct ColumnChoice {
 }
 
 /// What `path` and `rows` choose; a chain shorter than `path` waits for a folder that is not listed yet.
-pub fn column_choice(
-    items: &[Item],
-    path: &[usize],
-    rows: &[usize],
-    listing: Listing,
-) -> ColumnChoice {
+pub fn column_choice(drawn: &Drawn, path: &[usize], rows: &[usize]) -> ColumnChoice {
     let chain = (1..=path.len())
-        .filter_map(|depth| item_at(items, &path[..depth], listing))
+        .filter_map(|depth| drawn.item(&path[..depth]))
         .map(|item| item.path.clone())
         .collect();
-    let rows = match path.split_last() {
-        None => Vec::new(),
-        Some((lead, folders)) => {
-            let rows = match rows.contains(lead) {
-                true => rows,
-                false => std::slice::from_ref(lead),
-            };
-            match folders.is_empty() {
-                true => paths_at(items, rows),
-                false => item_at(items, folders, listing).map_or_else(Vec::new, |folder| {
-                    paths_at(&listed(&folder.path, listing), rows)
-                }),
-            }
-        }
-    };
+    let rows = path.split_last().map_or_else(Vec::new, |(lead, column)| {
+        let rows = match rows.contains(lead) {
+            true => rows,
+            false => std::slice::from_ref(lead),
+        };
+        paths_at(drawn.column(column), rows)
+    });
     ColumnChoice { chain, rows }
 }
 
-/// The browser path and the rows of its last column that show `choice` again in a new listing, as deep as it is still
-/// there; the last column's other rows stay chosen without the one that led them.
+/// The columns that show `choice` again in a new listing, its browser path and the rows of the last column, as deep as
+/// it is still there; the last column's other rows stay chosen without the one that led them.
 pub fn column_rows(
-    items: &[Item],
+    items: &Rc<Vec<Item>>,
     choice: &ColumnChoice,
     listing: Listing,
-) -> (Vec<usize>, Vec<usize>) {
-    let Some((lead, folders)) = choice.chain.split_last() else {
-        return Default::default();
-    };
+) -> (Drawn, (Vec<usize>, Vec<usize>)) {
+    let mut drawn = Drawn::along(items, &[], listing, &Drawn::default());
     let mut path = Vec::new();
-    let mut column = items.to_vec();
+    let Some((lead, folders)) = choice.chain.split_last() else {
+        return (drawn, Default::default());
+    };
+    let row_of = |column: &[Item], path: &Path| column.iter().position(|item| item.path == *path);
     for folder in folders {
-        let Some(row) = column.iter().position(|item| item.path == *folder) else {
-            return (path, Vec::new());
+        let Some(row) = row_of(drawn.column(&path), folder) else {
+            return (drawn, (path, Vec::new()));
         };
         path.push(row);
-        column = listed(folder, listing);
+        drawn = Drawn::along(items, &path, listing, &drawn);
     }
-    let rows = rows_of(&column, &choice.rows);
-    let lead = column.iter().position(|item| item.path == *lead);
-    path.extend(lead.or(rows.last().copied()));
-    (path, rows)
+    let column = drawn.column(&path);
+    let rows = rows_of(column, &choice.rows);
+    let lead = row_of(column, lead).or(rows.last().copied());
+    path.extend(lead);
+    (Drawn::along(items, &path, listing, &drawn), (path, rows))
 }
 
 /// Where column view acts past its first column, as Finder's: the folder of the column that holds the
@@ -2523,21 +2518,13 @@ pub fn column_target(choice: &ColumnChoice, inside: bool) -> Option<(PathBuf, Ve
     }
 }
 
-pub fn column_folders(items: &[Item], path: &[usize], listing: Listing) -> Vec<PathBuf> {
+pub fn column_folders(items: &Rc<Vec<Item>>, path: &[usize], listing: Listing) -> Vec<PathBuf> {
+    let drawn = Drawn::along(items, path, listing, &Drawn::default());
     (1..=path.len())
-        .filter_map(|depth| item_at(items, &path[..depth], listing))
+        .filter_map(|depth| drawn.item(&path[..depth]))
         .filter(|item| item.is_dir)
         .map(|item| item.path.clone())
         .collect()
-}
-
-fn item_at(items: &[Item], path: &[usize], listing: Listing) -> Option<Item> {
-    let (&first, rest) = path.split_first()?;
-    let item = items.get(first)?.clone();
-    if rest.is_empty() {
-        return Some(item);
-    }
-    item_at(&listed(&item.path, listing), rest, listing)
 }
 
 /// The preview of `items` in `width`, its picture box at most `tallest` and smaller in a short
@@ -3047,17 +3034,11 @@ fn information(
 }
 
 fn column_view(
-    items: &[Item],
-    (browser_path, rows, chain): (State<Vec<usize>>, State<Vec<usize>>, &[ChainLevel]),
-    listing: Listing,
+    (browser_path, rows, chain, drawn): Browsing,
     (options, place, on_action): (Options, MenuPlace, Callback<String, ()>),
 ) -> Browser {
-    let prefix = chain_prefix(chain);
-    let path = browser_path.read().clone();
-    let inside = path.strip_prefix(&prefix[..]).unwrap_or_default();
-    let nodes = chain_nodes(chain, items, inside, (listing, options));
-    let items = items.to_vec();
-    let browser = Browser::new(tr!("contents"), nodes)
+    let (prefix, drawn) = (chain_prefix(chain), drawn.clone());
+    let browser = Browser::new(tr!("contents"), column_nodes(&drawn.0, options))
         .sizes_columns_to_fit(options.column_fits_names)
         .style(move |style| OutlineViewStyle {
             column_width: BROWSER_COLUMN_WIDTH,
@@ -3082,8 +3063,9 @@ fn column_view(
     browser.preview(move |paths: Vec<Vec<usize>>| {
         let chosen: Vec<Item> = paths
             .iter()
-            .filter_map(|path| path.strip_prefix(&prefix[..]))
-            .filter_map(|path| item_at(&items, path, listing))
+            .filter(|path| path.starts_with(&prefix))
+            .filter_map(|path| drawn.item(path))
+            .cloned()
             .collect();
         match chosen.is_empty() {
             true => rect().into_element(),
@@ -3627,21 +3609,35 @@ mod tests {
         std::fs::create_dir_all(root.join("a/inner")).unwrap();
         std::fs::create_dir_all(root.join("b/deep")).unwrap();
         std::fs::write(root.join("a/file.txt"), "x").unwrap();
+        std::fs::write(root.join("a/inner/deep.txt"), "x").unwrap();
         let listing: Listing = (None, false);
-        prime(&[&root, &root.join("a"), &root.join("b")]);
+        prime(&[
+            &root,
+            &root.join("a"),
+            &root.join("a/inner"),
+            &root.join("b"),
+        ]);
         let level = listed(&root, listing);
         let at =
             |items: &[Item], name: &str| items.iter().position(|item| item.name == name).unwrap();
         let (a, b) = (at(&level, "a"), at(&level, "b"));
-        let chain = vec![(level.clone(), a)];
-        let items = listed(&root.join("a"), listing);
-        let file = at(&items, "file.txt");
-        let name =
-            |path: &[usize]| node_item(&chain, &items, path, listing).map(|item| item.name.clone());
+        let chain = vec![(Rc::new(level), a)];
+        let items = Rc::new(listed(&root.join("a"), listing));
+        let (file, inner) = (at(&items, "file.txt"), at(&items, "inner"));
+        let drawn = Drawn::along(&items, &[inner], listing, &Drawn::default());
+        // A file that lands before the others leaves each row drawn with its own item until the columns are drawn anew.
+        std::fs::write(root.join("a/inner/a"), "x").unwrap();
+        prime(&[&root.join("a/inner")]);
+        let again = Drawn::along(&items, &[inner], listing, &drawn);
+        assert_eq!(again, drawn);
+        let drawn = drawn.under(&chain);
+        let name = |path: &[usize]| drawn.item(path).map(|item| item.name.clone());
         assert_eq!(name(&[a]).as_deref(), Some("a"));
         assert_eq!(name(&[a, file]).as_deref(), Some("file.txt"));
+        assert_eq!(name(&[a, inner, 0]).as_deref(), Some("deep.txt"));
         assert_eq!(name(&[b]).as_deref(), Some("b"));
-        assert_eq!(name(&[b, 0]).as_deref(), Some("deep"));
+        // No column shows what is in it.
+        assert_eq!(name(&[b, 0]), None);
         assert_eq!(column_root(&chain), Some(root.clone()));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3664,13 +3660,17 @@ mod tests {
         fs::write(&file, "x").unwrap();
         let listing = (None, false);
         prime(&[&root, &folder]);
-        let items = listed(&root, listing);
+        let list = || Rc::new(listed(&root, listing));
+        let items = list();
         let row = listed(&folder, listing)
             .iter()
             .position(|item| item.path == file)
             .unwrap();
         // The first column is the window's own; a folder's empty space acts in it; deeper items beside them.
-        let choice = |path: &[usize], rows: &[usize]| column_choice(&items, path, rows, listing);
+        let choice = |path: &[usize], rows: &[usize]| {
+            let drawn = Drawn::along(&items, path, listing, &Drawn::default());
+            column_choice(&drawn, path, rows)
+        };
         assert_eq!(column_target(&choice(&[0], &[]), false), None);
         assert_eq!(
             column_target(&choice(&[0], &[]), true),
@@ -3689,14 +3689,15 @@ mod tests {
         fs::create_dir(root.join("0")).unwrap();
         fs::create_dir(folder.join("0")).unwrap();
         prime(&[&root, &folder]);
-        let again = column_rows(&listed(&root, listing), &both, listing);
+        let (_, again) = column_rows(&list(), &both, listing);
         assert_eq!(again, (vec![1, row + 1], vec![2 - row, row + 1]));
         // Without the row that led them the others stay chosen; without their folder, nothing.
         fs::remove_file(folder.join("f.txt")).unwrap();
         prime(&[&folder]);
-        let again = column_rows(&listed(&root, listing), &both, listing);
+        let (_, again) = column_rows(&list(), &both, listing);
         assert_eq!(again, (vec![1, 1], vec![1]));
-        assert_eq!(column_rows(&[], &both, listing), (Vec::new(), Vec::new()));
+        let (_, gone) = column_rows(&Rc::default(), &both, listing);
+        assert_eq!(gone, (Vec::new(), Vec::new()));
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use bk::prelude::*;
 
 use crate::folder::Item;
-use crate::views::{self, ColumnChoice, Listing};
+use crate::views::{self, ColumnChoice, Drawn, Listing};
 
 /// Items to choose once the listing shows them.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,59 +33,56 @@ pub struct Columns {
 }
 
 impl Columns {
-    // A path the person chose names its files by the rows drawn, `before`; then the path moves with them to `next`.
+    // A path the person chose names its files by the rows `drawn`, from `before` on; then the path moves with them to
+    // the ones of `next`.
     fn follow(
         &self,
         before: &Rc<Vec<Item>>,
         next: &Rc<Vec<Item>>,
         listing: Listing,
-        followed: &mut Option<Followed>,
+        mut drawn: State<Drawn>,
+        followed: &mut Option<(Vec<usize>, Vec<usize>)>,
     ) {
         let (mut path, mut rows) = (self.path, self.rows);
         let (mut space, mut choice) = (self.space, self.choice);
         let picked = (path.read().clone(), rows.read().clone());
-        let known = followed.take();
-        let drawn = known.as_ref().map_or(listing, |known| known.listing);
-        if known.is_none_or(|known| known.at != picked) {
-            choice.set_if_modified(views::column_choice(before, &picked.0, &picked.1, drawn));
-            // A folder of the path is not listed yet: its rows are found once it is.
+        if followed.take().is_none_or(|known| known != picked) {
+            let shown = Drawn::along(before, &picked.0, listing, &drawn.peek());
+            choice.set_if_modified(views::column_choice(&shown, &picked.0, &picked.1));
+            // A folder of the path is not listed yet: its rows are found once it is, in the columns drawn then.
             if choice.peek().chain.len() < picked.0.len() && Rc::ptr_eq(before, next) {
+                drawn.set_if_modified(Drawn::default());
                 return;
             }
         }
-        let at = views::column_rows(next, &choice.peek(), listing);
-        let left = views::column_choice(next, &at.0, &at.1, listing);
-        choice.set_if_modified(left);
+        let (shown, at) = views::column_rows(next, &choice.peek(), listing);
+        choice.set_if_modified(views::column_choice(&shown, &at.0, &at.1));
         if space.peek().as_ref() == Some(&picked.0) {
             space.set_if_modified(Some(at.0.clone()));
         }
         path.set_if_modified(at.0.clone());
         rows.set_if_modified(at.1.clone());
-        *followed = Some(Followed { at, listing });
+        drawn.set_if_modified(shown);
+        *followed = Some(at);
     }
-}
-
-// The path and rows column view was left on, in the order they count.
-struct Followed {
-    at: (Vec<usize>, Vec<usize>),
-    listing: Listing,
 }
 
 #[derive(Clone, Copy)]
 pub struct Rows {
     pub items: State<Rc<Vec<Item>>>,
-    pressed: State<Rc<Vec<Item>>>,
+    /// Column view's columns on its path, which change with it: empty in the other views.
+    pub drawn: State<Drawn>,
+    pressed: State<Drawn>,
 }
 
 impl Rows {
-    /// Keeps the rows a press lands on: a drag starts later, when they may have moved.
-    pub fn press(mut self) {
-        let shown = self.items.peek().clone();
-        self.pressed.set(shown);
+    /// Keeps what was `drawn` when a press lands: a drag starts later, when the rows may have moved.
+    pub fn press(mut self, drawn: Drawn) {
+        self.pressed.set(drawn);
     }
 
-    /// The rows as they were at the last press.
-    pub fn pressed(self) -> Rc<Vec<Item>> {
+    /// What was drawn at the last press.
+    pub fn pressed(self) -> Drawn {
         self.pressed.peek().clone()
     }
 }
@@ -123,20 +120,22 @@ pub fn use_rows(
     columns: Option<Columns>,
 ) -> Rows {
     let items = use_state(|| arranged.peek().clone());
-    let pressed = use_state(|| arranged.peek().clone());
+    let (drawn, pressed) = (use_state(Drawn::default), use_state(Drawn::default));
     use_side_effect({
-        // The column view's path, rows and order already followed.
+        // The column view's path and rows already followed.
         let mut followed = None;
         move || {
             let next = arranged.read().clone();
             let (asked, listed) = (reveal.read().clone(), !pending());
             let (mut items, mut selection, mut reveal) = (items, selection, reveal);
+            let mut drawn = drawn;
             let before = items.peek().clone();
             let listing = columns.as_ref().and_then(|columns| (columns.listing)());
             if let (Some(columns), Some(listing)) = (&columns, listing) {
-                columns.follow(&before, &next, listing, &mut followed);
+                columns.follow(&before, &next, listing, drawn, &mut followed);
             } else {
                 followed = None;
+                drawn.set_if_modified(Drawn::default());
             }
             let mut chosen = paths_at(&before, &selection.peek());
             if let Some(Reveal { paths, kept }) = asked.filter(|_| listed) {
@@ -168,7 +167,11 @@ pub fn use_rows(
             items.set_if_modified(next);
         }
     });
-    Rows { items, pressed }
+    Rows {
+        items,
+        drawn,
+        pressed,
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +311,14 @@ mod tests {
 
         // Reads `folder` anew for the columns, as a change in it does, until it lists `count` items.
         fn relist(&mut self, folder: &str, count: usize) {
+            self.land(folder, count);
+            let listing = *self.rig.listing.peek();
+            self.rig.listing.set(listing);
+            self.update();
+        }
+
+        // As `relist`, before the views hear of it.
+        fn land(&self, folder: &str, count: usize) {
             let folder = self.folder.join(folder);
             views::forget_listings(|listed| listed == folder);
             let started = Instant::now();
@@ -318,9 +329,11 @@ mod tests {
                 assert!(started.elapsed() < Duration::from_secs(20));
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let listing = *self.rig.listing.peek();
-            self.rig.listing.set(listing);
-            self.update();
+        }
+
+        fn drawn(&self) -> Drawn {
+            let listing = self.rig.listing.peek().unwrap_or_default();
+            views::drawn(self.rig.rows, &[], &self.rig.path.peek(), listing)
         }
     }
 
@@ -439,10 +452,32 @@ mod tests {
     #[test]
     fn a_drag_takes_the_files_of_its_press() {
         let mut shown = Shown::new("rows-drag", &["a.txt", "b.txt"]);
-        shown.rig.rows.press();
+        shown.rig.rows.press(shown.drawn());
         shown.write(&["0-new.txt"]);
         shown.show(shown.list(false));
-        assert_eq!(shown.rig.rows.pressed()[1].name, "b.txt");
+        assert_eq!(shown.rig.rows.pressed().item(&[1]).unwrap().name, "b.txt");
+    }
+
+    #[test]
+    fn a_press_in_a_deeper_column_names_the_file_drawn_there_whatever_lands_after() {
+        let mut shown = Shown::new("rows-deep-press", &["a/b.txt", "a/c.txt"]);
+        shown.rig.listing.set(Some((None, false)));
+        shown.relist("a", 2);
+        shown.rig.path.set(vec![0, 0]);
+        shown.update();
+        // The new listing is there, but the window still draws the old one.
+        shown.write(&["a/0-new.txt"]);
+        shown.land("a", 3);
+        shown.rig.rows.press(shown.drawn());
+        shown.rig.path.set(vec![0, 1]);
+        shown.update();
+        assert_eq!(shown.names(&shown.rig.choice.peek().rows), ["a/c.txt"]);
+        assert_eq!(*shown.rig.path.peek(), [0, 2]);
+        assert_eq!(shown.drawn().item(&[0, 1]).unwrap().name, "b.txt");
+        assert_eq!(
+            shown.rig.rows.pressed().item(&[0, 1]).unwrap().name,
+            "c.txt"
+        );
     }
 
     #[test]

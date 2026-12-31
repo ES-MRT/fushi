@@ -2924,6 +2924,18 @@ impl Component for FinderWindow {
             desktop,
             stacks,
         };
+        let drawn = views::drawn(
+            rows,
+            &column_chain.read(),
+            &browser_path.read(),
+            (*sort_order.read(), *show_hidden.read()),
+        );
+        let other_drawn = views::drawn(
+            other_rows,
+            &[],
+            &other_column_path.read(),
+            (*other_sort.read(), *show_hidden.read()),
+        );
         let content = views::content(
             *mode.read(),
             (rows, &shown_details),
@@ -2940,7 +2952,7 @@ impl Component for FinderWindow {
             *icon_size.read(),
             sort_order,
             column_space,
-            (browser_path, column_rows, &column_chain.read()),
+            (browser_path, column_rows, &column_chain.read(), &drawn),
             *show_hidden.read(),
             (&current, expanded),
             grouping.read().filter(|_| !desktop),
@@ -3122,7 +3134,7 @@ impl Component for FinderWindow {
                         view.icon_size,
                         other_sort,
                         other_column_space,
-                        (other_column_path, other_column_rows, &[]),
+                        (other_column_path, other_column_rows, &[], &other_drawn),
                         *show_hidden.read(),
                         (&path, other_expanded),
                         view.grouping(),
@@ -3197,8 +3209,8 @@ impl Component for FinderWindow {
                 .height(Size::fill())
                 .on_global_pointer_down(move |_| {
                     pressed_at.set(Some(std::time::Instant::now()));
-                    rows.press();
-                    other_rows.press();
+                    rows.press(drawn.clone());
+                    other_rows.press(other_drawn.clone());
                 })
                 .on_global_file_hover({
                     let origin = drag_origin.clone();

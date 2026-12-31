@@ -553,7 +553,7 @@ mod tests {
         let folder = root.join("a");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("one"), "").unwrap();
-        let items = folder::list(&root, false).unwrap();
+        let items = std::rc::Rc::new(folder::list(&root, false).unwrap());
         // Shows the folder as a disclosed one until it lists `count` items.
         let shows = |count| {
             let started = Instant::now();
