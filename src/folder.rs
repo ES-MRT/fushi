@@ -192,8 +192,11 @@ static SHARED: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(Mutex::de
 const SHARED_KEPT: usize = 100_000;
 
 /// `Path::is_dir` for the UI thread: on a share it is what the listing found, as each question there is a trip to the
-/// server, and one that hangs would hold the window.
+/// server, and one that hangs would hold the window. On a volume that stopped answering, a path counts as one.
 pub fn is_folder(path: &Path) -> bool {
+    if crate::live::on_silent_volume(path) {
+        return true;
+    }
     match crate::platform::on_share(path) {
         true if crate::platform::is_share(path) => true,
         true => {

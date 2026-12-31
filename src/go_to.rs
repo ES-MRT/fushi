@@ -85,6 +85,9 @@ fn completions(typed: &str, home: &Path, current: &Path) -> Vec<PathBuf> {
     let cut = typed.rfind('/').map_or(0, |slash| slash + 1);
     let (folder, prefix) = typed.split_at(cut);
     let base = resolve(folder, home, current);
+    if crate::live::on_silent_volume(&base) {
+        return Vec::new();
+    }
     let wanted = prefix.to_lowercase();
     let mut found: Vec<PathBuf> = fs::read_dir(base)
         .into_iter()
@@ -344,6 +347,10 @@ impl Component for GoToPanel {
 
 /// The folder Go to Folder shows for `target` and what it selects there: a folder itself, or a file's folder with it.
 pub fn destination(target: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+    // The window says that the volume does not answer.
+    if crate::live::on_silent_volume(target) {
+        return Some((target.to_path_buf(), Vec::new()));
+    }
     match fs::metadata(target).ok()? {
         metadata if metadata.is_dir() => Some((target.to_path_buf(), Vec::new())),
         _ => Some((target.parent()?.to_path_buf(), vec![target.to_path_buf()])),

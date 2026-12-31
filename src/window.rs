@@ -2508,7 +2508,7 @@ impl Component for FinderWindow {
             .read()
             .current()
             .as_local()
-            .is_some_and(Path::is_dir);
+            .is_some_and(is_folder);
         use_menu_enabled(PANEL_COPY.id, split_shown && has_selection && other_folder);
         use_menu_enabled(PANEL_MOVE.id, split_shown && writable && other_folder);
         use_menu_enabled(

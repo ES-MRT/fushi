@@ -2217,6 +2217,9 @@ pub type ChainLevel = (Vec<Item>, usize);
 /// The folders from `folder`'s volume root down to its parent, each listed as the window lists, with the index
 /// of the folder below it: Finder's column view has a column for each (docs/finder-behavior/column-view.md).
 pub fn column_chain(folder: &Path, listing: Listing) -> Vec<ChainLevel> {
+    if crate::live::on_silent_volume(folder) {
+        return Vec::new();
+    }
     let Ok(device) = fs::metadata(folder).map(|metadata| metadata.dev()) else {
         return Vec::new();
     };
