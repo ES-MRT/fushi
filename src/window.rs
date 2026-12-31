@@ -1362,8 +1362,10 @@ impl Component for FinderWindow {
                     match chosen {
                         None => files.notice(tr!("no-file-chooser"), ""),
                         Some(chosen) => {
-                            if let Some(target) = chosen.into_iter().next() {
-                                let _ = ops::relink(&alias, &target);
+                            if let Some(target) = chosen.into_iter().next()
+                                && let Err(error) = ops::relink(&alias, &target)
+                            {
+                                files.notice(tr!("operation-failed"), error.to_string());
                             }
                         }
                     }

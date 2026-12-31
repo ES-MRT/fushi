@@ -523,8 +523,7 @@ fn absolute(path: &Path) -> io::Result<()> {
 
 /// Points the symbolic link `link` at `target`, replacing it in one rename so the link never goes missing.
 pub fn relink(link: &Path, target: &Path) -> io::Result<()> {
-    let name = link.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let staged = link.with_file_name(format!(".{}.relink", name.to_string_lossy()));
+    let staged = staged_name(link, "relink")?;
     std::os::unix::fs::symlink(target, &staged)?;
     fs::rename(&staged, link).inspect_err(|_| {
         let _ = fs::remove_file(&staged);
@@ -991,9 +990,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("new"), "n").unwrap();
         std::os::unix::fs::symlink(dir.join("gone"), dir.join("alias")).unwrap();
+        fs::write(dir.join(".alias.relink"), "left by a crash").unwrap();
         relink(&dir.join("alias"), &dir.join("new")).unwrap();
         assert_eq!(fs::read_link(dir.join("alias")).unwrap(), dir.join("new"));
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(dir).unwrap();
     }
 
