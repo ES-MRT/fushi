@@ -363,6 +363,7 @@ impl Component for FinderWindow {
         });
         let icon_size = use_state(|| CollectionViewStyle::tengen().icon_size);
         let revision = use_state(|| 0u64);
+        let copied = use_state(|| 0u64);
         // Each pane's own count of the changes other apps made in its folder (`live::stale_after`).
         let (relisted, other_relisted) = (use_state(|| 0u64), use_state(|| 0u64));
         // Split View, a Linux extra (docs/split-view.md): the window's state is the active pane's; the other pane keeps
@@ -1975,8 +1976,8 @@ impl Component for FinderWindow {
                         true => Pasteboard::general().copy(&selected),
                         false => Pasteboard::general().copy(&links(&selected)),
                     };
-                    let mut revision = files.revision;
-                    *revision.write() += 1;
+                    let mut copied = copied;
+                    *copied.write() += 1;
                 }
                 _ if id == CLEAR_TAGS => files.clear_tags(),
                 _ if TAG_DOTS.contains(&id) => {
@@ -2066,8 +2067,8 @@ impl Component for FinderWindow {
                     };
                     let quoted = preferences.peek().copy_pathname_quoted;
                     Pasteboard::general().copy(&pathnames(&paths, quoted));
-                    let mut revision = files.revision;
-                    *revision.write() += 1;
+                    let mut copied = copied;
+                    *copied.write() += 1;
                 }
                 _ if id == PASTE.id => files.paste(false, false),
                 _ if id == MOVE_ITEM_HERE.id => files.paste(true, false),
@@ -2580,8 +2581,8 @@ impl Component for FinderWindow {
                 COPY.title().to_owned()
             },
         );
-        // shortcut: the board is read on each render (Copy bumps `revision` to force one), so a copy made in another app shows once the window redraws; upgrade with a menu-will-open hook in BK.
-        files.revision.read();
+        // shortcut: the board is read on each render (Copy bumps `copied` to force one), so a copy made in another app shows once the window redraws; upgrade with a menu-will-open hook in BK.
+        copied.read();
         let pasteable = Pasteboard::general()
             .paste::<Vec<PathBuf>>()
             .map_or(0, |paths| paths.len());
@@ -2768,8 +2769,8 @@ impl Component for FinderWindow {
                     }
                     Some(path) if id == COPY_PATHNAME.id => {
                         Pasteboard::general().copy(&path.to_string_lossy().into_owned());
-                        let mut revision = files.revision;
-                        *revision.write() += 1;
+                        let mut copied = copied;
+                        *copied.write() += 1;
                     }
                     _ => {}
                 }
