@@ -1,9 +1,10 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::fs;
 use std::mem::MaybeUninit;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -434,11 +435,30 @@ fn use_flag(
     (checked, shown.is_some())
 }
 
-/// Get Info's Preview section: a text file's text, a picture, a thumbnail, else the 128 pt icon (get-info.md).
-fn preview(path: &Path) -> Element {
+/// What the Preview section draws of the file itself.
+#[derive(Clone, PartialEq)]
+enum Contents {
+    Text(String),
+    Picture(Bytes),
+}
+
+fn contents(path: &Path) -> Option<Contents> {
     // One on a share shows its thumbnail, made off the UI thread: the file itself is a download.
-    let file = !platform::on_share(path) && path.is_file();
-    if let Some(text) = file.then(|| quick_look::text(path)).flatten() {
+    if platform::on_share(path) || !path.is_file() {
+        return None;
+    }
+    if let Some(text) = quick_look::text(path) {
+        return Some(Contents::Text(text));
+    }
+    quick_look::pixel_size(path)
+        .filter(quick_look::decodes)
+        .and_then(|_| quick_look::picture_bytes(path))
+        .map(|bytes| Contents::Picture(bytes.into()))
+}
+
+/// Get Info's Preview section: a text file's text, a picture, a thumbnail, else the 128 pt icon (get-info.md).
+fn preview(path: &Path, contents: Option<Contents>) -> Element {
+    if let Some(Contents::Text(text)) = contents {
         return rect()
             .padding(Gaps::new(0.0, 0.0, 0.0, PREVIEW_INDENT))
             .child(
@@ -457,13 +477,10 @@ fn preview(path: &Path) -> Element {
             )
             .into_element();
     }
-    let picture = file
-        .then(|| quick_look::pixel_size(path))
-        .flatten()
-        .filter(quick_look::decodes)
-        .and_then(|_| quick_look::picture_bytes(path))
-        .map(Bytes::from)
-        .or_else(|| icons::picture(path, PREVIEW_WIDTH, false));
+    let picture = match contents {
+        Some(Contents::Picture(bytes)) => Some(bytes),
+        _ => icons::picture(path, PREVIEW_WIDTH, false),
+    };
     match picture {
         Some(bytes) => Image::data(bytes).size(PREVIEW_WIDTH).into_element(),
         None => rect()
@@ -530,12 +547,18 @@ impl Component for InfoWindow {
         let (stationery, can_stationery) =
             use_flag(current, platform::stationery, platform::set_stationery);
         let (locked, can_lock) = use_flag(current, platform::locked, platform::set_locked);
+        // One undo step for the whole typing, unless another edit came between.
+        let typing = use_hook(|| Rc::new(Cell::new(false)));
         use_side_effect(move || {
             let typed = tags::parse(tag_text.read().as_bytes());
             let path = current.peek().clone();
             let before = tags::tags(&path);
             if typed != before && tags::set_tags(&path, &typed).is_ok() {
                 icons::restyle(std::slice::from_ref(&path));
+                let (mut undo, _) = window::undo_stacks();
+                if typing.replace(true) && extended(&mut undo.write(), &path, &before, &typed) {
+                    return;
+                }
                 window::record(Step {
                     action: "tags-edit",
                     name: platform::display_name(&path),
@@ -550,7 +573,15 @@ impl Component for InfoWindow {
         });
         // The header icon takes the selection, and Edit then copies, pastes or cuts the item's own image
         // (folder-customization.md §3).
-        icons::use_icon_updates();
+        let (arrived, restyled) = icons::use_icon_arrivals();
+        let _ = (arrived.read(), restyled.read());
+        let previewed = use_memo(move || {
+            // A rotated picture is another file.
+            restyled.read();
+            (*panes.preview.read())
+                .then(|| contents(&current.read()))
+                .flatten()
+        });
         let mut icon_selected = use_state(|| false);
         let icon_chosen = *icon_selected.read();
         use_menu_enabled(COPY.id, icon_chosen);
@@ -585,13 +616,18 @@ impl Component for InfoWindow {
         let name_text = use_state(|| file_name(&self.0));
         let pending = use_state(|| None::<(String, String)>);
         let alert_shown = use_state(|| false);
+        let (refused, refused_shown) = (use_state(String::new), use_state(|| false));
         let preferences = use_defaults::<Preferences>(ID);
         let rename_to = move |typed: String| {
             let (mut current, mut name_text) = (current, name_text);
             let from = current.peek().clone();
             let to = from.with_file_name(&typed);
-            match to == from || ops::rename_item(&from, &to).is_ok() {
-                true => {
+            let renamed = match to == from {
+                true => Ok(()),
+                false => ops::rename_item(&from, &to),
+            };
+            match renamed {
+                Ok(()) => {
                     // Finder's Undo renames it back, from any window (RN2).
                     if to != from {
                         window::record(Step {
@@ -603,7 +639,12 @@ impl Component for InfoWindow {
                     }
                     current.set(to)
                 }
-                false => name_text.set(file_name(&from)),
+                Err(error) => {
+                    name_text.set(file_name(&from));
+                    let (mut refused, mut refused_shown) = (refused, refused_shown);
+                    refused.set(error.to_string());
+                    refused_shown.set(true);
+                }
             }
         };
         // Return renames, with Finder's alert when the extension changes and the setting asks for it.
@@ -631,7 +672,7 @@ impl Component for InfoWindow {
             }
         };
         // More Info: Spotlight and the date's words answer on the UI thread (a worker formatting the date never
-        // reported back); only a picture is read off it.
+        // reported back); only a picture's header is read off it.
         let last_opened = use_hook({
             let path = path.clone();
             move || platform::last_opened(&path).map(format::date_absolute)
@@ -742,22 +783,13 @@ impl Component for InfoWindow {
             }
         });
         let owner_name = user_name(owner).unwrap_or_else(|| owner.to_string());
-        let accounts = vec![
-            vec![
-                match owner == user {
-                    true => tr!("account-me", name = owner_name),
-                    false => owner_name,
-                },
-                privilege_name(privilege(mode, 6)).to_owned(),
-            ],
-            vec![
-                group_name(group).unwrap_or_else(|| group.to_string()),
-                privilege_name(privilege(mode, 3)).to_owned(),
-            ],
-            vec![
-                tr!("account-everyone").to_owned(),
-                privilege_name(privilege(mode, 0)).to_owned(),
-            ],
+        let accounts = [
+            match owner == user {
+                true => tr!("account-me", name = owner_name),
+                false => owner_name,
+            },
+            group_name(group).unwrap_or_else(|| group.to_string()),
+            tr!("account-everyone").to_owned(),
         ];
         let summary = access_summary(privilege(
             mode,
@@ -849,6 +881,10 @@ impl Component for InfoWindow {
                     event.key,
                     Key::Named(NamedKey::Backspace | NamedKey::Delete)
                 );
+                // Tab moves on to a field, whose keys are its own.
+                if event.key == Key::Named(NamedKey::Tab) {
+                    icon_selected.set_if_modified(false);
+                }
                 let path = current.peek().clone();
                 if deleting && *icon_selected.peek() && platform::has_custom_icon(&path) {
                     set_image(&path, None);
@@ -953,7 +989,11 @@ impl Component for InfoWindow {
                         .into_element()
                     }))
                     .maybe_child(document.then(|| Divider::new().into_element()))
-                    .child(section(tr!("info-preview"), panes.preview, preview(&path)))
+                    .child(section(
+                        tr!("info-preview"),
+                        panes.preview,
+                        preview(&path, previewed.read().clone()),
+                    ))
                     .child(Divider::new())
                     .child(section(
                         tr!("info-sharing"),
@@ -964,8 +1004,7 @@ impl Component for InfoWindow {
                             .child(Text::new(summary).font(SUBHEADLINE))
                             .child(VStack::new().width(Size::fill()).spacing(6.0).children(
                                 accounts.into_iter().zip(chosen).zip(ACCOUNT_SYMBOLS).map(
-                                    |((account, state), symbol)| {
-                                        let label = account.first().cloned().unwrap_or_default();
+                                    |((label, state), symbol)| {
                                         let popup = PRIVILEGES
                                             .iter()
                                             .fold(
@@ -1033,6 +1072,11 @@ impl Component for InfoWindow {
                 })
                 .cancel(tr!("cancel-button"), |_| {})
             })
+            .alert(refused_shown, move || {
+                window::warning(tr!("operation-failed"), refused.read().clone())
+                    .confirm(tr!("ok"), |_| {})
+                    .single_button()
+            })
             .alert(alert_shown, move || {
                 let (typed, old) = pending.read().clone().unwrap_or_default();
                 let new = ops::split_extension(&typed, false).1.to_owned();
@@ -1052,6 +1096,25 @@ impl Component for InfoWindow {
     }
 }
 
+// Makes `after` the end of the last step when that step is this item's tags up to `before`.
+fn extended(undo: &mut [Step], path: &Path, before: &[String], after: &[String]) -> bool {
+    match undo.last_mut().map(|step| &mut step.changes[..]) {
+        Some(
+            [
+                Change::Tagged {
+                    path: kept,
+                    after: end,
+                    ..
+                },
+            ],
+        ) if kept == path && end == before => {
+            *end = after.to_vec();
+            true
+        }
+        _ => false,
+    }
+}
+
 const PNG: &[u8] = b"\x89PNG";
 
 // A folder's image replaces its symbol or emoji, as Finder's Paste deletes `#S` without asking.
@@ -1067,6 +1130,40 @@ fn set_image(path: &Path, png: Option<&[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_a_tag_letter_by_letter_is_one_undo_step() {
+        let tags = |name: &str| vec![name.to_owned()];
+        let tagged = |path: &str, after: &str| Change::Tagged {
+            path: path.into(),
+            before: Vec::new(),
+            after: tags(after),
+        };
+        let mut undo = vec![Step {
+            changes: vec![tagged("/f/a", "W")],
+            ..Step::default()
+        }];
+        assert!(extended(
+            &mut undo,
+            Path::new("/f/a"),
+            &tags("W"),
+            &tags("Wo")
+        ));
+        assert_eq!(undo[0].changes, [tagged("/f/a", "Wo")]);
+        assert!(!extended(
+            &mut undo,
+            Path::new("/f/a"),
+            &tags("X"),
+            &tags("Xo")
+        ));
+        assert!(!extended(
+            &mut undo,
+            Path::new("/f/b"),
+            &tags("Wo"),
+            &tags("Wor")
+        ));
+        assert!(!extended(&mut [], Path::new("/f/a"), &[], &tags("W")));
+    }
 
     #[test]
     fn where_starts_at_the_startup_disk_for_a_folder_on_it() {
