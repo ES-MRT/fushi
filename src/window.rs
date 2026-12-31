@@ -272,8 +272,10 @@ impl Component for FinderWindow {
         // Finder keeps these four for the next windows and launches (ShowSidebar, ShowPreviewPane, ShowPathbar, ShowStatusBar).
         let sidebar_shown = use_app_storage("show_sidebar", true);
         let preview_shown = use_app_storage("show_preview", false);
+        let desktop = opened.as_ref().is_some_and(|open| open.desktop);
         // Gallery view keeps its preview column with the folder's View Options; the other views share Show Preview.
         let preview_on = move || match *mode.read() {
+            _ if desktop => false,
             ViewMode::Gallery => view_settings.read().gallery_preview,
             _ => *preview_shown.read(),
         };
@@ -286,7 +288,6 @@ impl Component for FinderWindow {
         let status_bar_shown = use_app_storage("show_status_bar", false);
         // Finder's status bar grows or shrinks the window by its height, top edge fixed (micro-animations.md §9).
         let status_bar_was = use_hook(|| Rc::new(Cell::new(*status_bar_shown.peek())));
-        let desktop = opened.as_ref().is_some_and(|open| open.desktop);
         // The desktop shows no status bar, so it never grows for one.
         if status_bar_was.get() != *status_bar_shown.read() && !desktop {
             status_bar_was.set(*status_bar_shown.peek());
