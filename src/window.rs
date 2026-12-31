@@ -1788,17 +1788,18 @@ impl Component for FinderWindow {
                         true => (0..listed.len()).collect(),
                         false => selection.peek().clone(),
                     };
+                    let stored = stored.unwrap_or_default();
+                    let rows = desktop::rows(*content_size.peek(), pitch);
                     let arranged = match views::is_clean_up_by(id) {
-                        false => {
-                            views::clean_up(&listed, &stored.unwrap_or_default(), &cleaned, pitch)
+                        false if desktop => {
+                            let grid = (rows, columns);
+                            desktop::clean_up(&stored, &listed, &cleaned, grid, pitch)
                         }
-                        true if desktop => {
-                            let rows = desktop::rows(*content_size.peek(), pitch);
-                            Some(desktop::clean_up_by(
-                                &views::sorted_names(id, &listed),
-                                rows,
-                            ))
-                        }
+                        false => views::clean_up(&listed, &stored, &cleaned, pitch),
+                        true if desktop => Some(desktop::clean_up_by(
+                            &views::sorted_names(id, &listed),
+                            rows,
+                        )),
                         true => Some(views::clean_up_by(id, &listed, columns)),
                     };
                     if let Some(arranged) = arranged {

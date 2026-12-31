@@ -47,6 +47,22 @@ pub fn on_screen((column, row): (f32, f32), columns: usize) -> (f32, f32) {
     ((columns.max(1) - 1) as f32 - column, row)
 }
 
+/// Clean Up over the cells the desktop shows, an icon that came after the others were moved included; with none moved
+/// they stand in the grid already.
+pub fn clean_up(
+    stored: &Positions,
+    items: &[Item],
+    cleaned: &[usize],
+    (rows, columns): (usize, usize),
+    pitch: (f32, f32),
+) -> Option<Positions> {
+    if stored.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = items.iter().map(views::position_key).collect();
+    views::clean_up(items, &fill(stored, &names, rows, columns), cleaned, pitch)
+}
+
 /// Every one of `names` in `positions`: a name without a cell, or with one past the `columns` × `rows` grid of a
 /// smaller screen, takes the next free one in Finder's order, `rows` to a column.
 pub fn fill(positions: &Positions, names: &[String], rows: usize, columns: usize) -> Positions {
@@ -340,6 +356,20 @@ mod tests {
         assert_eq!(filled.len(), 2);
         assert_eq!(filled["kept"], (0.0, 0.0));
         assert_eq!(filled["new"], (0.0, 1.0));
+    }
+
+    #[test]
+    fn clean_up_counts_an_icon_that_came_after_the_others_were_moved() {
+        let pitch = (112.0, 112.0);
+        let items = [item("/d/moved", false), item("/d/new", false)];
+        let stored = Positions::from([("moved".into(), (2.3, 1.2))]);
+        let cleaned = clean_up(&stored, &items, &[0, 1], (3, 4), pitch).unwrap();
+        assert_eq!(cleaned["moved"], (2.0, 1.0));
+        assert_eq!(cleaned["new"], (0.0, 0.0));
+        assert_eq!(
+            clean_up(&Positions::new(), &items, &[0, 1], (3, 4), pitch),
+            None
+        );
     }
 
     #[test]
