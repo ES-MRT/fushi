@@ -288,7 +288,7 @@ fn copy_file(
 const CHUNK: usize = 8 << 20;
 
 /// Copies `from` into `to` a chunk at a time, telling `keep_going` each chunk; the bytes copied, or Stop.
-fn copy_chunks(
+pub fn copy_chunks(
     from: &mut impl io::Read,
     mut to: impl io::Write,
     keep_going: &dyn Fn(u64) -> bool,

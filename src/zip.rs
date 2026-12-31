@@ -11,6 +11,9 @@ use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
+use crate::folder::available_space;
+use crate::ops::copy_chunks;
+
 // PKWARE's APPNOTE.TXT 6.3: record signatures, general purpose flags (bit 3 data descriptor, bit 11 UTF-8) and modes.
 const LOCAL: u32 = 0x0403_4b50;
 const DESCRIPTOR: u32 = 0x0807_4b50;
@@ -41,6 +44,8 @@ struct Entry {
 struct Counter<W> {
     inner: W,
     written: u64,
+    // The archive's own device and inode: a folder being compressed may hold it.
+    own: (u64, u64),
 }
 
 impl<W: Write> Write for Counter<W> {
@@ -164,9 +169,11 @@ fn write_archive(
         .write(true)
         .create_new(true)
         .open(archive)?;
+    let made = file.metadata()?;
     let mut out = Counter {
         inner: BufWriter::new(file),
         written: 0,
+        own: (made.dev(), made.ino()),
     };
     let mut entries = Vec::new();
     let written = items
@@ -196,6 +203,10 @@ fn add(
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
+    if (metadata.dev(), metadata.ino()) == out.own {
+        // As tar: the archive would hold its own growing data until the disk is full.
+        return Ok(());
+    }
     let mut entry = Entry {
         name,
         flags: UTF8,
@@ -227,6 +238,7 @@ fn add(
             add(out, entries, &child.path(), name, keep_going)
         });
     } else if metadata.is_file() {
+        small(metadata.len())?;
         entry.flags |= WITH_DESCRIPTOR;
         entry.method = DEFLATED;
         local_header(out, &entry)?;
@@ -258,23 +270,12 @@ fn deflate_file(
     out: &mut impl Write,
     keep_going: &dyn Fn(u64) -> bool,
 ) -> io::Result<(u32, u64)> {
-    let mut file = File::open(path)?;
     let mut deflate = Hashing {
         inner: DeflateEncoder::new(out, Compression::default()),
         hasher: Hasher::new(),
         size: 0,
     };
-    let mut buffer = vec![0; 1 << 20];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        deflate.write_all(&buffer[..read])?;
-        if !keep_going(read as u64) {
-            return Err(crate::ops::stopped());
-        }
-    }
+    copy_chunks(&mut File::open(path)?, &mut deflate, keep_going)?;
     let Hashing {
         inner,
         hasher,
@@ -395,11 +396,15 @@ fn safe_name(name: &[u8]) -> Option<PathBuf> {
 }
 
 /// Expands the ZIP file `archive` into the empty folder `into`. An entry that would land outside `into` refuses the
-/// whole archive; macOS's `__MACOSX` resource forks are skipped; symlinks are made last, so nothing is written
-/// through them. `keep_going` answering false stops it between entries.
+/// whole archive, as do entries that declare more bytes than the disk has free; macOS's `__MACOSX` resource forks are
+/// skipped; symlinks are made last, so nothing is written through them. `keep_going` answering false stops it.
 pub fn extract(archive: &Path, into: &Path, keep_going: &dyn Fn() -> bool) -> io::Result<()> {
     let mut file = BufReader::new(File::open(archive)?);
     let entries = central_directory(&mut file)?;
+    let declared: u64 = entries.iter().map(|entry| u64::from(entry.size)).sum();
+    if available_space(into).is_some_and(|free| declared > free) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
     let (mut links, mut folders) = (Vec::new(), Vec::new());
     for entry in &entries {
         if !keep_going() {
@@ -424,7 +429,7 @@ pub fn extract(archive: &Path, into: &Path, keep_going: &dyn Fn() -> bool) -> io
                 return Err(broken());
             }
             let mut data = Vec::new();
-            copy_data(&mut file, entry, &mut data)?;
+            copy_data(&mut file, entry, &mut data, keep_going)?;
             links.push((target, data));
             continue;
         }
@@ -432,7 +437,7 @@ pub fn extract(archive: &Path, into: &Path, keep_going: &dyn Fn() -> bool) -> io
             .write(true)
             .create_new(true)
             .open(&target)?;
-        copy_data(&mut file, entry, &mut made)?;
+        copy_data(&mut file, entry, &mut made, keep_going)?;
         if let Some(modified) = from_dos_time(entry.time) {
             let _ = made.set_modified(modified);
         }
@@ -456,8 +461,13 @@ pub fn extract(archive: &Path, into: &Path, keep_going: &dyn Fn() -> bool) -> io
 const LINK_BYTES: u32 = 4096;
 
 // Streams an entry's data into `out`, checked against the size and CRC its record declares; a deflated entry that
-// inflates past its size stops there, so a small archive cannot fill memory or disk.
-fn copy_data(file: &mut (impl Read + Seek), entry: &Entry, out: &mut impl Write) -> io::Result<()> {
+// inflates past its size stops there, so what `extract` counted is all it writes.
+fn copy_data(
+    file: &mut (impl Read + Seek),
+    entry: &Entry,
+    out: &mut impl Write,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let mut header = [0; 30];
     file.seek(SeekFrom::Start(u64::from(entry.offset)))?;
     file.read_exact(&mut header)?;
@@ -473,14 +483,12 @@ fn copy_data(file: &mut (impl Read + Seek), entry: &Entry, out: &mut impl Write)
         size: 0,
     };
     let size = u64::from(entry.size);
-    match entry.method {
-        STORED => io::copy(&mut packed.take(size), &mut checked)?,
-        DEFLATED => io::copy(
-            &mut DeflateDecoder::new(packed).take(size + 1),
-            &mut checked,
-        )?,
+    let mut data: Box<dyn Read> = match entry.method {
+        STORED => Box::new(packed.take(size)),
+        DEFLATED => Box::new(DeflateDecoder::new(packed).take(size + 1)),
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
+    copy_chunks(&mut data, &mut checked, &|_| keep_going())?;
     if checked.size != size || checked.hasher.finalize() != entry.crc {
         return Err(broken());
     }
@@ -596,6 +604,64 @@ mod tests {
         fs::create_dir(dir.join("out")).unwrap();
         assert!(extract(&dir.join("bomb.zip"), &dir.join("out"), &|| true).is_err());
         assert!(fs::metadata(dir.join("out/zeros")).unwrap().len() <= 11);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_inside_what_it_holds_leaves_itself_out() {
+        let dir = scratch("own");
+        fs::write(dir.join("nota.txt"), "n").unwrap();
+        let archive = dir.join("Archivo.zip");
+        compress(std::slice::from_ref(&dir), &archive, &|written| {
+            assert!(written < 100, "the archive read itself");
+            true
+        })
+        .unwrap();
+        let entries = central_directory(&mut File::open(&archive).unwrap()).unwrap();
+        assert_eq!(entries.len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn entries_larger_than_the_free_space_or_stopped_midway_are_refused() {
+        let dir = scratch("space");
+        let entry = |compressed: u32, size| Entry {
+            name: b"zeros".to_vec(),
+            flags: UTF8,
+            method: STORED,
+            time: (0, 0x21),
+            crc: 0,
+            compressed,
+            size,
+            mode: 0o100_644,
+            offset: 0,
+        };
+        let mut archive = one_entry(&entry(0, 0), b"");
+        let start = archive.len() - 22 - 46 - 5;
+        let mut huge = Vec::new();
+        central_header(&mut huge, &entry(u32::MAX, u32::MAX)).unwrap();
+        let records = huge.repeat(0xFFFE);
+        let end = archive.split_off(archive.len() - 22);
+        archive.truncate(start);
+        archive.extend(records);
+        archive.extend(&end[..8]);
+        archive.extend([0xFE, 0xFF, 0xFE, 0xFF]);
+        archive.extend(&end[12..]);
+        fs::write(dir.join("huge.zip"), archive).unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        let refused = extract(&dir.join("huge.zip"), &dir.join("out"), &|| true).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_dir(dir.join("out")).unwrap().count(), 0);
+        let data = vec![0; 20 << 20];
+        let long = one_entry(&entry(data.len() as u32, data.len() as u32), &data);
+        fs::write(dir.join("long.zip"), long).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stopped = extract(&dir.join("long.zip"), &dir.join("out"), &|| {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        });
+        assert!(crate::ops::is_stopped(&stopped.unwrap_err()));
+        assert!(fs::metadata(dir.join("out/zeros")).unwrap().len() < data.len() as u64);
         fs::remove_dir_all(dir).unwrap();
     }
 
