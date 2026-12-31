@@ -73,6 +73,7 @@
             postFixup = ''
               patchelf --add-rpath ${
                 pkgs.lib.makeLibraryPath [
+                  pkgs.curl
                   pkgs.vulkan-loader
                   pkgs.libglvnd
                   pkgs.wayland
