@@ -1280,17 +1280,23 @@ impl Component for FinderWindow {
         });
         // With nothing chosen the browser's keys act in the window folder's own column, as Finder's type-select, Tab and
         // arrows do there.
-        use_side_effect(move || {
-            let prefix = views::chain_prefix(&column_chain.read());
-            let inside = column_path.read().clone();
-            let mut browser_path = browser_path;
-            browser_path.set_if_modified([prefix, inside].concat());
+        // The chain whose rows `browser_path` counts: a newer one may hold another folder in the same row.
+        let counted = use_hook(|| Rc::new(RefCell::new(Vec::new())));
+        use_side_effect({
+            let counted = counted.clone();
+            move || {
+                let chain = column_chain.read().clone();
+                let (prefix, inside) = (views::chain_prefix(&chain), column_path.read().clone());
+                counted.replace(chain);
+                let mut browser_path = browser_path;
+                browser_path.set_if_modified([prefix, inside].concat());
+            }
         });
         // A choice in a column above the window's folder moves the window, as Finder's shows the chosen folder,
         // or a chosen file's folder with the file chosen.
         use_side_effect(move || {
             let path = browser_path.read().clone();
-            let chain = column_chain.peek();
+            let chain = counted.borrow().clone();
             let prefix = views::chain_prefix(&chain);
             if let Some(inside) = path.strip_prefix(&prefix[..]) {
                 let mut column_path = column_path;

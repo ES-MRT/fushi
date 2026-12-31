@@ -17,7 +17,8 @@ use crate::window::{FinderWindow, Open};
 // One folder window per test binary: two on parallel test threads abort in AppKit on macOS (a foreign exception).
 #[test]
 fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without_a_crash() {
-    let folder = std::env::temp_dir().join(format!("fushi-smoke-{}", std::process::id()));
+    let above = std::env::temp_dir().join(format!("fushi-smoke-{}", std::process::id()));
+    let folder = above.join("shown");
     fs::create_dir_all(folder.join("inner")).unwrap();
     fs::write(folder.join("note.txt"), "note").unwrap();
     let open = Open::at(Location::Local(folder.clone()), Vec::new());
@@ -73,5 +74,26 @@ fn a_first_run_hides_the_path_bar_and_each_view_goes_up_back_and_forward_without
         window.runner.press_key(Key::Named(NamedKey::Tab));
         assert_eq!(window.runner.sync_and_update().focus, focus, "{}", view.id);
     }
-    let _ = fs::remove_dir_all(folder);
+    // Column view stays in its folder while others come and go beside it.
+    window.perform(AS_COLUMNS.id);
+    let beside = above.join("beside");
+    std::thread::scope(|scope| {
+        let neighbor = scope.spawn(|| {
+            for _ in 0..100 {
+                fs::create_dir(&beside).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+                fs::remove_dir(&beside).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        while !neighbor.is_finished() {
+            window.run_for(Duration::from_millis(20));
+        }
+    });
+    let started = Instant::now();
+    while !named(&window, "inner") {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        window.run_for(Duration::from_millis(20));
+    }
+    let _ = fs::remove_dir_all(above);
 }
