@@ -50,7 +50,8 @@ pub fn wait_for(path: &Path, ready: impl Fn() -> bool) -> io::Result<()> {
 }
 
 /// Calls `changed` on its own thread with the folders whose entries changed, a burst at a time; a full queue
-/// (`IN_Q_OVERFLOW`) counts as a change of every folder. A folder that cannot be watched is left out.
+/// (`IN_Q_OVERFLOW`) counts as a change of every folder. A folder that is not there yet is looked for each second, as
+/// GLib does every four; one that cannot be watched for another reason is left out.
 pub fn watch(
     folders: Vec<PathBuf>,
     changed: impl Fn(Vec<PathBuf>) + Send + 'static,
@@ -58,7 +59,11 @@ pub fn watch(
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
     let add = |inotify: &Inotify, folders: Vec<PathBuf>| -> Vec<_> {
         (folders.into_iter())
-            .filter_map(|folder| Some((inotify.add_watch(&folder, EVENTS).ok()?, folder)))
+            .filter_map(|folder| match inotify.add_watch(&folder, EVENTS) {
+                Ok(descriptor) => Some((Some(descriptor), folder)),
+                Err(Errno::ENOENT) => Some((None, folder)),
+                Err(_) => None,
+            })
             .collect()
     };
     // Watching a folder on a share asks its server, which the caller, the UI thread, does not wait for.
@@ -70,12 +75,10 @@ pub fn watch(
     std::thread::spawn(move || {
         watched.extend(add(&inotify, far));
         let mut burst = Burst::default();
-        let mut lost = Vec::new();
         loop {
-            // A lost folder may come back at any time: look for it each second until it does.
-            let idle = match lost.is_empty() {
-                true => PollTimeout::NONE,
-                false => PollTimeout::from(1000u16),
+            let idle = match watched.iter().any(|(descriptor, _)| descriptor.is_none()) {
+                true => PollTimeout::from(1000u16),
+                false => PollTimeout::NONE,
             };
             let timeout = burst.wait(Instant::now()).map_or(idle, |wait| {
                 // Whole milliseconds, rounded up: a wait under one would poll at 0 in a loop until the burst is due.
@@ -96,22 +99,24 @@ pub fn watch(
             for event in inotify.read_events().unwrap_or_default() {
                 let now = Instant::now();
                 let overflow = event.mask.contains(AddWatchFlags::IN_Q_OVERFLOW);
-                if event.mask.contains(AddWatchFlags::IN_IGNORED) {
-                    lost.push(event.wd);
+                for (descriptor, folder) in &mut watched {
+                    if overflow || *descriptor == Some(event.wd) {
+                        burst.add(folder.clone(), now);
+                    }
+                    if event.mask.contains(AddWatchFlags::IN_IGNORED)
+                        && *descriptor == Some(event.wd)
+                    {
+                        *descriptor = None;
+                    }
                 }
-                watched
-                    .iter()
-                    .filter(|(descriptor, _)| overflow || *descriptor == event.wd)
-                    .for_each(|(_, folder)| burst.add(folder.clone(), now));
             }
-            // A folder deleted and made again under its path (`rm -rf build && mkdir build`) is watched again, and
+            // A folder made after its watch, or deleted and made again under its path (`rm -rf build && mkdir build`),
             // counts as changed.
             for (descriptor, folder) in &mut watched {
-                if lost.contains(descriptor)
+                if descriptor.is_none()
                     && let Ok(new) = inotify.add_watch(folder.as_path(), EVENTS)
                 {
-                    lost.retain(|old| old != descriptor);
-                    *descriptor = new;
+                    *descriptor = Some(new);
                     burst.add(folder.clone(), Instant::now());
                 }
             }
@@ -145,6 +150,22 @@ mod tests {
         let _listener = UnixListener::bind(&socket).unwrap();
         assert!(back.recv_timeout(Duration::from_secs(5)).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_made_after_its_watch_is_watched() {
+        let dir = std::env::temp_dir().join(format!("fushi-late-{}", std::process::id()));
+        let (sender, changes) = std::sync::mpsc::channel();
+        let _watcher = watch(vec![dir.clone()], move |folders| {
+            let _ = sender.send(folders);
+        })
+        .unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            std::slice::from_ref(&dir)
+        );
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

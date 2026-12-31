@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -54,8 +54,9 @@ pub fn mount() {
 /// Mounts the account whose files are at `uri`, or finds it mounted; false when no account is. It mounts the volume GVfs
 /// makes of each account, whose id is that URI: only this way GVfs asks the account for its password, where
 /// `gio mount URI` asks the person (GVfs `monitor/goa/goavolume.c`). GVfs refuses a second mount while one runs, such as
-/// the one a new window starts: it waits for that one's end.
+/// the one a new window starts: it waits for that one's end, but not for ever, as its server may never answer.
 pub fn mount_one(uri: &str) -> io::Result<bool> {
+    let asked = Instant::now();
     loop {
         let output = gio(&["mount", "-d", uri])?;
         let message = String::from_utf8_lossy(&output.stderr);
@@ -65,7 +66,7 @@ pub fn mount_one(uri: &str) -> io::Result<bool> {
         if message.contains("No volume for given ID") {
             return Ok(false);
         }
-        if message.contains("already pending") {
+        if message.contains("already pending") && asked.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }

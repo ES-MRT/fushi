@@ -103,37 +103,29 @@ pub fn find(query: &search::Query, scope: &Path, limit: usize) -> (Vec<Item>, bo
     let meets = |path: &Path| meets(path, &query.criteria, sys::mime_type, sys::tags);
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut found = Vec::new();
-    let mut cut = false;
+    // One hit past the limit ends the search.
+    let cut = AtomicBool::new(false);
     let mut take = |item: Item| {
-        if meets(&item.path) && !seen.contains(&item.path) {
+        if !cut.load(Ordering::Relaxed) && !seen.contains(&item.path) && meets(&item.path) {
             match found.len() < limit {
                 true => {
                     seen.insert(item.path.clone());
                     found.push(item);
                 }
-                false => cut = true,
+                false => cut.store(true, Ordering::Relaxed),
             }
         }
-        !cut
     };
     let indexed = gather(&names_query(query, scope));
     let walks = indexed.is_none();
-    indexed
-        .into_iter()
-        .flatten()
+    (indexed.into_iter().flatten())
+        .take_while(|_| !cut.load(Ordering::Relaxed))
         .filter_map(found_item)
-        .for_each(|item| {
-            take(item);
-        });
-    let stop = AtomicBool::new(false);
-    beyond_index(query, scope, &stop, walks, |items| {
-        for item in items {
-            if !take(item) {
-                stop.store(true, Ordering::Relaxed);
-            }
-        }
+        .for_each(&mut take);
+    beyond_index(query, scope, &cut, walks, |items| {
+        items.into_iter().for_each(&mut take)
     });
-    (found, cut)
+    (found, cut.into_inner())
 }
 
 /// What the service's index does not answer: LocalSearch's content matches, then, when `walks`, the walk's names
@@ -150,6 +142,7 @@ fn beyond_index(
     let found = |paths: &[PathBuf]| {
         paths
             .iter()
+            .take_while(|_| !stop.load(Ordering::Relaxed))
             .filter_map(|path| folder::found_at(path))
             .collect()
     };

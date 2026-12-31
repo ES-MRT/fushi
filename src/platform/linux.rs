@@ -243,7 +243,6 @@ pub fn places(_home: &Path) -> Vec<Place> {
     .collect()
 }
 
-/// The folders of GTK's `settings.ini`, user's first, GTK 4's before GTK 3's.
 // GNOME keeps the theme in GSettings, not in settings.ini.
 fn gnome_icon_theme() -> Option<String> {
     if !installed("gsettings") {
@@ -260,11 +259,13 @@ fn gnome_icon_theme() -> Option<String> {
     (output.status.success() && !name.is_empty()).then_some(name)
 }
 
+/// The folders of GTK's `settings.ini` that exist, user's first, GTK 4's before GTK 3's.
 fn gtk_settings_dirs() -> Vec<PathBuf> {
     std::iter::once(config_home())
         .chain(ctappearance::xdg::config_dirs())
         .chain([PathBuf::from("/etc")])
         .flat_map(|dir| ["gtk-4.0", "gtk-3.0"].map(|gtk| dir.join(gtk)))
+        .filter(|dir| dir.is_dir())
         .collect()
 }
 
@@ -1684,7 +1685,7 @@ fn localsearch(query: &str, scope: &Path) -> zbus::Result<Vec<PathBuf>> {
         "SELECT DISTINCT ?url WHERE {{ ?file a nfo:FileDataObject ; nie:url ?url . \
          FILTER (STRSTARTS(?url, \"{}/\")) \
          {{ ?file nfo:fileName ?name . FILTER (CONTAINS(LCASE(?name), \"{}\")) }}{contents} }}",
-        literal(&bk::portal::file_uri(scope)),
+        literal(bk::portal::file_uri(scope).trim_end_matches('/')),
         literal(&query.to_lowercase())
     );
     let (mut reader, writer) = io::pipe()?;
