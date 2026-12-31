@@ -672,11 +672,15 @@ impl Component for OpenPanel {
                 false => (Symbol::ChevronUp, tr!("collapse-panel")),
             };
             tool_group()
-                .child(tool(symbol, title, CONTROL_HEIGHT).on_press(move |_| {
-                    let mut selection = selection;
-                    selection.set_if_modified(Vec::new());
-                    save_expanded.toggle();
-                }))
+                .child(
+                    tool(symbol, title, CONTROL_HEIGHT)
+                        .refuses_first_responder(true)
+                        .on_press(move |_| {
+                            let mut selection = selection;
+                            selection.set_if_modified(Vec::new());
+                            save_expanded.toggle();
+                        }),
+                )
                 .into_element()
         });
         let mut rows = match saves_file {
@@ -752,6 +756,7 @@ impl Component for OpenPanel {
                 })
         });
         let footer = rect()
+            .key("footer")
             .width(Size::fill())
             .height(Size::px(match compact {
                 true => COMPACT_FOOTER,
@@ -845,6 +850,8 @@ impl Component for OpenPanel {
             .maybe_child((!compact).then(|| rect().width(Size::px(SIDEBAR_WIDTH)).child(sidebar)))
             .child(
                 rect()
+                    // The sidebar comes and goes before it: with no key the name typed starts selected again.
+                    .key("panel")
                     .width(Size::fill())
                     .height(Size::fill())
                     .content(Content::Flex)
