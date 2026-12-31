@@ -150,6 +150,18 @@ impl Open {
         }
     }
 
+    /// The folder and the items whose request brings this window forward instead of opening another, while it is at
+    /// `here`: BK compares the values, and `current` is where the window was when it last told.
+    fn answers(&self, here: &Location) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let now = Self {
+            current: Rc::new(RefCell::new(here.clone())),
+            ..self.clone()
+        };
+        let asked = Self::at(here.clone(), self.select.clone());
+        let folder = here.as_local().filter(|_| now == asked)?;
+        Some((folder.to_path_buf(), asked.select))
+    }
+
     /// A window on the home folder that connects to `uri` and opens its share.
     fn server(uri: &Path) -> Option<Self> {
         Some(Self {
@@ -1483,6 +1495,7 @@ impl Component for FinderWindow {
             }
         });
         let window_status = bk::platform::WindowControls::get().status;
+        let value = use_hook(|| self.0.clone());
         use_side_effect(move || {
             if desktop {
                 return;
@@ -1506,6 +1519,8 @@ impl Component for FinderWindow {
                     location,
                     view: *mode.read(),
                     selection: files.selected(),
+                    answers: (value.as_ref())
+                        .and_then(|open| open.answers(history.read().current())),
                     activated: window_status.read().activated,
                 },
             );
@@ -5976,6 +5991,22 @@ mod tests {
                 vec![PathBuf::from("/home/user/Fotos")]
             ))
         );
+    }
+
+    #[test]
+    fn a_window_answers_the_request_it_opened_on_only_while_it_is_there() {
+        let (home, a) = (Location::Local("/h".into()), Location::Local("/a".into()));
+        let select = vec![PathBuf::from("/a/x")];
+        let open = Open::at(a.clone(), select.clone());
+        assert_eq!(open.answers(&a), Some(("/a".into(), select)));
+        assert_eq!(open.answers(&home), None);
+        // Gone to the folder from another one, or opened there for a search, a request opens a window of its own.
+        assert_eq!(Open::at(home, Vec::new()).answers(&a), None);
+        let searching = Open {
+            searching: true,
+            ..Open::at(a.clone(), Vec::new())
+        };
+        assert_eq!(searching.answers(&a), None);
     }
 
     #[test]

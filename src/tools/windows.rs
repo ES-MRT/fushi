@@ -15,6 +15,8 @@ pub struct Shown {
     pub location: String,
     pub view: ViewMode,
     pub selection: Vec<PathBuf>,
+    /// The folder and the items whose request only brings the window forward (`Open::answers`).
+    pub answers: Option<(PathBuf, Vec<PathBuf>)>,
     pub activated: bool,
 }
 
@@ -169,18 +171,19 @@ fn instance() -> Result<&'static bk::app::Instance, Failure> {
     crate::INSTANCE.get().ok_or_else(|| message("no-instance"))
 }
 
-/// The frontmost of `all` that shows `folder` with `chosen` selected.
-fn showing(all: &[(u64, Shown)], folder: &Path, chosen: &[PathBuf]) -> Option<u64> {
+/// The one of `all` that a request for `folder` with `chosen` brings forward: BK takes the first one opened. Another
+/// window that shows the folder is the person's, and a new one opens beside it.
+fn answering(all: &[(u64, Shown)], folder: &Path, chosen: &[PathBuf]) -> Option<u64> {
     all.iter()
-        .find(|(_, shown)| {
-            shown.location == located(folder)
-                && chosen.iter().all(|path| shown.selection.contains(path))
+        .filter(|(_, shown)| {
+            (shown.answers.as_ref()).is_some_and(|(at, select)| at == folder && select == chosen)
         })
         .map(|(id, _)| *id)
+        .min()
 }
 
-/// Asks this instance to show `paths`, as FileManager1's methods do, and answers the window on `folder`: the one that
-/// already showed it, which only comes forward, or the new one once it is up.
+/// Asks this instance to show `paths`, as FileManager1's methods do, and answers the window on `folder`: the one the
+/// request brings forward, or the new one once it is up.
 fn shown(show: Show, paths: &[PathBuf], folder: &Path) -> Result<u64, Failure> {
     let (before, open) = (newest(), windows());
     let chosen = if show == Show::Items { paths } else { &[] };
@@ -190,7 +193,7 @@ fn shown(show: Show, paths: &[PathBuf], folder: &Path) -> Result<u64, Failure> {
         startup_id: String::new(),
     };
     instance()?.open(request.uris(), None);
-    match showing(&open, folder, chosen) {
+    match answering(&open, folder, chosen) {
         Some(id) => Ok(id),
         None => wait(|all| {
             all.iter()
@@ -318,19 +321,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_answers_for_a_folder_and_its_selection_and_a_name_that_is_not_utf8_serializes() {
-        use std::os::unix::ffi::OsStrExt;
-        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
-        let on = |location: &str, selection: Vec<PathBuf>| Shown {
-            location: location.to_owned(),
+    fn a_request_answers_the_window_it_brings_forward_not_another_one_on_the_folder() {
+        let (folder, file) = (PathBuf::from("/a"), PathBuf::from("/a/x"));
+        let on = |answers: Option<Vec<PathBuf>>| Shown {
+            location: "/a".to_owned(),
             view: ViewMode::Icons,
-            selection,
+            selection: vec![file.clone()],
+            answers: answers.map(|select| (folder.clone(), select)),
             activated: false,
         };
-        let all = [(1, on("/b", Vec::new())), (2, on("/a", vec![odd.clone()]))];
-        assert_eq!(showing(&all, Path::new("/a"), &[]), Some(2));
-        let other = [PathBuf::from("/a/x")];
-        assert_eq!(showing(&all, Path::new("/a"), &other), None);
+        let (moved, opened) = (on(None), on(Some(Vec::new())));
+        let all = [(4, moved.clone()), (3, opened.clone()), (2, opened)];
+        assert_eq!(answering(&all, &folder, &[]), Some(2));
+        assert_eq!(answering(&all, &folder, std::slice::from_ref(&file)), None);
+        assert_eq!(answering(&all, Path::new("/b"), &[]), None);
+        assert_eq!(answering(&[(4, moved)], &folder, &[]), None);
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_serializes() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
         assert_eq!(json!(all_located(&[odd])), json!(["/a/\u{fffd}"]));
     }
 }
