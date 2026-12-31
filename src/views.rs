@@ -934,7 +934,7 @@ fn listed_image(item: &Item, size: f32, previews: bool) -> Image {
         return Image::contents_of_file(document).size(size).app_icon();
     }
     let path = item.path.clone();
-    let shown = (size.to_bits(), previews, icons::generation());
+    let shown = (size.to_bits(), previews, icons::generation(&path));
     let key = (
         &item.path,
         shown,
@@ -1893,7 +1893,7 @@ pub fn icon_view(
                         path: item.path.clone(),
                         size: icon_size,
                         image: image.into_element(),
-                        shown: icons::generation(),
+                        shown: icons::generation(&item.path),
                     }
                     .into_element(),
                     false => image.into_element(),

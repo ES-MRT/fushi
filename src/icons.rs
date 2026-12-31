@@ -4,7 +4,6 @@ use std::fs::Metadata;
 use std::hash::Hash;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 
 use bk::app::use_watched;
@@ -62,6 +61,9 @@ thread_local! {
     // Customize Folder's symbols by name, as the platform draws them.
     static SYMBOLS: RefCell<HashMap<String, Option<Bytes>>> = RefCell::new(HashMap::new());
     static THUMBNAILS_ARRIVED: Cell<u64> = const { Cell::new(0) };
+    // Where that count stood when each item's icon last changed, and when all of them did.
+    static CHANGED: RefCell<HashMap<PathBuf, u64>> = RefCell::new(HashMap::new());
+    static ALL_CHANGED: Cell<u64> = const { Cell::new(0) };
     static RESTYLES: Cell<u64> = const { Cell::new(0) };
     // The tags that tint a folder, by name; none while Settings ▸ Tags turns folder tints off.
     static TINTS: RefCell<Vec<(String, TagColor)>> = const { RefCell::new(Vec::new()) };
@@ -186,7 +188,7 @@ type Page = (Bytes, u32);
 // shortcut: emptied whole at PAGE_CACHE entries and blind to a file's changes; key it by mtime if that matters.
 static PAGES: LazyLock<Mutex<HashMap<PageKey, Option<Page>>>> = LazyLock::new(Mutex::default);
 const PAGE_CACHE: usize = 64;
-static PAGE_MADE: AtomicBool = AtomicBool::new(false);
+static PAGES_MADE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 // One worker renders pages apart from the thumbnails' queue, the newest asked first: the pointer crossing 200 PDFs
 // renders the last; the skipped ones are forgotten, so a view still drawing one asks again.
 static PAGER: LazyLock<mpsc::Sender<PageKey>> = LazyLock::new(|| {
@@ -205,8 +207,9 @@ static PAGER: LazyLock<mpsc::Sender<PageKey>> = LazyLock::new(|| {
             drop(pages);
             let page =
                 platform::page(&key.0, key.1, key.2).map(|(png, count)| (Bytes::from(png), count));
+            let path = key.0.clone();
             lock(&PAGES).insert(key, page);
-            PAGE_MADE.store(true, Ordering::Relaxed);
+            lock(&PAGES_MADE).push(path);
             platform::wake_all(&WAKERS);
         }
     });
@@ -314,7 +317,7 @@ pub fn use_folder_colors(tints: Vec<(String, TagColor)>) {
     if recolored || TINTS.with(|current| *current.borrow() != tints) {
         TINTS.set(tints);
         CACHE.set(Drawn::new());
-        THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+        change_all();
         platform::wake_all(&WAKERS);
     }
 }
@@ -335,9 +338,32 @@ pub fn listed(path: &Path, metadata: &Metadata) {
     }
 }
 
-/// Goes up each time a cached icon may have changed, so a picture that loads its icon when drawn knows to load it again.
-pub fn generation() -> (u64, u64) {
-    (THUMBNAILS_ARRIVED.get(), platform::icon_revision())
+/// Differs each time the cached icon of `path` may have changed, so a picture that loads its icon when drawn knows to
+/// load it again, and one thumbnail that arrives loads one icon.
+pub fn generation(path: &Path) -> (u64, u64) {
+    let changed = match path.is_absolute() {
+        true => CHANGED.with_borrow(|changed| changed.get(path).copied().unwrap_or(0)),
+        // An iOS device's item is drawn from a stand-in's icon (`device_stand_in`).
+        false => THUMBNAILS_ARRIVED.get(),
+    };
+    (changed.max(ALL_CHANGED.get()), platform::icon_revision())
+}
+
+const CHANGED_KEPT: usize = 10_000;
+
+fn change(paths: impl IntoIterator<Item = PathBuf>) {
+    if CHANGED.with_borrow(HashMap::len) >= CHANGED_KEPT {
+        return change_all();
+    }
+    let count = THUMBNAILS_ARRIVED.get() + 1;
+    THUMBNAILS_ARRIVED.set(count);
+    CHANGED.with_borrow_mut(|changed| changed.extend(paths.into_iter().map(|path| (path, count))));
+}
+
+fn change_all() {
+    THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+    ALL_CHANGED.set(THUMBNAILS_ARRIVED.get());
+    CHANGED.set(HashMap::new());
 }
 
 /// After Fushi changes what items show (tags, Customize Folder, an image): names each folder's look for other file
@@ -393,8 +419,9 @@ pub fn use_icon_arrivals() -> (State<u64>, State<u64>) {
 }
 
 fn forget_changed_icons() {
-    if PAGE_MADE.swap(false, Ordering::Relaxed) {
-        THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+    let paged = std::mem::take(&mut *lock(&PAGES_MADE));
+    if !paged.is_empty() {
+        change(paged);
     }
     let changed = platform::changed_icons();
     let restyled = std::mem::take(&mut *lock(&RESTYLED));
@@ -403,8 +430,8 @@ fn forget_changed_icons() {
     }
     platform::forget_thumbnails(&restyled);
     // A relist after a checkout restyles thousands of paths: sets keep the retains linear.
-    let restyled: HashSet<&PathBuf> = restyled.iter().collect();
-    let changed: HashSet<&Key> = changed.iter().collect();
+    let restyled: HashSet<PathBuf> = restyled.into_iter().collect();
+    let changed: HashSet<Key> = changed.into_iter().collect();
     PICTURES.with(|pictures| {
         pictures
             .borrow_mut()
@@ -417,7 +444,11 @@ fn forget_changed_icons() {
             .icons
             .retain(|key, _| !restyled.contains(&key.0) && !changed.contains(key));
     });
-    THUMBNAILS_ARRIVED.set(THUMBNAILS_ARRIVED.get() + 1);
+    change(
+        restyled
+            .into_iter()
+            .chain(changed.into_iter().map(|key| key.0)),
+    );
 }
 
 #[cfg(test)]
@@ -436,9 +467,15 @@ mod tests {
         listed(&path, &fs::metadata(&path).unwrap());
         assert!(CACHE.with(|cache| cache.borrow().icons.contains_key(&key)));
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let beside = path.with_extension("beside");
+        let (before, others) = (generation(&path), generation(&beside));
         listed(&path, &fs::metadata(&path).unwrap());
         forget_changed_icons();
         assert!(!CACHE.with(|cache| cache.borrow().icons.contains_key(&key)));
+        assert_ne!(generation(&path), before);
+        assert_eq!(generation(&beside), others);
+        change_all();
+        assert_ne!(generation(&beside), others);
         fs::remove_file(path).unwrap();
     }
 }
