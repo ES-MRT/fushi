@@ -576,7 +576,7 @@ impl Component for FinderWindow {
             } else if folder == Location::Computer {
                 // Finder's Computer view ends with Network, which Fushi has on Linux (GVfs's `network:///`).
                 let network = platform::BROWSES_NETWORK
-                    .then(|| place_item(tr!("network"), &Location::Network.to_uri()));
+                    .then(|| place_item(tr!("network"), Location::Network.to_uri()));
                 volumes
                     .read()
                     .iter()
@@ -3721,19 +3721,13 @@ pub fn tag_items(preferences: &Preferences, known: &[String]) -> Vec<Item> {
         .cloned();
     listed
         .chain(others)
-        .map(|name| ItemData {
-            display: name.clone(),
-            path: Path::new(tags::TAG_ROWS).join(&name),
-            is_dir: true,
-            size: 0,
-            modified: None,
-            created: None,
-            tags: vec![name.clone()],
-            kind: tr!("folder").to_owned(),
-            stack: Vec::new(),
-            name,
+        .map(|name| {
+            let row = place_item(&name, Path::new(tags::TAG_ROWS).join(&name));
+            Item::from(ItemData {
+                tags: vec![name],
+                ..(*row).clone()
+            })
         })
-        .map(Item::from)
         .collect()
 }
 
@@ -3800,12 +3794,12 @@ pub(crate) fn device_copy_failure(
     (title.to_owned(), io::Error::new(error.kind(), ""))
 }
 
-// A place that opens by its URI (the Network item, a network place): it is no file, so it has no size, date or tags.
-fn place_item(name: &str, target: &str) -> Item {
+// A place shown as an item (Network and its places by their URI, a volume, a tag): no file, so it has no size, date or tags.
+fn place_item(name: &str, target: impl Into<PathBuf>) -> Item {
     Item::from(ItemData {
         name: name.to_owned(),
         display: name.to_owned(),
-        path: PathBuf::from(target),
+        path: target.into(),
         is_dir: true,
         size: 0,
         modified: None,
@@ -3818,18 +3812,7 @@ fn place_item(name: &str, target: &str) -> Item {
 
 // Built from the mount list alone: a volume that stops answering must not hold up the window.
 fn volume_item(volume: &Volume) -> Option<Item> {
-    Some(Item::from(ItemData {
-        name: volume.name.clone(),
-        display: volume.name.clone(),
-        path: volume.path.clone()?,
-        is_dir: true,
-        size: 0,
-        modified: None,
-        created: None,
-        tags: Vec::new(),
-        kind: tr!("folder").to_owned(),
-        stack: Vec::new(),
-    }))
+    Some(place_item(&volume.name, volume.path.clone()?))
 }
 
 /// The folder Enclosing Folder opens: from a volume's root, the Computer view, as Finder's.
