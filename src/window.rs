@@ -5113,6 +5113,7 @@ impl Files {
     /// ⌃0: the selected items lose every tag, one undo step (Finder's N79.2).
     fn clear_tags(self) {
         let paths = self.selected();
+        let mut error = None;
         let changes: Vec<Change> = paths
             .iter()
             .filter_map(|path| {
@@ -5126,13 +5127,16 @@ impl Files {
                         before,
                         after: Vec::new(),
                     }),
-                    Err(error) => {
-                        self.notice(tr!("operation-failed"), error.to_string());
+                    Err(failed) => {
+                        error.get_or_insert(failed);
                         None
                     }
                 }
             })
             .collect();
+        if let Some(error) = error {
+            self.notice(tr!("operation-failed"), error.to_string());
+        }
         icons::restyle(&paths);
         self.record(Step {
             action: "tag-clear",
@@ -5147,36 +5151,32 @@ impl Files {
     fn toggle_tag(self, paths: &[PathBuf], name: &str) -> bool {
         let adding = !tags::all_have(paths, name);
         let before: Vec<Vec<String>> = paths.iter().map(|path| tags::tags(path)).collect();
-        let added = match tags::toggle(paths, name) {
-            Err(error) => {
-                self.notice(tr!("operation-failed"), error.to_string());
-                false
-            }
-            Ok(()) => {
-                let changes: Vec<Change> = paths
-                    .iter()
-                    .zip(before)
-                    .filter_map(|(path, before)| {
-                        let after = tags::tags(path);
-                        (after != before).then(|| Change::Tagged {
-                            path: path.clone(),
-                            before,
-                            after,
-                        })
-                    })
-                    .collect();
-                self.record(Step {
-                    action: if adding { "tag-add" } else { "tag-remove" },
-                    name: name.to_owned(),
-                    count: changes.len(),
-                    changes,
-                });
-                adding
-            }
-        };
+        let toggled = tags::toggle(paths, name);
+        if let Err(error) = &toggled {
+            self.notice(tr!("operation-failed"), error.to_string());
+        }
+        // The items before one that refuses its tag keep theirs, and Undo takes those back.
+        let changes: Vec<Change> = paths
+            .iter()
+            .zip(before)
+            .filter_map(|(path, before)| {
+                let after = tags::tags(path);
+                (after != before).then(|| Change::Tagged {
+                    path: path.clone(),
+                    before,
+                    after,
+                })
+            })
+            .collect();
+        self.record(Step {
+            action: if adding { "tag-add" } else { "tag-remove" },
+            name: name.to_owned(),
+            count: changes.len(),
+            changes,
+        });
         icons::restyle(paths);
         self.refresh(paths.to_vec());
-        added
+        adding && toggled.is_ok()
     }
 
     /// A drop into `folder`, as Finder's: a move within a volume and a copy across one; ⌥ copies, ⌘ moves
