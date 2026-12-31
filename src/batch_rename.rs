@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -89,23 +90,30 @@ fn date_mark(modified: Option<SystemTime>) -> String {
         .unwrap_or_default()
 }
 
-/// The items and the names `rule` gives them, in the order the window shows them.
-pub fn plan(rule: &Rule, items: &[PathBuf]) -> Vec<(PathBuf, String)> {
+/// The items and the names `rule` gives them, in the order the window shows them; one it leaves alone keeps its name byte
+/// for byte, as a name need not be UTF-8.
+pub fn plan(rule: &Rule, items: &[PathBuf]) -> Vec<(PathBuf, OsString)> {
     items
         .iter()
         .zip(0..)
         .filter_map(|(path, position)| {
-            let name = path.file_name()?.to_string_lossy().into_owned();
+            let old = path.file_name()?;
+            let name = old.to_string_lossy();
             let metadata = path.symlink_metadata().ok();
             let is_dir = metadata.as_ref().is_some_and(|metadata| metadata.is_dir());
             let date = date_mark(metadata.and_then(|metadata| metadata.modified().ok()));
-            Some((path.clone(), renamed(rule, &name, is_dir, position, &date)))
+            let new = renamed(rule, &name, is_dir, position, &date);
+            let new = match new == name {
+                true => old.to_owned(),
+                false => new.into(),
+            };
+            Some((path.clone(), new))
         })
         .collect()
 }
 
 /// Whether `planned` gives two items the same path: the second rename would fail after the first had run.
-pub fn clashes(planned: &[(PathBuf, String)]) -> bool {
+pub fn clashes(planned: &[(PathBuf, OsString)]) -> bool {
     let mut seen = HashSet::new();
     !planned
         .iter()
@@ -114,24 +122,32 @@ pub fn clashes(planned: &[(PathBuf, String)]) -> bool {
 
 /// The renames `planned` asks for, ordered so that none meets a name another planned item still holds: that item goes
 /// first; items that trade names in a ring start with one parked under a hidden temporary name.
-pub fn steps(planned: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
-    let mut left: Vec<(PathBuf, PathBuf)> = planned
+pub fn steps(planned: &[(PathBuf, OsString)]) -> Vec<(PathBuf, PathBuf)> {
+    let mut renames: Vec<(PathBuf, PathBuf)> = planned
         .iter()
         .map(|(from, name)| (from.clone(), from.with_file_name(name)))
         .filter(|(from, to)| from != to)
         .collect();
-    let mut steps = Vec::new();
-    while let Some((first, _)) = left.first() {
-        let held: HashSet<&PathBuf> = left.iter().map(|(from, _)| from).collect();
-        match left.iter().position(|(_, to)| !held.contains(to)) {
-            Some(free) => steps.push(left.remove(free)),
-            None => {
-                let name = first.file_name().unwrap_or_default().to_string_lossy();
-                let parked = first.with_file_name(format!(".{name}.renaming"));
-                steps.push((first.clone(), parked.clone()));
-                left[0].0 = parked;
-            }
+    let holders: HashMap<PathBuf, usize> = (renames.iter().zip(0..))
+        .map(|((from, _), index)| (from.clone(), index))
+        .collect();
+    let mut chained = vec![false; renames.len()];
+    let mut steps = Vec::with_capacity(renames.len());
+    for first in 0..renames.len() {
+        let (mut chain, mut next) = (Vec::new(), Some(first));
+        while let Some(index) = next.filter(|&index| !chained[index]) {
+            chained[index] = true;
+            chain.push(index);
+            next = holders.get(&renames[index].1).copied();
         }
+        if !chain.is_empty() && next == Some(first) {
+            let from = &renames[first].0;
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            let parked = from.with_file_name(format!(".{name}.renaming"));
+            steps.push((from.clone(), parked.clone()));
+            renames[first].0 = parked;
+        }
+        steps.extend(chain.iter().rev().map(|&index| renames[index].clone()));
     }
     steps
 }
@@ -140,7 +156,7 @@ pub fn steps(planned: &[(PathBuf, String)]) -> Vec<(PathBuf, PathBuf)> {
 #[derive(PartialEq)]
 pub struct RenamePanel {
     pub items: Vec<PathBuf>,
-    pub rename: Callback<Vec<(PathBuf, String)>, ()>,
+    pub rename: Callback<Vec<(PathBuf, OsString)>, ()>,
     pub close: Callback<(), ()>,
 }
 
@@ -175,10 +191,9 @@ impl Component for RenamePanel {
                 start: start.read().trim().parse().unwrap_or(1),
             },
         };
-        let planned = plan(&rule, &self.items);
-        let example = planned
+        let example = plan(&rule, &self.items[..self.items.len().min(1)])
             .first()
-            .map(|(_, name)| name.clone())
+            .map(|(_, name)| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let place_popup = |state| {
             PopUpButton::new(tr!("batch-where"), state)
@@ -247,6 +262,7 @@ impl Component for RenamePanel {
                 ),
         };
         let (rename, close) = (self.rename.clone(), self.close.clone());
+        let items = self.items.clone();
         VStack::new()
             .width(Size::px(560.0))
             .spacing(12.0)
@@ -285,7 +301,7 @@ impl Component for RenamePanel {
                         Button::new(tr!("batch-rename"))
                             .style(|button| button.bordered_prominent())
                             .keyboard_shortcut(Shortcut::DEFAULT_ACTION)
-                            .on_press(move |_| rename.call(planned.clone())),
+                            .on_press(move |_| rename.call(plan(&rule, &items))),
                     ),
             )
     }
@@ -294,13 +310,14 @@ impl Component for RenamePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn two_items_given_one_name_clash() {
         let plan = |names: [&str; 2]| {
             [
-                (PathBuf::from("/f/IMG_1.JPG"), names[0].to_owned()),
-                (PathBuf::from("/f/IMG_2.JPG"), names[1].to_owned()),
+                (PathBuf::from("/f/IMG_1.JPG"), names[0].into()),
+                (PathBuf::from("/f/IMG_2.JPG"), names[1].into()),
             ]
         };
         assert!(clashes(&plan(["2026-12-15.JPG", "2026-12-15.JPG"])));
@@ -309,10 +326,10 @@ mod tests {
 
     #[test]
     fn steps_free_each_name_before_it_is_taken_and_park_one_item_of_a_ring() {
-        let planned = |pairs: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        let planned = |pairs: &[(&str, &str)]| -> Vec<(PathBuf, OsString)> {
             pairs
                 .iter()
-                .map(|(from, to)| (PathBuf::from(format!("/d/{from}")), (*to).to_owned()))
+                .map(|(from, to)| (PathBuf::from(format!("/d/{from}")), to.into()))
                 .collect()
         };
         let step = |from: &str, to: &str| {
@@ -338,6 +355,22 @@ mod tests {
                 step(".a.renaming", "b")
             ]
         );
+    }
+
+    #[test]
+    fn a_name_the_rule_leaves_alone_is_not_renamed_though_it_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let named = |name: &[u8]| Path::new("/d").join(OsString::from_vec(name.to_vec()));
+        let items = [named(b"caf\xe9.jpeg"), named(b"foto.jpeg")];
+        let rule = |find: &str| Rule::Replace {
+            find: find.into(),
+            with: "imagen".into(),
+        };
+        assert_eq!(
+            steps(&plan(&rule("foto"), &items)),
+            [(items[1].clone(), named(b"imagen.jpeg"))]
+        );
+        assert_eq!(steps(&plan(&rule("caf"), &items)).len(), 1);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -4794,17 +4795,16 @@ impl Files {
     }
 
     /// The Rename window's names, in turn, as one Undo step; a refused or taken name stops it there.
-    fn rename_all(self, planned: Vec<(PathBuf, String)>) {
+    fn rename_all(self, planned: Vec<(PathBuf, OsString)>) {
         let name = planned
             .first()
             .map(|(path, _)| platform::display_name(path))
             .unwrap_or_default();
         let refused = batch_rename::clashes(&planned)
             || planned.iter().any(|(from, name)| {
-                let changes = from
-                    .file_name()
-                    .is_some_and(|old| old.to_string_lossy() != name.as_str());
-                changes && (name.is_empty() || ops::refusal(name).is_some())
+                from.file_name() != Some(name)
+                    && (name.to_str())
+                        .is_none_or(|name| name.is_empty() || ops::refusal(name).is_some())
             });
         let mut error = refused.then(|| {
             let refused = io::ErrorKind::InvalidInput.into();
