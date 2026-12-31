@@ -56,6 +56,16 @@ const WIDE_ROW: f32 = 470.0;
 // The tabs and the longest option need this much; a narrower window scrolls the page sideways instead of clipping.
 const NARROWEST: f32 = 640.0;
 
+// Whether a setting of the device is another than the one the page follows: only then its own box moves, and what the
+// person marked in the others stays.
+fn changed(
+    known: Option<idevice::Settings>,
+    now: idevice::Settings,
+    setting: fn(&idevice::Settings) -> bool,
+) -> bool {
+    known.is_none_or(|known| setting(&known) != setting(&now))
+}
+
 fn label(text: String) -> Element {
     Text::new(text)
         .font(Font {
@@ -157,10 +167,17 @@ impl Component for DeviceView {
         let follows = settings.filter(|_| *synced.peek() != settings);
         let (mut place, mut encrypt, mut wifi) = (states.place, states.encrypt, states.wifi);
         if let Some(settings) = follows {
+            let known = *synced.peek();
             synced.set(Some(settings));
-            place.set(usize::from(!settings.cloud_backup));
-            encrypt.set(settings.encrypted);
-            wifi.set(settings.wifi);
+            if changed(known, settings, |device| device.cloud_backup) {
+                place.set(usize::from(!settings.cloud_backup));
+            }
+            if changed(known, settings, |device| device.encrypted) {
+                encrypt.set(settings.encrypted);
+            }
+            if changed(known, settings, |device| device.wifi) {
+                wifi.set(settings.wifi);
+            }
         }
         let device_wifi = settings.map(|settings| settings.wifi);
         let refused = use_task(
@@ -636,4 +653,23 @@ fn storage_bar(phone: &Phone) -> Element {
         )
         .child(Button::new(tr!("device-sync")).disabled(true))
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_the_device_changed_moves_only_its_own_box() {
+        let known = idevice::Settings::default();
+        let now = idevice::Settings {
+            wifi: true,
+            ..known
+        };
+        assert!(changed(Some(known), now, |device| device.wifi));
+        assert!(!changed(Some(known), now, |device| device.cloud_backup));
+        assert!(!changed(Some(known), now, |device| device.encrypted));
+        // The page's first reading fills every box.
+        assert!(changed(None, now, |device| device.cloud_backup));
+    }
 }
