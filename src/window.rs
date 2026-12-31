@@ -5667,7 +5667,7 @@ impl Files {
             true => ops::split_extension(&name, false).0.to_owned(),
             false => name,
         };
-        let suggestions = match bk::app::load_defaults::<Preferences>(ID).suggest_file_names {
+        let suggestions = match self.preferences.peek().suggest_file_names {
             true => {
                 let siblings: Vec<String> = self
                     .items
