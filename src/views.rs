@@ -274,18 +274,17 @@ pub fn content(
                     let Some(path) = items.get(row).map(|item| &item.path) else {
                         return;
                     };
-                    let inside = match nested {
+                    let opens = !expanded.peek().contains(path);
+                    let inside = match opens && nested {
                         true => nested_folders(path, show_hidden),
                         false => Vec::new(),
                     };
                     let mut open = expanded.write();
-                    match open.insert(path.clone()) {
-                        true => open.extend(inside),
+                    match opens {
+                        true => open.extend(std::iter::once(path.clone()).chain(inside)),
+                        false if nested => open.retain(|folder| !folder.starts_with(path)),
                         false => {
                             open.remove(path);
-                            for folder in &inside {
-                                open.remove(folder);
-                            }
                         }
                     }
                 }
@@ -2276,7 +2275,7 @@ pub fn disclose(items: Vec<Item>, expanded: &HashSet<PathBuf>, listing: Listing)
         .collect()
 }
 
-// Every folder inside `folder`, at any depth: what an Option-click on its triangle opens or closes. A link is not
+// Every folder inside `folder`, at any depth: what an Option-click on its triangle opens. A link is not
 // followed, as `z -> /` would walk the whole disk, or a loop forever.
 // It is one user action that needs the whole tree, so it lists as it goes rather than through `listed`.
 // It runs on the UI thread, so it reads names and entry types only, not each item's metadata.
