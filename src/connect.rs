@@ -67,6 +67,13 @@ const CLEAR_RECENTS: &str = "clear-recent-servers";
 
 impl Component for ConnectPanel {
     fn render(&self) -> impl IntoElement {
+        let (address, connecting, done) = (self.address, self.connecting, self.done.clone());
+        // shortcut: an address counts as recent when Fushi connects to it, not once the mount succeeds.
+        let recents = use_app_storage("recent_servers", Vec::<String>::new());
+        let favorites = use_app_storage("favorite_servers", Vec::<String>::new());
+        let mut clearing = use_state(|| false);
+        let chosen = use_state(|| None::<usize>);
+        // After the hooks: a place on the network opens the sheet here, and ⌘K then goes back to the address.
         if let Some(uri) = self.connecting.read().clone() {
             return Mounting {
                 uri,
@@ -75,12 +82,6 @@ impl Component for ConnectPanel {
             }
             .into_element();
         }
-        let (address, connecting, done) = (self.address, self.connecting, self.done.clone());
-        // shortcut: an address counts as recent when Fushi connects to it, not once the mount succeeds.
-        let recents = use_app_storage("recent_servers", Vec::<String>::new());
-        let favorites = use_app_storage("favorite_servers", Vec::<String>::new());
-        let mut clearing = use_state(|| false);
-        let chosen = use_state(|| None::<usize>);
         let connect = move || {
             if let Some(uri) = server_uri(&address.peek()) {
                 let next = remembered(&recents.peek(), &uri, RECENT_SERVERS);
