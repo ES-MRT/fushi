@@ -192,8 +192,8 @@ fn measure_on(path: &Path, device: u64, stop: &AtomicBool) -> (u64, u64, u64) {
         })
 }
 
-/// A flag set when the window closes, so its size count stops walking.
-fn use_closed() -> Arc<AtomicBool> {
+/// A flag set when the view goes, so its size count stops walking.
+pub fn use_closed() -> Arc<AtomicBool> {
     let closed = use_hook(|| Arc::new(AtomicBool::new(false)));
     use_drop({
         let closed = closed.clone();

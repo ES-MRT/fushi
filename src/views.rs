@@ -2591,12 +2591,16 @@ impl Component for Preview {
             }
         });
         // Finder counts folders and reads Last Opened without holding up the pane: «--» until they land.
-        // shortcut: a count runs on after the selection moves on; add a stop flag if big folders show the cost.
+        let closed = info::use_closed();
         let found = use_published(None, {
             let shown = paths.clone();
             move |publisher| {
                 std::thread::spawn(move || {
-                    let bytes = shown.iter().map(|path| info::measure(path).0).sum();
+                    let sizes =
+                        (shown.iter()).map(|path| view_options::folder_bytes(path, &closed));
+                    let Some(bytes) = sizes.sum::<Option<u64>>() else {
+                        return;
+                    };
                     // Finder leaves Last Opened out for an item Spotlight has no last-used date for.
                     let opened = shown
                         .iter()
