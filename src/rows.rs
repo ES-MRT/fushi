@@ -33,6 +33,14 @@ pub struct Columns {
 }
 
 impl Columns {
+    // The files chosen, none where a folder's empty space was clicked.
+    fn chosen(&self) -> Vec<PathBuf> {
+        match self.space.peek().as_ref() == Some(&*self.path.peek()) {
+            true => Vec::new(),
+            false => self.choice.peek().rows.clone(),
+        }
+    }
+
     // A path the person chose names its files by the rows `drawn`, from `before` on; then the path moves with them to
     // the ones of `next`.
     fn follow(
@@ -161,7 +169,10 @@ pub fn use_rows(
             let mut chosen = paths_at(&before, &selection.peek());
             if let Some(Reveal { paths, kept }) = asked {
                 // A chosen file that went meanwhile is no other choice.
-                let still = paths_at(&next, &rows_of(&next, &chosen));
+                let still = match columns.as_ref().filter(|_| listing.is_some()) {
+                    Some(columns) => columns.chosen(),
+                    None => paths_at(&next, &rows_of(&next, &chosen)),
+                };
                 let other = match &kept {
                     Some(kept) => still.iter().any(|path| !kept.contains(path)),
                     None => !still.is_empty(),
@@ -458,6 +469,26 @@ mod tests {
         shown.write(&["0-copy.txt"]);
         shown.show(shown.list(false));
         assert_eq!(shown.chosen(), ["a.txt"]);
+    }
+
+    #[test]
+    fn what_an_operation_made_leaves_a_file_chosen_meanwhile_in_a_deeper_column() {
+        let mut shown = Shown::new("rows-reveal-deep", &["a/b.txt", "a/c.txt"]);
+        shown.rig.listing.set(Some((None, false)));
+        shown.relist("a", 2);
+        let copied = |shown: &mut Shown, meanwhile: usize| {
+            shown.rig.path.set(vec![0, 0]);
+            shown.update();
+            let kept = Some(vec![shown.folder.join("a/b.txt")]);
+            let paths = vec![shown.folder.join("a")];
+            shown.rig.path.set(vec![0, meanwhile]);
+            shown.rig.reveal.set(Some(Reveal { paths, kept }));
+            shown.update();
+            assert!(shown.rig.reveal.peek().is_none());
+            shown.names(&shown.rig.choice.peek().rows)
+        };
+        assert_eq!(copied(&mut shown, 1), ["a/c.txt"]);
+        assert_eq!(copied(&mut shown, 0), ["a"]);
     }
 
     #[test]

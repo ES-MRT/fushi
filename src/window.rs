@@ -3666,6 +3666,8 @@ struct Transfer {
     name: String,
     /// The item a stopped copy left half made, until Stop's question keeps or removes it.
     partial: Option<PathBuf>,
+    /// What was chosen when it began, before any question it asks.
+    kept: Vec<PathBuf>,
 }
 
 fn step_title(undo: bool, step: &Step) -> String {
@@ -4265,6 +4267,8 @@ struct Runner {
 
 /// What an operation on a thread hands back to its window.
 enum Finished {
+    /// What a thread ended with (`Files::background`), and what was chosen when it began.
+    Work(Vec<PathBuf>, Box<Finished>),
     /// A paste that ended (`Ok(None)`), stopped at a taken name (the item and whether Merge applies), or failed.
     Transfer(Transfer, io::Result<Option<(PathBuf, bool)>>),
     Step(Step, Option<(String, io::Error)>),
@@ -4634,17 +4638,17 @@ impl Files {
     }
 
     /// Lists the folder again and selects `paths` once the new listing lands.
-    fn refresh(mut self, paths: Vec<PathBuf>) {
-        if !paths.is_empty() {
-            self.reveal_here(paths);
-        }
-        *self.revision.write() += 1;
+    fn refresh(self, paths: Vec<PathBuf>) {
+        self.refresh_after(self.kept(), paths);
     }
 
-    /// Chooses `paths` in the folder shown once it lists them, unless something else is chosen meanwhile.
-    fn reveal_here(mut self, paths: Vec<PathBuf>) {
-        let kept = Some(paths_at(&self.items.peek(), &self.selection.peek()));
-        self.reveal.set(Some(Reveal { paths, kept }));
+    /// As `refresh`, for what began while `kept` was chosen: another choice made since then stays.
+    fn refresh_after(mut self, kept: Vec<PathBuf>, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            let kept = Some(kept);
+            self.reveal.set(Some(Reveal { paths, kept }));
+        }
+        *self.revision.write() += 1;
     }
 
     /// Runs `work` on a thread of its own, listed as `title` in the progress window, which opens if it runs long.
@@ -4654,7 +4658,7 @@ impl Files {
         item: PathBuf,
         work: impl FnOnce(&Job) -> Finished + Send + 'static,
     ) {
-        let runner = self.runner.peek().clone();
+        let (runner, kept) = (self.runner.peek().clone(), self.kept());
         let job = progress::start(title, item);
         let (watched, watcher) = (job.clone(), runner.clone());
         std::thread::spawn(move || {
@@ -4666,13 +4670,17 @@ impl Files {
         std::thread::spawn(move || {
             let finished = work(&job);
             progress::end(&job);
-            runner.send(finished);
+            runner.send(Finished::Work(kept, Box::new(finished)));
         });
     }
 
     /// Takes what an operation finished; Stop is no failure, so it raises no alert.
     fn take(self, done: Finished, open_window: &OpenWindowAction) {
         let failed = |error: &io::Error| !ops::is_stopped(error);
+        let (kept, done) = match done {
+            Finished::Work(kept, done) => (kept, *done),
+            done => (self.kept(), done),
+        };
         match done {
             Finished::Transfer(transfer, Ok(Some((from, merge)))) => {
                 self.ask(transfer, &from, merge, open_window)
@@ -4687,9 +4695,9 @@ impl Files {
                 self.end_transfer(transfer)
             }
             Finished::Step(step, error) => {
-                self.finish(step, error.filter(|(_, error)| failed(error)))
+                self.finish_after(kept, step, error.filter(|(_, error)| failed(error)))
             }
-            Finished::Reverted(undo, inverse, failed) => self.reverted(undo, inverse, failed),
+            Finished::Reverted(undo, inverse, failed) => self.reverted(kept, undo, inverse, failed),
             Finished::Emptied(emptied) => self.emptied(emptied),
             Finished::Counted(volume, 1) => self.eject(volume, false, false),
             Finished::Counted(volume, count) => self.alert(Prompt::EjectSeveral(volume, count)),
@@ -4701,13 +4709,18 @@ impl Files {
                 }
             }
             Finished::Answer(transfer, choice, all) => self.resume(transfer, choice, all),
-            Finished::Agent(_) => {}
+            Finished::Agent(_) | Finished::Work(..) => {}
             Finished::Ui(work) => work(open_window),
         }
     }
 
     fn finish(self, step: Step, error: Option<(String, io::Error)>) {
-        self.refresh(
+        self.finish_after(self.kept(), step, error);
+    }
+
+    fn finish_after(self, kept: Vec<PathBuf>, step: Step, error: Option<(String, io::Error)>) {
+        self.refresh_after(
+            kept,
             step.changes
                 .iter()
                 .map(|change| change.path().to_path_buf())
@@ -4951,7 +4964,8 @@ impl Files {
     fn select_in(mut self, folder: PathBuf, paths: Vec<PathBuf>) {
         let shown = self.history.peek().current().as_local() == Some(folder.as_path());
         if shown {
-            self.reveal_here(paths);
+            let kept = Some(self.kept());
+            self.reveal.set(Some(Reveal { paths, kept }));
         } else {
             self.reveal.set(Some(Reveal { paths, kept: None }));
             self.history.write().push(Location::Local(folder));
@@ -5126,6 +5140,7 @@ impl Files {
             all: None,
             name,
             partial: None,
+            kept: self.kept(),
         });
     }
 
@@ -5259,6 +5274,7 @@ impl Files {
                 all: None,
                 name,
                 partial: None,
+                kept: self.kept(),
             }),
         }
     }
@@ -5517,7 +5533,8 @@ impl Files {
             true => "move",
             false => "copy",
         };
-        self.finish(
+        self.finish_after(
+            transfer.kept,
             Step {
                 action,
                 name: transfer.name,
@@ -5636,7 +5653,7 @@ impl Files {
         let copied = step.moved_across_disks();
         let Some(first) = copied.first().cloned() else {
             let (inverse, failed) = step.revert(&|_| true);
-            return self.reverted(undo, inverse, failed);
+            return self.reverted(self.kept(), undo, inverse, failed);
         };
         REVERTING.store(true, Ordering::Relaxed);
         self.background(step_title(undo, &step), first, move |job| {
@@ -5650,12 +5667,19 @@ impl Files {
     }
 
     /// Keeps what redoes a reverted step, and a step a failure or Stop left half reverted, in their stacks.
-    fn reverted(self, undo: bool, inverse: Step, failed: Option<(Step, io::Error)>) {
+    fn reverted(
+        self,
+        kept: Vec<PathBuf>,
+        undo: bool,
+        inverse: Step,
+        failed: Option<(Step, io::Error)>,
+    ) {
         let (mut from, mut to) = match undo {
             true => (self.undo, self.redo),
             false => (self.redo, self.undo),
         };
-        self.refresh(
+        self.refresh_after(
+            kept,
             inverse
                 .changes
                 .iter()
@@ -6107,6 +6131,7 @@ mod tests {
             all: None,
             name: String::new(),
             partial: None,
+            kept: Vec::new(),
         }
     }
 
