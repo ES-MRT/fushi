@@ -79,7 +79,10 @@ fn info_window(window: WindowOptions) -> WindowOptions {
 }
 
 fn main() -> Result<(), RunError> {
-    let arguments: Vec<String> = std::env::args().collect();
+    // `args` panics on a path that is not UTF-8.
+    let arguments: Vec<String> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
     if arguments.get(1).map(String::as_str) == Some(simple::thumbnailing::sandbox::RENDER) {
         std::process::exit(simple::thumbnailing::sandbox::render(&arguments[2..]));
     }

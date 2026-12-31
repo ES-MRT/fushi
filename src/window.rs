@@ -89,8 +89,9 @@ pub fn all_places(home: &Path) -> Vec<Place> {
 
 // The desktop entry starts Fushi with `%U`: a folder as a file:// URI or a path.
 fn launch_argument() -> Option<PathBuf> {
-    let argument = std::env::args().nth(1)?;
-    let path = bk::portal::file_path(&argument).unwrap_or_else(|| PathBuf::from(&argument));
+    let argument = std::env::args_os().nth(1)?;
+    let path = (argument.to_str().and_then(bk::portal::file_path))
+        .unwrap_or_else(|| PathBuf::from(&argument));
     std::path::absolute(path).ok()
 }
 
