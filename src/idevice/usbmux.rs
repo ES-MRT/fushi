@@ -2,6 +2,7 @@
 //! listens on the same socket on macOS and Linux (docs/ios-devices.md).
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -140,9 +141,9 @@ fn device(message: &Value) -> Option<Device> {
     })
 }
 
-/// Calls `heard` for each attach and detach until it returns false or usbmuxd goes away; usbmuxd first replays an
-/// `Attached` for each device already there. Blocks the thread: usbmuxd pushes, nothing polls.
-fn listen(mut heard: impl FnMut(Event) -> bool) -> io::Result<()> {
+/// Calls `heard` for each attach and detach until usbmuxd goes away; usbmuxd first replays an `Attached` for each
+/// device already there. Blocks the thread: usbmuxd pushes, nothing polls.
+fn listen(mut heard: impl FnMut(Event)) -> io::Result<Infallible> {
     let (mut stream, reply) = ask("Listen", Vec::new())?;
     result(&reply)?;
     loop {
@@ -152,11 +153,7 @@ fn listen(mut heard: impl FnMut(Event) -> bool) -> io::Result<()> {
             Some("Detached") => message.int("DeviceID").map(Event::Detached),
             _ => None,
         };
-        if let Some(event) = event
-            && !heard(event)
-        {
-            return Ok(());
-        }
+        event.into_iter().for_each(&mut heard);
     }
 }
 
@@ -200,33 +197,31 @@ pub fn connect(device: i64, port: u16) -> io::Result<UnixStream> {
 pub fn subscribe(heard: fn(Attachment)) {
     loop {
         let mut attached: HashMap<i64, String> = HashMap::new();
-        let listened = listen(|event| {
-            match event {
-                Event::Attached(device) if device.usb => {
-                    lockdown::reach(&device.udid, Route::Usb(device.id), true);
-                    attached.insert(device.id, device.udid.clone());
-                    heard(Attachment::Attached(device.udid, Link::Usb));
-                }
-                Event::Attached(_) => {}
-                Event::Detached(id) => {
-                    if let Some(udid) = attached.remove(&id) {
-                        lockdown::reach(&udid, Route::Usb(id), false);
-                        heard(Attachment::Detached(udid, Link::Usb));
-                    }
+        let _ = listen(|event| match event {
+            Event::Attached(device) if device.usb => {
+                lockdown::reach(&device.udid, Route::Usb(device.id), true);
+                attached.insert(device.id, device.udid.clone());
+                heard(Attachment::Attached(device.udid, Link::Usb));
+            }
+            Event::Attached(_) => {}
+            Event::Detached(id) => {
+                if let Some(udid) = attached.remove(&id) {
+                    lockdown::reach(&udid, Route::Usb(id), false);
+                    heard(Attachment::Detached(udid, Link::Usb));
                 }
             }
-            true
         });
         for (id, udid) in attached {
             lockdown::reach(&udid, Route::Usb(id), false);
             heard(Attachment::Detached(udid, Link::Usb));
         }
-        // Linux starts usbmuxd when a device plugs in: until its socket shows, nothing is asked.
+        // Linux starts usbmuxd when a device plugs in, and it leaves its socket's file behind when it quits after the
+        // last one: until something answers there, nothing is asked.
+        std::thread::sleep(Duration::from_secs(1));
         let socket = socket();
-        if listened.is_err() && !socket.exists() && crate::platform::wait_for(&socket).is_ok() {
-            continue;
+        if crate::platform::wait_for(&socket, || UnixStream::connect(&socket).is_ok()).is_err() {
+            std::thread::sleep(Duration::from_secs(5));
         }
-        std::thread::sleep(Duration::from_secs(if listened.is_ok() { 1 } else { 5 }));
     }
 }
 

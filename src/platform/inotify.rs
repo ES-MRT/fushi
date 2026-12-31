@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, InotifyEvent};
 
 use crate::platform::burst::Burst;
 
@@ -32,16 +32,19 @@ const EVENTS: AddWatchFlags = AddWatchFlags::IN_CREATE
     .union(AddWatchFlags::IN_MOVE_SELF)
     .union(AddWatchFlags::IN_ONLYDIR);
 
-/// Blocks until `path` exists, woken by its folder's create and rename events.
-pub fn wait_for(path: &Path) -> io::Result<()> {
+/// Blocks until `ready`, asked now and a moment after each time `path` is made or takes its name: a socket shows
+/// before its program listens on it.
+pub fn wait_for(path: &Path, ready: impl Fn() -> bool) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let inotify = Inotify::init(InitFlags::IN_CLOEXEC)?;
     inotify.add_watch(
         folder,
         AddWatchFlags::IN_CREATE | AddWatchFlags::IN_MOVED_TO,
     )?;
-    while !path.exists() {
-        inotify.read_events()?;
+    while !ready() {
+        let made = |event: &InotifyEvent| event.name.as_deref() == path.file_name();
+        while !inotify.read_events()?.iter().any(made) {}
+        std::thread::sleep(Duration::from_secs(1));
     }
     Ok(())
 }
@@ -123,6 +126,26 @@ pub fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_left_behind_is_waited_for_until_its_program_is_back() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let dir = std::env::temp_dir().join(format!("fushi-socket-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("usbmuxd");
+        drop(UnixListener::bind(&socket).unwrap());
+        let (sender, back) = std::sync::mpsc::channel();
+        let path = socket.clone();
+        std::thread::spawn(move || {
+            wait_for(&path, || UnixStream::connect(&path).is_ok()).unwrap();
+            sender.send(()).unwrap();
+        });
+        assert!(back.recv_timeout(Duration::from_millis(1500)).is_err());
+        std::fs::remove_file(&socket).unwrap();
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert!(back.recv_timeout(Duration::from_secs(5)).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_folder_made_again_later_is_watched_again() {

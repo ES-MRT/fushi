@@ -273,7 +273,15 @@ impl<S: Read + Write> Tls<S> {
 
     fn read_record(&mut self) -> io::Result<(u8, Vec<u8>)> {
         let mut header = [0; 5];
-        read_whole(&mut self.inner, &mut header)?;
+        // Between records a silent device answers at its first timeout, so Stop ends a wait for its next message.
+        let begun = match self.read.is_some() {
+            true => match self.inner.read(&mut header)? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                begun => begun,
+            },
+            false => 0,
+        };
+        read_whole(&mut self.inner, &mut header[begun..])?;
         let length = u16::from_be_bytes([header[3], header[4]]) as usize;
         if length > MAX_RECORD {
             return Err(bad("record too long"));
@@ -455,6 +463,46 @@ mod tests {
         let last = sealed.len() - 20;
         sealed[last] ^= 1;
         assert_eq!(open(&mut receiver, APPLICATION_DATA, TLS12, &sealed), None);
+    }
+
+    #[test]
+    fn a_silent_device_answers_at_the_first_timeout_between_records_and_is_waited_for_inside_one() {
+        // Each read gives one byte of a record, or a timeout before it.
+        struct Slow(std::collections::VecDeque<Option<u8>>, usize);
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                buf[0] = (self.0.pop_front().flatten()).ok_or(io::ErrorKind::WouldBlock)?;
+                Ok(1)
+            }
+        }
+        impl Write for Slow {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (mut sender, receiver) = pair(false);
+        let sealed = seal(&mut sender, APPLICATION_DATA, TLS12, b"plist");
+        let mut bytes = std::collections::VecDeque::from([None]);
+        bytes.extend([APPLICATION_DATA, 3, 3, 0, sealed.len() as u8].map(Some));
+        bytes.extend([None, None]);
+        bytes.extend(sealed.into_iter().map(Some));
+        let mut tls = Tls {
+            inner: Slow(bytes, 0),
+            version: TLS12,
+            write: None,
+            read: Some(receiver),
+            pending: Vec::new(),
+            handshake: Vec::new(),
+        };
+        let mut buffer = [0; 16];
+        let silent = tls.read(&mut buffer).unwrap_err();
+        assert_eq!((silent.kind(), tls.inner.1), (io::ErrorKind::WouldBlock, 1));
+        assert_eq!(tls.read(&mut buffer).unwrap(), 5);
+        assert_eq!(&buffer[..5], b"plist");
     }
 
     #[test]
