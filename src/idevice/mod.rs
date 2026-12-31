@@ -237,9 +237,11 @@ struct Registry {
     folders: std::collections::HashSet<(String, String)>,
     // Devices ejected from the sidebar: hidden until they are plugged in again.
     ejected: Vec<String>,
-    // The devices attached and not detached since, with the links that reach them, so a describe that ends after
-    // an unplug is dropped and a device on USB and Wi-Fi at once is one row.
-    attached: HashMap<String, Vec<Link>>,
+    // The devices attached and not detached since, with the number of that plug and the links that reach them, so a
+    // describe that ends after an unplug is dropped, also when the device is back, and a device on USB and Wi-Fi at
+    // once is one row.
+    attached: HashMap<String, (u64, Vec<Link>)>,
+    plugs: u64,
     // One AFC connection per device, reused across reads; dropped on its first error.
     files: HashMap<String, Arc<Mutex<Afc>>>,
 }
@@ -270,7 +272,12 @@ fn heard(attachment: Attachment) {
     let mut registry = lock(registry());
     match attachment {
         Attachment::Attached(udid, link) => {
-            let links = registry.attached.entry(udid.clone()).or_default();
+            registry.plugs += 1;
+            let plug = registry.plugs;
+            let (_, links) = registry
+                .attached
+                .entry(udid.clone())
+                .or_insert_with(|| (plug, Vec::new()));
             let first = links.is_empty();
             if !links.contains(&link) {
                 links.push(link);
@@ -281,7 +288,7 @@ fn heard(attachment: Attachment) {
             registry.files.remove(&udid);
             match first {
                 true => {
-                    std::thread::spawn(move || keep_described(udid));
+                    std::thread::spawn(move || keep_described(udid, plug));
                 }
                 false => {
                     set_links(&mut registry, &udid, links);
@@ -289,7 +296,7 @@ fn heard(attachment: Attachment) {
             }
         }
         Attachment::Detached(udid, link) => {
-            let links = registry.attached.entry(udid.clone()).or_default();
+            let (_, links) = registry.attached.entry(udid.clone()).or_default();
             links.retain(|known| *known != link);
             let left = links.clone();
             registry.files.remove(&udid);
@@ -316,7 +323,7 @@ fn set_links(registry: &mut Registry, udid: &str, links: Vec<Link>) {
 
 // Describes the device, and again every few seconds while it waits to be unlocked or trusted, as long as it stays
 // attached: a locked device shows its files once the person unlocks it.
-fn keep_described(udid: String) {
+fn keep_described(udid: String, plug: u64) {
     loop {
         let mut phone = describe(&udid);
         // A device on Wi-Fi that sleeps between its announcements is not reached at once: it gets no nameless row,
@@ -326,7 +333,8 @@ fn keep_described(udid: String) {
         let asleep;
         {
             let mut registry = lock(registry());
-            let Some(links) = registry.attached.get(&udid) else {
+            let Some((_, links)) = registry.attached.get(&udid).filter(|(now, _)| *now == plug)
+            else {
                 return;
             };
             phone.links = links.clone();

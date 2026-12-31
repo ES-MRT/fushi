@@ -483,11 +483,14 @@ pub fn shared() -> &'static Fake {
     FAKE.get_or_init(|| Fake::start(&usbmux::socket()).unwrap())
 }
 
-/// Plugs the device in and waits until Fushi can read it.
+/// Plugs the device in, once Fushi saw it leave, and waits until Fushi can read it.
 pub fn plug(moment: Moment, unplug: Unplug) {
+    let left = until(SOON, || super::phone(UDID).is_none());
+    assert!(left, "still there: {:?}", super::phone(UDID));
     shared().plug(moment, unplug);
     let ready = || super::phone(UDID).is_some_and(|phone| phone.access == super::Access::Ready);
-    assert!(until(SOON, ready), "the fake device never showed");
+    let shown = until(SOON, ready);
+    assert!(shown, "not ready: {:?}", super::phone(UDID));
 }
 
 #[cfg(test)]
@@ -577,6 +580,16 @@ mod tests {
         assert_eq!(dated, device);
         shared().unplug();
         std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn what_an_earlier_plug_read_late_is_dropped() {
+        let _turn = lock(&TURN);
+        plug(Moment::Never, Unplug::Both);
+        lock(idevice::registry()).phones.clear();
+        idevice::keep_described(UDID.into(), 0);
+        assert_eq!(idevice::phone(UDID), None);
+        shared().unplug();
     }
 
     /// The fake device for a Fushi window, which must run with the same `USBMUXD_SOCKET_ADDRESS=UNIX:<path>`:
