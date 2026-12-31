@@ -37,15 +37,23 @@ pub fn use_folder_changes(folders: Vec<PathBuf>) -> (State<u64>, Arc<Mutex<Vec<P
     // Kept until taken: the count publishes only its newest value, so two bursts before a render lose none.
     let changed = use_hook(|| Arc::new(Mutex::new(Vec::<PathBuf>::new())));
     let watching = use_hook(|| Rc::new(RefCell::new((Vec::new(), None::<Watcher>))));
-    if watching.borrow().0 != folders {
+    // A watch that could not start, as when no inotify instance was left, is asked for again on the next render.
+    let unwatched = !folders.is_empty()
+        && matches!(&*watching.borrow(), (watched, None) if *watched == folders);
+    if unwatched || watching.borrow().0 != folders {
         let (sender, count, pending) = (publisher.borrow().clone(), count.clone(), changed.clone());
-        let watcher = platform::watch(folders.clone(), move |folders| {
+        let report = move |folders: Vec<PathBuf>| {
             lock(&pending).extend(folders);
             if let Some(sender) = &sender {
                 sender.send(count.fetch_add(1, Ordering::Relaxed) + 1);
             }
-        });
-        *watching.borrow_mut() = (folders, watcher.ok());
+        };
+        let watcher = platform::watch(folders.clone(), report.clone()).ok();
+        // What changed until then was missed.
+        if unwatched && watcher.is_some() {
+            report(folders.clone());
+        }
+        *watching.borrow_mut() = (folders, watcher);
     }
     (changes, changed)
 }
