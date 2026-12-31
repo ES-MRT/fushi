@@ -244,7 +244,6 @@ pub struct ListColumns {
     pub widths: State<Vec<Option<f32>>>,
 }
 
-/// A window's State that follows one field of the folder's `Options` and writes it back when its control changes it.
 /// A control's state bound both ways to one field of a stored `source`, such as a folder's or the defaults' options.
 pub fn use_field<S: 'static, T: Clone + PartialEq + 'static>(
     source: State<S>,
@@ -1214,23 +1213,15 @@ impl Component for ColumnOptions {
         let sorts = sort_by(shown, false, 116.0, width);
         // Finder's column view options are the app's: they are saved under `column_view`, which every window reads.
         let stored = use_app_storage("column_view", ColumnView::default());
-        let start = *stored.peek();
-        let text = use_state(|| (start.text_size as usize).saturating_sub(10));
-        let icons = use_state(|| start.icons);
-        let preview = use_state(|| start.icon_preview);
-        let preview_column = use_state(|| start.preview);
-        let fits_names = use_state(|| start.fits_names);
-        use_side_effect(move || {
-            let chosen = ColumnView {
-                text_size: (*text.read() + 10) as f32,
-                icons: *icons.read(),
-                icon_preview: *preview.read(),
-                preview: *preview_column.read(),
-                fits_names: *fits_names.read(),
-            };
-            let mut stored = stored;
-            stored.set_if_modified(chosen);
-        });
+        let text = use_field(
+            stored,
+            |c| (c.text_size as usize).saturating_sub(10),
+            |c, index| c.text_size = (index + 10) as f32,
+        );
+        let icons = use_field(stored, |c| c.icons, |c, on| c.icons = on);
+        let preview = use_field(stored, |c| c.icon_preview, |c, on| c.icon_preview = on);
+        let preview_column = use_field(stored, |c| c.preview, |c, on| c.preview = on);
+        let fits_names = use_field(stored, |c| c.fits_names, |c, on| c.fits_names = on);
         rect()
             .width(Size::px(width))
             .height(Size::px(size.1 - TITLE_BAR))

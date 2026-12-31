@@ -3,8 +3,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bk::app::{
     OpenWindowAction, Publisher, SETTINGS_WINDOW, set_default, use_defaults, use_published,
@@ -25,7 +24,7 @@ use crate::localize::tr;
 use crate::location::Location;
 use crate::menus::SORT_BY_NONE;
 use crate::places::{Place, PlaceKind};
-use crate::platform::{self, Volume};
+use crate::platform::{self, Volume, lock};
 use crate::split::PaneId;
 use crate::tags::{self, COLORS, TagColor};
 use crate::view_options::{ColumnView, Options, TEXT_SIZES, use_field};
@@ -699,7 +698,10 @@ struct TagAreas {
 }
 
 const TAG_ROW: f32 = 20.0;
-static TAGS_WALKED: AtomicBool = AtomicBool::new(false);
+/// The tags the home folder's items carried when a pane first asked, and the names renamed or deleted since, which
+/// that list must not bring back.
+static WALKED: OnceLock<Vec<String>> = OnceLock::new();
+static FORGOTTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The favorites box's first dot and the distance between dots (Finder: cells 32 apart, dots 9 into them).
 const FAVORITE_X: f32 = 25.0;
 const FAVORITE_PITCH: f32 = 31.8;
@@ -713,14 +715,11 @@ struct TagLists {
     selection: State<Vec<usize>>,
     /// The saved settings: Finder windows add recent tags while this pane is open.
     saved: Memo<Preferences>,
-    /// Names renamed or deleted here, which the walk that started before must not bring back.
-    forgotten: State<Vec<String>>,
 }
 
 impl TagLists {
     fn rename(self, index: usize, old: &str, name: &str) {
-        let (mut entries, mut favorites, mut recent, mut forgotten) =
-            (self.entries, self.favorites, self.recent, self.forgotten);
+        let (mut entries, mut favorites, mut recent) = (self.entries, self.favorites, self.recent);
         let renamed = |list: &mut Vec<String>| {
             list.iter_mut()
                 .filter(|kept| *kept == old)
@@ -731,23 +730,18 @@ impl TagLists {
         let mut used = self.saved.peek().recent_tags.clone();
         renamed(&mut used);
         recent.set(used);
-        forgotten.with_mut(|mut list| list.push(old.to_owned()));
+        lock(&FORGOTTEN).push(old.to_owned());
     }
 
     fn delete(self, names: &[String]) {
-        let (mut entries, mut favorites, mut recent, mut selection, mut forgotten) = (
-            self.entries,
-            self.favorites,
-            self.recent,
-            self.selection,
-            self.forgotten,
-        );
+        let (mut entries, mut favorites, mut recent, mut selection) =
+            (self.entries, self.favorites, self.recent, self.selection);
         entries.with_mut(|mut list| list.retain(|tag| !names.contains(&tag.name)));
         favorites.with_mut(|mut list| list.retain(|name| !names.contains(name)));
         let mut used = self.saved.peek().recent_tags.clone();
         used.retain(|name| !names.contains(name));
         recent.set(used);
-        forgotten.with_mut(|mut list| list.extend_from_slice(names));
+        lock(&FORGOTTEN).extend_from_slice(names);
         selection.set(Vec::new());
     }
 
@@ -886,7 +880,6 @@ impl Component for TagsPane {
             recent: use_app_storage("recent_tags", defaults.recent_tags),
             selection: use_state(Vec::new),
             saved: use_defaults::<Preferences>(ID),
-            forgotten: use_state(Vec::new),
         };
         let mut entries = lists.entries;
         let mut editing = use_state(|| None::<usize>);
@@ -899,12 +892,13 @@ impl Component for TagsPane {
         // Finder lists every tag the items carry: a walk, once a launch as the table keeps what it adds, finds the others.
         let walked = home.clone();
         let found = use_published(Vec::<String>::new(), move |publisher| {
-            if !TAGS_WALKED.swap(true, Ordering::Relaxed) {
-                std::thread::spawn(move || publisher.send(tags::known(&walked)));
-            }
+            // A pane that opens while the walk runs waits for that one.
+            std::thread::spawn(move || {
+                publisher.send(WALKED.get_or_init(|| tags::known(&walked)).clone());
+            });
         });
         use_side_effect(move || {
-            let forgotten = lists.forgotten.peek().clone();
+            let forgotten = lock(&FORGOTTEN).clone();
             let fresh: Vec<String> = found
                 .read()
                 .iter()
@@ -1671,18 +1665,27 @@ impl Component for ViewPane {
         let defaults = use_app_storage("view_defaults", Preferences::default().view_defaults);
         let reset = use_app_storage("folder_views_reset", 0u64);
         let own = use_defaults::<OwnViews>(ID);
-        let stored = *defaults.peek();
-        let mode = use_state(|| mode_index(stored.mode));
+        let mode = use_field(
+            defaults,
+            |view| mode_index(view.mode),
+            |view, index| view.mode = MODES[index],
+        );
         // «Ninguno» is icon view's free arrangement, with the list and column views sorted by name.
-        let sort = use_state(|| {
-            stored
-                .arrangement()
-                .and_then(|order| views::SORT_MENU.iter().position(|(_, item)| *item == order))
-                .map_or(0, |index| index + 1)
-        });
-        let grouped = use_state(|| stored.grouped);
-        let icon_size = use_state(|| stored.icon_size);
-        let options = use_state(|| stored.options);
+        let sort = use_field(
+            defaults,
+            |view| {
+                view.arrangement()
+                    .and_then(|order| views::SORT_MENU.iter().position(|(_, item)| *item == order))
+                    .map_or(0, |index| index + 1)
+            },
+            |view, index| {
+                let order = index.checked_sub(1).map(|index| views::SORT_MENU[index].1);
+                *view = view.arranged(order);
+            },
+        );
+        let grouped = use_field(defaults, |v| v.grouped, |v, on| v.grouped = on);
+        let icon_size = use_field(defaults, |v| v.icon_size, |v, size| v.icon_size = size);
+        let options = use_field(defaults, |v| v.options, |v, options| v.options = options);
         let shown = use_state(|| 0usize);
         let asking = use_state(|| false);
         let d = Preferences::default();
@@ -1699,24 +1702,6 @@ impl Component for ViewPane {
             right_view.set_if_modified(MODES[*right.read()]);
         });
         let each_pane = *split.read() && *pane_views.read();
-        use_side_effect(move || {
-            let mut view = *defaults.peek();
-            let arrangement = sort
-                .read()
-                .checked_sub(1)
-                .map(|index| views::SORT_MENU[index].1);
-            // Only a new arrangement sorts anew: opening the pane keeps the sort and grouping saved with «Use as
-            // Defaults».
-            if view.arrangement() != arrangement {
-                view = view.arranged(arrangement);
-            }
-            view.mode = MODES[*mode.read()];
-            view.icon_size = *icon_size.read();
-            view.grouped = *grouped.read();
-            view.options = *options.read();
-            let mut defaults = defaults;
-            defaults.set_if_modified(view);
-        });
         let count = own.read().folder_views_v2.len();
         let titles = mode_titles();
         let options = match *shown.read() {
