@@ -46,6 +46,7 @@ use crate::menus::{
 use crate::ops::Rename;
 use crate::platform::lock;
 use crate::pool::{self, Priority};
+use crate::rows::{Rows, paths_at, rows_of};
 use crate::view_options::{self, ListColumns, Options};
 use crate::{format, icons, info, location::Location, platform, preview_options, progress, tags};
 
@@ -149,7 +150,7 @@ const FILENAME_PITCH: f32 = 95.0;
 #[allow(clippy::too_many_arguments)]
 pub fn content(
     mode: ViewMode,
-    (items, shown_details): (&Rc<Vec<Item>>, &ShownDetails),
+    (rows, shown_details): (Rows, &ShownDetails),
     selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     open_folder: Callback<PathBuf, ()>,
@@ -172,17 +173,16 @@ pub fn content(
     list_columns: ListColumns,
     folder_sizes: &HashMap<PathBuf, u64>,
 ) -> Element {
+    let items = &rows.items.read().clone();
     let grouped = grouping.is_some();
     let menu = {
-        let (listed, view) = (
-            items.clone(),
-            (
-                mode,
-                grouped,
-                free.as_ref().is_some_and(|free| !free.arranged),
-            ),
+        let view = (
+            mode,
+            grouped,
+            free.as_ref().is_some_and(|free| !free.arranged),
         );
         Rc::new(move |targets: Vec<usize>| {
+            let listed = rows.items.peek().clone();
             context_menu(selection, targets, &listed, &open_with_menu, view, place)
         })
     };
@@ -207,7 +207,7 @@ pub fn content(
             .on_selection_frame(selection_frame)
             .context_menu(move |targets| menu(targets), on_action)
             .rename_action(on_start_rename)
-            .draggable(drag_payload(items))
+            .draggable(drag_payload(rows))
             .drag_preview(drag_preview(items, icon_size))
             .drop_destination(accepts_drops(items), drop_action(items, current, drop_into));
             let leading = free.as_ref().map_or(0.0, |free| free.leading);
@@ -263,43 +263,31 @@ pub fn content(
                 (list_columns, folder_sizes),
             )
             .on_selection_frame(selection_frame)
-            .draggable(drag_payload(items))
+            .draggable(drag_payload(rows))
             .drag_preview(drag_preview(items, TableStyle::tengen().icon_size))
             .drop_destination(accepts_drops(items), drop_action(items, current, drop_into))
             .context_menu(move |targets| menu(targets), on_action)
             .disclosure_rows(disclosure_rows(items, current, &expanded.read()), {
-                let rows = items.clone();
-                let listing = (*sort_order.read(), show_hidden);
+                let items = items.clone();
                 move |(row, nested): (usize, bool)| {
-                    let (mut expanded, mut selection) = (expanded, selection);
-                    let Some(path) = rows.get(row).map(|item| &item.path) else {
+                    let mut expanded = expanded;
+                    let Some(path) = items.get(row).map(|item| &item.path) else {
                         return;
                     };
-                    let mut open = expanded.peek().clone();
-                    let opening = !open.contains(path);
-                    let inside: Vec<PathBuf> = if nested {
-                        nested_folders(path, listing)
-                    } else {
-                        Vec::new()
+                    let inside = match nested {
+                        true => nested_folders(path, show_hidden),
+                        false => Vec::new(),
                     };
-                    let delta = if opening {
-                        open.insert(path.clone());
-                        open.extend(inside);
-                        disclose(listed(path, listing), &open, listing).len() as isize
-                    } else {
-                        open.remove(path);
-                        for folder in &inside {
-                            open.remove(folder);
+                    let mut open = expanded.write();
+                    match open.insert(path.clone()) {
+                        true => open.extend(inside),
+                        false => {
+                            open.remove(path);
+                            for folder in &inside {
+                                open.remove(folder);
+                            }
                         }
-                        let shown = rows[row + 1..]
-                            .iter()
-                            .take_while(|below| below.path.starts_with(path))
-                            .count();
-                        -(shown as isize)
-                    };
-                    let kept = shifted_selection(&selection.peek(), row, delta);
-                    selection.set(kept);
-                    expanded.set(open);
+                    }
                 }
             })
             .rename_action(on_start_rename);
@@ -319,7 +307,7 @@ pub fn content(
                     .expanded()
                     .padding(Gaps::new(insets.top, insets.trailing, insets.bottom, 0.0))
                     .child(gallery_view(
-                        &items,
+                        (rows, &items),
                         selection,
                         move |rows| open(rows),
                         (on_action.clone(), place, grouped),
@@ -1382,16 +1370,18 @@ pub fn drop_operation(held: Modifiers, same_volume: bool) -> DropOperation {
 }
 
 // Items drag out as their files.
-fn drag_payload(items: &Rc<Vec<Item>>) -> impl Fn(Vec<usize>) -> DragPayload + 'static {
-    let items = items.clone();
-    move |chosen: Vec<usize>| {
-        DragPayload::Files(
-            folder::chosen(&items, &chosen)
-                .iter()
-                .map(|item| item.path.clone())
-                .collect(),
-        )
-    }
+fn files_at(items: &[Item], rows: &[usize]) -> DragPayload {
+    DragPayload::Files(
+        folder::chosen(items, rows)
+            .iter()
+            .map(|item| item.path.clone())
+            .collect(),
+    )
+}
+
+// The kit's views hand a drag the rows of its press.
+fn drag_payload(rows: Rows) -> impl Fn(Vec<usize>) -> DragPayload + 'static {
+    move |pressed: Vec<usize>| files_at(&rows.pressed(), &pressed)
 }
 
 // A drag shows the icon each item shows, as Finder drags what it draws.
@@ -2285,32 +2275,15 @@ pub fn disclose(items: Vec<Item>, expanded: &HashSet<PathBuf>, listing: Listing)
 // followed, as `z -> /` would walk the whole disk, or a loop forever.
 // It is one user action that needs the whole tree, so it lists as it goes rather than through `listed`.
 // It runs on the UI thread, so it reads names and entry types only, not each item's metadata.
-fn nested_folders(folder: &Path, listing: Listing) -> Vec<PathBuf> {
-    folder::names(folder, listing.1)
+fn nested_folders(folder: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    folder::names(folder, show_hidden)
         .unwrap_or_default()
         .into_iter()
         .map(|(item, _)| item)
         .filter(is_folder)
         .flat_map(|item| {
-            let deeper = nested_folders(&item.path, listing);
+            let deeper = nested_folders(&item.path, show_hidden);
             std::iter::once(item.path.clone()).chain(deeper)
-        })
-        .collect()
-}
-
-/// The selection after the folder at `row` opens (`delta` rows added under it) or closes
-/// (`-delta` rows removed), kept on the same items; items inside a closed folder drop out.
-fn shifted_selection(selection: &[usize], row: usize, delta: isize) -> Vec<usize> {
-    let removed = row + 1..=row + (-delta).max(0) as usize;
-    selection
-        .iter()
-        .filter(|index| delta >= 0 || !removed.contains(index))
-        .map(|&index| {
-            if index > row {
-                index.saturating_add_signed(delta)
-            } else {
-                index
-            }
         })
         .collect()
 }
@@ -2383,12 +2356,19 @@ fn listed(folder: &Path, (order, show_hidden): Listing) -> Vec<Item> {
         return Vec::new();
     }
     let key = (folder.to_path_buf(), show_hidden);
-    let (items, fresh) = lock(&LISTINGS)
-        .get_mut(&key)
-        .map_or((Vec::new(), false), |cached| {
-            cached.used = Instant::now();
-            (cached.in_order(order), cached.fresh)
-        });
+    let other = (folder.to_path_buf(), !show_hidden);
+    let mut listings = lock(&LISTINGS);
+    let fresh = listings.get(&key).is_some_and(|cached| cached.fresh);
+    // ⇧⌘. keeps the rows shown until the folder lists again with its dot files, or without them.
+    let shown = match listings.contains_key(&key) {
+        true => listings.get_mut(&key),
+        false => listings.get_mut(&other),
+    };
+    let items = shown.map_or_else(Vec::new, |cached| {
+        cached.used = Instant::now();
+        cached.in_order(order)
+    });
+    drop(listings);
     if !fresh && lock(&LISTING_ASKED).insert(key.clone()) {
         let asked = LISTINGS_FORGOTTEN.load(atomic::Ordering::Relaxed);
         pool::run(Priority::Visible, move || {
@@ -2457,44 +2437,77 @@ pub fn use_listings() -> State<u64> {
     landed
 }
 
-/// The items a browser path chooses, column by column.
-pub fn column_items(items: &[Item], path: &[usize], listing: Listing) -> Vec<PathBuf> {
-    (1..=path.len())
-        .filter_map(|depth| item_at(items, &path[..depth], listing))
-        .map(|item| item.path.clone())
-        .collect()
+/// What column view chose, by path: the items its browser path goes through, and the rows chosen in the last column.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColumnChoice {
+    pub chain: Vec<PathBuf>,
+    pub rows: Vec<PathBuf>,
 }
 
-/// The browser path that chooses `chosen` again in a new listing, as deep as they are still there.
-pub fn column_path_to(items: &[Item], chosen: &[PathBuf], listing: Listing) -> Vec<usize> {
+/// What `path` and `rows` choose; a chain shorter than `path` waits for a folder that is not listed yet.
+pub fn column_choice(
+    items: &[Item],
+    path: &[usize],
+    rows: &[usize],
+    listing: Listing,
+) -> ColumnChoice {
+    let chain = (1..=path.len())
+        .filter_map(|depth| item_at(items, &path[..depth], listing))
+        .map(|item| item.path.clone())
+        .collect();
+    let rows = match path.split_last() {
+        None => Vec::new(),
+        Some((lead, folders)) => {
+            let rows = match rows.contains(lead) {
+                true => rows,
+                false => std::slice::from_ref(lead),
+            };
+            match folders.is_empty() {
+                true => paths_at(items, rows),
+                false => item_at(items, folders, listing).map_or_else(Vec::new, |folder| {
+                    paths_at(&listed(&folder.path, listing), rows)
+                }),
+            }
+        }
+    };
+    ColumnChoice { chain, rows }
+}
+
+/// The browser path and the rows of its last column that show `choice` again in a new listing, as deep as it is still
+/// there; the last column's other rows stay chosen without the one that led them.
+pub fn column_rows(
+    items: &[Item],
+    choice: &ColumnChoice,
+    listing: Listing,
+) -> (Vec<usize>, Vec<usize>) {
+    let Some((lead, folders)) = choice.chain.split_last() else {
+        return Default::default();
+    };
     let mut path = Vec::new();
-    let mut shown = items.to_vec();
-    for wanted in chosen {
-        let Some(index) = shown.iter().position(|item| item.path == *wanted) else {
-            break;
+    let mut column = items.to_vec();
+    for folder in folders {
+        let Some(row) = column.iter().position(|item| item.path == *folder) else {
+            return (path, Vec::new());
         };
-        path.push(index);
-        shown = listed(wanted, listing);
+        path.push(row);
+        column = listed(folder, listing);
     }
-    path
+    let rows = rows_of(&column, &choice.rows);
+    let lead = column.iter().position(|item| item.path == *lead);
+    path.extend(lead.or(rows.last().copied()));
+    (path, rows)
 }
 
 /// Where column view acts past its first column, as Finder's: the folder of the column that holds the
-/// chosen item and that item, or, when `inside` (the chosen folder's empty space was clicked), that
+/// chosen items and those items, or, when `inside` (the chosen folder's empty space was clicked), that
 /// folder with nothing chosen. None where the window's own folder and selection stand.
-pub fn column_target(
-    items: &[Item],
-    path: &[usize],
-    inside: bool,
-    listing: Listing,
-) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let chosen = item_at(items, path, listing)?;
+pub fn column_target(choice: &ColumnChoice, inside: bool) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let lead = choice.chain.last()?;
     match inside {
-        true => Some((chosen.path.clone(), Vec::new())),
-        false if path.len() > 1 => Some((
-            chosen.path.parent()?.to_path_buf(),
-            vec![chosen.path.clone()],
-        )),
+        true => Some((lead.clone(), Vec::new())),
+        false if choice.chain.len() > 1 => {
+            Some((lead.parent()?.to_path_buf(), choice.rows.clone()))
+        }
         false => None,
     }
 }
@@ -3165,7 +3178,7 @@ fn strip_window(count: usize, (first, seen): (usize, usize)) -> std::ops::Range<
 }
 
 fn gallery_view(
-    items: &Rc<Vec<Item>>,
+    (rows, items): (Rows, &Rc<Vec<Item>>),
     mut selection: State<Vec<usize>>,
     open: impl Fn(Vec<usize>) + 'static,
     (on_action, place, grouped): (Callback<String, ()>, MenuPlace, bool),
@@ -3357,7 +3370,6 @@ fn gallery_view(
                 .maybe_child(preview.zip(chosen.and_then(|index| items.get(index))).map(
                     |(preview, item)| {
                         // The big preview drags the selection, as a tile does in the other views.
-                        let payload = drag_payload(items);
                         // Freya keeps one pointer-down handler per element, and the menu's is one: it sits on the image
                         // inside, so it does not replace the drag's (L56).
                         drag.attach(
@@ -3370,7 +3382,7 @@ fn gallery_view(
                                         options.gallery_icon_preview,
                                     )),
                             ),
-                            move || payload(selection.peek().clone()),
+                            move || files_at(&rows.items.peek(), &selection.peek()),
                         )
                     },
                 )),
@@ -3378,7 +3390,6 @@ fn gallery_view(
         .child({
             // A thumbnail drags the selection its press made, as a tile does in the other views; the strip holds the
             // drag's own source, so a thumbnail's menu and its press keep theirs (L56).
-            let payload = drag_payload(items);
             ScrollView::new()
                 .direction(Direction::Horizontal)
                 .width(Size::fill())
@@ -3396,7 +3407,7 @@ fn gallery_view(
                                 .padding(THUMBNAIL_BACKING)
                                 .children(leading.into_iter().chain(thumbnails).chain(trailing)),
                         ),
-                        move || payload(selection.peek().clone()),
+                        move || files_at(&rows.items.peek(), &selection.peek()),
                     ),
                 )
         })
@@ -3621,7 +3632,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fushi-nested-{}", std::process::id()));
         fs::create_dir_all(root.join("a/b")).unwrap();
         std::os::unix::fs::symlink(&root, root.join("a/loop")).unwrap();
-        let nested = nested_folders(&root, (None, false));
+        let nested = nested_folders(&root, false);
         assert_eq!(nested, vec![root.join("a"), root.join("a/b")]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -3639,22 +3650,34 @@ mod tests {
             .iter()
             .position(|item| item.path == file)
             .unwrap();
-        // The first column is the window's own; a folder's empty space acts in it; a deeper item beside it.
-        assert_eq!(column_target(&items, &[0], false, listing), None);
+        // The first column is the window's own; a folder's empty space acts in it; deeper items beside them.
+        let choice = |path: &[usize], rows: &[usize]| column_choice(&items, path, rows, listing);
+        assert_eq!(column_target(&choice(&[0], &[]), false), None);
         assert_eq!(
-            column_target(&items, &[0], true, listing),
+            column_target(&choice(&[0], &[]), true),
             Some((folder.clone(), Vec::new()))
         );
         assert_eq!(
-            column_target(&items, &[0, row], false, listing),
-            Some((folder, vec![file]))
+            column_target(&choice(&[0, row], &[]), false),
+            Some((folder.clone(), vec![file.clone()]))
         );
-        // A new item listed before them keeps the same items chosen.
-        let chosen = column_items(&items, &[0, row], listing);
+        let both = choice(&[0, row], &[1 - row, row]);
+        assert_eq!(
+            column_target(&both, false),
+            Some((folder.clone(), vec![folder.join("b"), file]))
+        );
+        // A new item listed before them, in the window's column or in theirs, keeps the same items chosen.
         fs::create_dir(root.join("0")).unwrap();
-        prime(&[&root]);
-        let relisted = listed(&root, listing);
-        assert_eq!(column_path_to(&relisted, &chosen, listing), vec![1, row]);
+        fs::create_dir(folder.join("0")).unwrap();
+        prime(&[&root, &folder]);
+        let again = column_rows(&listed(&root, listing), &both, listing);
+        assert_eq!(again, (vec![1, row + 1], vec![2 - row, row + 1]));
+        // Without the row that led them the others stay chosen; without their folder, nothing.
+        fs::remove_file(folder.join("f.txt")).unwrap();
+        prime(&[&folder]);
+        let again = column_rows(&listed(&root, listing), &both, listing);
+        assert_eq!(again, (vec![1, 1], vec![1]));
+        assert_eq!(column_rows(&[], &both, listing), (Vec::new(), Vec::new()));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3858,12 +3881,6 @@ mod tests {
         });
         assert_eq!(kind_group(&file), 8);
         fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn shifted_selection_keeps_items_when_a_folder_opens_or_closes() {
-        assert_eq!(shifted_selection(&[0, 2, 5], 2, 3), [0, 2, 8]);
-        assert_eq!(shifted_selection(&[0, 3, 4, 6], 2, -2), [0, 4]);
     }
 
     #[test]

@@ -49,6 +49,7 @@ use crate::pool::Priority;
 use crate::preview_options::{self, PreviewOptions};
 use crate::progress::{self, Job, PROGRESS_ID, Progress};
 use crate::quick_look;
+use crate::rows::{Columns, Reveal, paths_at, rows_of, use_rows};
 use crate::search;
 use crate::settings::Preferences;
 use crate::split::{self, Focus, PaneId, Split};
@@ -56,7 +57,7 @@ use crate::suggest;
 use crate::tags;
 use crate::tools::windows::{Command, Shown};
 use crate::view_options::{self, ViewOptions};
-use crate::views::ViewMode;
+use crate::views::{ColumnChoice, ViewMode};
 use crate::{ID, bars, icons, panels, platform, resume, sidebar, toolbar, views};
 
 /// The scene of the windows that open on a folder (`Open`), beside the first window's.
@@ -377,7 +378,7 @@ impl Component for FinderWindow {
             )
         });
         let other_selection = use_state(Vec::<usize>::new);
-        let other_reveal = use_state(Vec::<PathBuf>::new);
+        let other_reveal = use_state(|| None::<Reveal>);
         let other_sort = use_state(|| None::<SortOrder>);
         let other_column_path = use_state(Vec::<usize>::new);
         let other_column_rows = use_state(Vec::<usize>::new);
@@ -512,7 +513,7 @@ impl Component for FinderWindow {
             *show_hidden.read(),
             (listed_revision, phones.read().clone()),
         );
-        let listing_pending = use_memo(move || {
+        let unlisted = move || {
             let hidden = *show_hidden.read();
             let listed = listed.read();
             let current = history.read().current().clone();
@@ -528,7 +529,8 @@ impl Component for FinderWindow {
                         .as_ref()
                         .is_none_or(|(at, shown, ..)| at != path || *shown != hidden)
             })
-        });
+        };
+        let listing_pending = use_memo(unlisted);
         // The settings the listing reads, alone: a change in another one does not sort the folder again.
         let listed_preferences = use_memo(move || {
             let all = preferences.read();
@@ -605,15 +607,11 @@ impl Component for FinderWindow {
                     _ => Vec::new(),
                 }
             } else {
-                let hidden = *show_hidden.read();
+                // The rows shown stay until the folder lists again with its dot files, or without them.
                 let listed = listed.read();
                 folder
                     .as_local()
-                    .and_then(|path| {
-                        listed
-                            .as_ref()
-                            .filter(|(at, shown, ..)| at == path && *shown == hidden)
-                    })
+                    .and_then(|path| listed.as_ref().filter(|(at, ..)| at == path))
                     .map(|(.., items)| items.clone())
                     .unwrap_or_default()
             };
@@ -672,7 +670,7 @@ impl Component for FinderWindow {
         });
         // The desktop's open stacks, by their tiles' paths; every stack is closed again when Fushi starts.
         let open_stacks = use_state(HashSet::<PathBuf>::new);
-        let items = use_memo(move || {
+        let rows_arranged = use_memo(move || {
             listings.read();
             let mut items = listing.read().clone();
             views::sort_by_folder_sizes(&mut items, *listed_order.read(), &folder_sizes.read());
@@ -697,30 +695,33 @@ impl Component for FinderWindow {
                 (*sort_order.read(), *show_hidden.read()),
             ))
         });
+        let reveal = use_state(|| {
+            opened.map(|open| Reveal {
+                paths: open.select,
+                kept: None,
+            })
+        });
+        let column_choice = use_state(ColumnChoice::default);
+        let rows = use_rows(
+            rows_arranged,
+            unlisted,
+            selection,
+            reveal,
+            Some(Columns {
+                path: column_path,
+                rows: column_rows,
+                space: column_space,
+                choice: column_choice,
+                listing: Rc::new(move || {
+                    listings.read();
+                    (*mode.read() == ViewMode::Columns)
+                        .then(|| (*sort_order.read(), *show_hidden.read()))
+                }),
+            }),
+        );
+        let items = rows.items;
         let shown_details =
             crate::live::use_shown_details(&items.read(), *revision.read() + *relisted.read());
-        // The browser's path is indexes: a new listing finds the chosen items again by path, as Finder keeps its
-        // columns open while their folders change.
-        let column_chosen = use_state(Vec::<PathBuf>::new);
-        use_side_effect(move || {
-            let path = column_path.read().clone();
-            let listing = (*sort_order.peek(), *show_hidden.peek());
-            let mut column_chosen = column_chosen;
-            column_chosen.set(views::column_items(&items.peek(), &path, listing));
-        });
-        use_side_effect(move || {
-            let listing = (*sort_order.peek(), *show_hidden.peek());
-            let kept = views::column_path_to(&items.read(), &column_chosen.peek(), listing);
-            let mut column_path = column_path;
-            column_path.set_if_modified(kept);
-        });
-        let stacks = use_memo(move || view_settings.read().stacks);
-        use_side_effect(move || {
-            sort_order.read();
-            stacks.read();
-            let mut selection = selection;
-            selection.set(Vec::new());
-        });
         // A header's first click asks for ascending order; Finder starts dates and sizes newest and largest first.
         let mut sorted_column = use_state(|| None::<usize>);
         use_side_effect(move || {
@@ -761,9 +762,8 @@ impl Component for FinderWindow {
         let column = use_memo(move || {
             let path = column_path.read().clone();
             let inside = column_space.read().as_ref() == Some(&path);
-            let listing = (*sort_order.read(), *show_hidden.read());
             (*mode.read() == ViewMode::Columns)
-                .then(|| views::column_target(&items.read(), &path, inside, listing))
+                .then(|| views::column_target(&column_choice.read(), inside))
                 .flatten()
         });
         // Finder keeps the selection across views: column view opens on it, and closing list view's
@@ -775,10 +775,13 @@ impl Component for FinderWindow {
                 expanded.set(HashSet::new());
                 selection.set(Vec::new());
             }
-            column_path.set(match (mode, &selection.peek()[..]) {
-                (ViewMode::Columns, &[only]) => vec![only],
+            let chosen = match mode {
+                ViewMode::Columns => selection.peek().clone(),
                 _ => Vec::new(),
-            });
+            };
+            let mut column_rows = column_rows;
+            column_path.set(chosen.last().copied().into_iter().collect());
+            column_rows.set(chosen);
         });
         // Gallery view always shows an item: the first when nothing is selected.
         use_side_effect(move || {
@@ -854,35 +857,30 @@ impl Component for FinderWindow {
             other_all_tags,
             Priority::Background,
         );
-        let other_items = use_memo(move || {
-            let mut items = other_listed
-                .read()
-                .as_ref()
-                .map(|(.., items)| items.clone())
-                .unwrap_or_default();
+        let other_unlisted = move || {
+            let listed = other_listed.read();
+            let at = listed.as_ref().map(|(at, ..)| at.as_path());
+            at.is_none() || at != other_history.read().current().as_local()
+        };
+        let other_arranged = use_memo(move || {
+            let listed = other_listed.read();
+            let shown = listed.as_ref().filter(|_| !other_unlisted());
+            let mut items = shown.map(|(.., items)| items.clone()).unwrap_or_default();
             views::sort(&mut items, other_view.read().sort_order());
             Rc::new(items)
         });
+        let other_rows = use_rows(
+            other_arranged,
+            other_unlisted,
+            other_selection,
+            other_reveal,
+            None,
+        );
+        let other_items = other_rows.items;
         let other_details = crate::live::use_shown_details(
             &other_items.read(),
             *revision.read() + *other_relisted.read(),
         );
-        use_side_effect(move || {
-            let listed = other_items.read();
-            let wanted = other_reveal.peek().clone();
-            if !wanted.is_empty() {
-                let (mut selection, mut reveal) = (other_selection, other_reveal);
-                selection.set(
-                    listed
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| wanted.contains(&item.path))
-                        .map(|(index, _)| index)
-                        .collect(),
-                );
-                reveal.set(Vec::new());
-            }
-        });
         // A folder with no view of its own follows Settings ▸ Visualización's, and changes with it.
         let reset_seen = use_hook(|| {
             std::rc::Rc::new(std::cell::Cell::new(preferences.peek().folder_views_reset))
@@ -1081,12 +1079,7 @@ impl Component for FinderWindow {
             revision,
             undo: use_hook(|| undo_stacks().0),
             redo: use_hook(|| undo_stacks().1),
-            reveal: use_state(|| {
-                opened.map(|open| Reveal {
-                    paths: open.select,
-                    kept: None,
-                })
-            }),
+            reveal,
             renaming: use_state(|| None),
             rename_text: use_state(String::new),
             rename_suggestions: use_state(Vec::new),
@@ -1099,14 +1092,8 @@ impl Component for FinderWindow {
         };
         // The panes trade places: the window's state takes the other pane's folder and selection and gives it its own.
         let trade = move || {
-            let selected = |listed: &[Item], chosen: &[usize]| -> Vec<PathBuf> {
-                chosen
-                    .iter()
-                    .filter_map(|&index| listed.get(index).map(|item| item.path.clone()))
-                    .collect()
-            };
-            let live_paths = selected(&items.peek(), &selection.peek());
-            let other_paths = selected(&other_items.peek(), &other_selection.peek());
+            let live_paths = paths_at(&items.peek(), &selection.peek());
+            let other_paths = paths_at(&other_items.peek(), &other_selection.peek());
             let (mut live, mut other) = (history, other_history);
             let (here, there) = (live.peek().clone(), other.peek().clone());
             let same_folder = here.current() == there.current();
@@ -1114,21 +1101,14 @@ impl Component for FinderWindow {
             other.set(here);
             // Both panes on one folder list nothing new, and a reveal waits for a new listing.
             if same_folder {
-                let at = |listed: &[Item], paths: &[PathBuf]| -> Vec<usize> {
-                    (0..listed.len())
-                        .filter(|&index| paths.contains(&listed[index].path))
-                        .collect()
-                };
                 let (mut selection, mut other_selection) = (selection, other_selection);
-                selection.set(at(&items.peek(), &other_paths));
-                other_selection.set(at(&other_items.peek(), &live_paths));
+                selection.set(rows_of(&items.peek(), &other_paths));
+                other_selection.set(rows_of(&other_items.peek(), &live_paths));
             } else {
                 let (mut reveal, mut other_reveal) = (files.reveal, other_reveal);
-                reveal.set(Some(Reveal {
-                    paths: other_paths,
-                    kept: None,
-                }));
-                other_reveal.set(live_paths);
+                let shown = |paths| Some(Reveal { paths, kept: None });
+                reveal.set(shown(other_paths));
+                other_reveal.set(shown(live_paths));
             }
         };
         let activate = move |pane: PaneId| {
@@ -1217,7 +1197,8 @@ impl Component for FinderWindow {
                     .is_some_and(|folder| crate::live::stale_after(&changed, folder))
             };
             if stale(history) {
-                files.relist(Vec::new(), relisted);
+                let mut relisted = relisted;
+                *relisted.write() += 1;
             }
             if stale(other_history) {
                 let mut other_relisted = other_relisted;
@@ -1236,14 +1217,12 @@ impl Component for FinderWindow {
                 alert_shown.set(true);
             }
         });
-        // The listing refreshes in its own task, so the items an operation touched are selected once it lands.
         use_side_effect(move || {
             if *listing_pending.read() {
                 return;
             }
             let listed = items.read();
-            let (mut reveal, mut selection, mut renaming) =
-                (files.reveal, selection, files.renaming);
+            let mut renaming = files.renaming;
             if renaming
                 .peek()
                 .as_ref()
@@ -1251,30 +1230,12 @@ impl Component for FinderWindow {
             {
                 renaming.set(None);
             }
-            let wanted = reveal.peek().clone();
-            if let Some(wanted) = wanted {
-                let paths = wanted.wanted(&selection.peek());
-                let chosen: Vec<usize> = listed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| paths.contains(&item.path))
-                    .map(|(index, _)| index)
-                    .collect();
-                if let ([only], ViewMode::Columns) = (&chosen[..], *mode.peek()) {
-                    let mut column_path = column_path;
-                    column_path.set(vec![*only]);
-                }
-                selection.set(chosen);
-                reveal.set(None);
-            }
         });
         // Finder's status bar counts the column the selection is in: past the window's own, the folder of the path's
         // last node, with its chosen rows.
         let deeper_folder = use_memo(move || {
-            listings.read();
-            let listing = (*sort_order.read(), *show_hidden.read());
-            let chosen = views::column_items(&items.read(), &column_path.read(), listing);
-            let parent = chosen.len().checked_sub(2).map(|at| chosen[at].clone());
+            let chain = &column_choice.read().chain;
+            let parent = chain.len().checked_sub(2).map(|at| chain[at].clone());
             parent.filter(|_| *mode.read() == ViewMode::Columns)
         });
         // The column already listed the folder: its count follows that listing, and changes with it.
@@ -1290,23 +1251,11 @@ impl Component for FinderWindow {
                 _ => Vec::new(),
             }
         });
-        // Another folder chooses no rows yet.
-        use_side_effect(move || {
-            column_chain.read();
-            let mut column_rows = column_rows;
-            column_rows.set(Vec::new());
-        });
-        // A chosen item leads the browser's rows; with none, the browser's keys act in the window folder's own column,
-        // as Finder's type-select, Tab and arrows do there.
+        // With nothing chosen the browser's keys act in the window folder's own column, as Finder's type-select, Tab and
+        // arrows do there.
         use_side_effect(move || {
             let prefix = views::chain_prefix(&column_chain.read());
             let inside = column_path.read().clone();
-            if let Some(&last) = inside.last()
-                && column_rows.peek().is_empty()
-            {
-                let mut column_rows = column_rows;
-                column_rows.set(vec![last]);
-            }
             let mut browser_path = browser_path;
             browser_path.set_if_modified([prefix, inside].concat());
         });
@@ -1358,10 +1307,7 @@ impl Component for FinderWindow {
                 .borrow_mut()
                 .take_if(|(folder, ..)| current.as_ref() == Some(folder));
             if let Some((_, path, rows)) = back {
-                let listing = (*sort_order.peek(), *show_hidden.peek());
-                let (mut chosen, mut column_path, mut column_rows) =
-                    (column_chosen, column_path, column_rows);
-                chosen.set(views::column_items(&items.peek(), &path, listing));
+                let (mut column_path, mut column_rows) = (column_path, column_rows);
                 column_path.set(path);
                 column_rows.set(rows);
             }
@@ -1782,7 +1728,7 @@ impl Component for FinderWindow {
                             .collect(),
                         false => vec![tile],
                     };
-                    // Its files come and go after the tile, so a chosen index would name another item.
+                    // The click that opens or closes a stack leaves nothing chosen.
                     selection.set(Vec::new());
                     let mut open = open.write();
                     match opens {
@@ -1975,7 +1921,11 @@ impl Component for FinderWindow {
                     }
                     selection.set(all)
                 }
-                _ if id == DESELECT_ALL.id => selection.set(Vec::new()),
+                _ if id == DESELECT_ALL.id => {
+                    let mut column_path = column_path;
+                    column_path.set_if_modified(Vec::new());
+                    selection.set(Vec::new());
+                }
                 _ if id == OPEN.id => open_rows(selection.peek().clone()),
                 _ if id == CLEAR_RECENT_FOLDERS => {
                     let mut recent_folders = recent_folders;
@@ -2333,7 +2283,7 @@ impl Component for FinderWindow {
         // The path bar runs on to the one chosen item; in column view, through every chosen column (column-view.md).
         let trail: Vec<PathBuf> = match (*mode.read() == ViewMode::Columns, &selected[..]) {
             (true, _) => {
-                let mut chosen = column_chosen.read().clone();
+                let mut chosen = column_choice.read().chain.clone();
                 if column_rows.read().len() > 1 {
                     chosen.pop();
                 }
@@ -2957,7 +2907,7 @@ impl Component for FinderWindow {
         };
         let content = views::content(
             *mode.read(),
-            (&items.read(), &shown_details),
+            (rows, &shown_details),
             selection,
             double_click,
             Callback::new(move |folder: PathBuf| {
@@ -2966,7 +2916,8 @@ impl Component for FinderWindow {
             }),
             on_action.clone(),
             rename,
-            Callback::new(move |index| files.start_renaming_at(index)),
+            // The view counts a pause after the press, in which the rows may move: the chosen item is the one pressed.
+            Callback::new(move |_| files.start_renaming()),
             *icon_size.read(),
             sort_order,
             column_space,
@@ -3142,7 +3093,7 @@ impl Component for FinderWindow {
                     .on_press(move |_| activate(other))
                     .child(views::content(
                         view.mode,
-                        (&other_items.read(), &other_details),
+                        (other_rows, &other_details),
                         other_selection,
                         move |_| activate(other),
                         Callback::new(move |_: PathBuf| activate(other)),
@@ -3225,7 +3176,11 @@ impl Component for FinderWindow {
             rect()
                 .width(Size::fill())
                 .height(Size::fill())
-                .on_global_pointer_down(move |_| pressed_at.set(Some(std::time::Instant::now())))
+                .on_global_pointer_down(move |_| {
+                    pressed_at.set(Some(std::time::Instant::now()));
+                    rows.press();
+                    other_rows.press();
+                })
                 .on_global_file_hover({
                     let origin = drag_origin.clone();
                     move |_| {
@@ -3588,27 +3543,6 @@ fn always_opens(folder_views: &BTreeMap<Location, views::FolderView>, folder: &L
     folder_views
         .get(folder)
         .is_some_and(|view| view.always_open)
-}
-
-/// What to select once the next listing lands: `paths`, unless the selection moved away from `kept`'s
-/// chosen rows of the listing before it, or there are no `paths`, as when the folder changed by itself; then the rows
-/// chosen now, found by path in the new listing.
-#[derive(Clone, PartialEq)]
-struct Reveal {
-    paths: Vec<PathBuf>,
-    kept: Option<(Vec<usize>, Vec<PathBuf>)>,
-}
-
-impl Reveal {
-    fn wanted(self, chosen_now: &[usize]) -> Vec<PathBuf> {
-        match self.kept {
-            Some((chosen, before)) if chosen_now != chosen || self.paths.is_empty() => chosen_now
-                .iter()
-                .filter_map(|&index| before.get(index).cloned())
-                .collect(),
-            _ => self.paths,
-        }
-    }
 }
 
 // shortcut: Finder's own pasteboard flavor for Copy as Link was not read; this is the file URL as text and as an anchor.
@@ -4289,7 +4223,7 @@ fn name_and_kind(path: &Path) -> io::Result<(String, bool)> {
 #[derive(Clone, Copy)]
 struct Files {
     history: State<History<Location>>,
-    items: Memo<Rc<Vec<Item>>>,
+    items: State<Rc<Vec<Item>>>,
     selection: State<Vec<usize>>,
     /// Column view's folder and chosen item past its first column (`views::column_target`).
     column: Memo<Option<(PathBuf, Vec<PathBuf>)>>,
@@ -4663,24 +4597,17 @@ impl Files {
     }
 
     /// Lists the folder again and selects `paths` once the new listing lands.
-    fn refresh(self, paths: Vec<PathBuf>) {
-        self.relist(paths, self.revision);
+    fn refresh(mut self, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            self.reveal_here(paths);
+        }
+        *self.revision.write() += 1;
     }
 
-    /// As `refresh`, going up `count`: the revision lists all again, a pane's own count its folder alone.
-    fn relist(mut self, paths: Vec<PathBuf>, mut count: State<u64>) {
-        let chosen = self.selection.peek().clone();
-        let listed = self
-            .items
-            .peek()
-            .iter()
-            .map(|item| item.path.clone())
-            .collect();
-        self.reveal.set(Some(Reveal {
-            paths,
-            kept: Some((chosen, listed)),
-        }));
-        *count.write() += 1;
+    /// Chooses `paths` in the folder shown once it lists them, unless something else is chosen meanwhile.
+    fn reveal_here(mut self, paths: Vec<PathBuf>) {
+        let kept = Some(paths_at(&self.items.peek(), &self.selection.peek()));
+        self.reveal.set(Some(Reveal { paths, kept }));
     }
 
     /// Runs `work` on a thread of its own, listed as `title` in the progress window, which opens if it runs long.
@@ -4986,16 +4913,9 @@ impl Files {
 
     /// Shows `folder` with `paths` selected, at once when the window already shows it.
     fn select_in(mut self, folder: PathBuf, paths: Vec<PathBuf>) {
-        if folder == self.current() {
-            let indices = self
-                .items
-                .peek()
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| paths.contains(&item.path))
-                .map(|(index, _)| index)
-                .collect();
-            self.selection.set(indices);
+        let shown = self.history.peek().current().as_local() == Some(folder.as_path());
+        if shown {
+            self.reveal_here(paths);
         } else {
             self.reveal.set(Some(Reveal { paths, kept: None }));
             self.history.write().push(Location::Local(folder));
@@ -5755,19 +5675,13 @@ impl Files {
         self.renaming.set(Some(path.to_path_buf()));
     }
 
-    fn start_renaming_at(self, index: usize) {
-        let items = self.items.peek();
-        let named = items.get(index).filter(|item| item.stack.is_empty());
-        let path = named.map(|item| item.path.clone());
-        drop(items);
-        if let Some(path) = path {
-            self.edit_name(&path);
-        }
-    }
-
     fn start_renaming(self) {
-        if let [index] = self.selection.peek()[..] {
-            self.start_renaming_at(index);
+        let chosen = match self.selection.peek()[..] {
+            [row] => self.items.peek().get(row).cloned(),
+            _ => None,
+        };
+        if let Some(item) = chosen.filter(|item| item.stack.is_empty()) {
+            self.edit_name(&item.path);
         }
     }
 
@@ -5969,24 +5883,6 @@ mod tests {
         assert_ne!(window, folder());
         window.current.replace(window.folder.clone());
         assert_eq!(window, folder());
-    }
-
-    #[test]
-    fn a_folder_that_changes_by_itself_keeps_the_selection_by_path() {
-        let before = vec![PathBuf::from("a"), PathBuf::from("b")];
-        let reveal = |paths: Vec<PathBuf>| Reveal {
-            paths,
-            kept: Some((vec![1], before.clone())),
-        };
-        assert_eq!(reveal(Vec::new()).wanted(&[1]), vec![PathBuf::from("b")]);
-        assert_eq!(
-            reveal(vec![PathBuf::from("c")]).wanted(&[1]),
-            vec![PathBuf::from("c")]
-        );
-        assert_eq!(
-            reveal(vec![PathBuf::from("c")]).wanted(&[0]),
-            vec![PathBuf::from("a")]
-        );
     }
 
     #[test]

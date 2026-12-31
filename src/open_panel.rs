@@ -38,6 +38,7 @@ use crate::platform::file_requests::{
     Answer, Choice, Filter, Pattern, Request, Save, attach, finish, request,
 };
 use crate::pool::Priority;
+use crate::rows::use_rows;
 use crate::settings::Preferences;
 use crate::view_options::{self, Options};
 use crate::views::{self, GroupBy, ViewMode};
@@ -388,7 +389,7 @@ impl Component for OpenPanel {
         let shown_place = history.read().current().clone();
         let volumes = live::use_volumes();
         live::use_silent_volumes(&volumes.read());
-        let (items, details) = use_items(ItemsShown {
+        let (arranged, details) = use_items(ItemsShown {
             place: shown_place.clone(),
             home: home.clone(),
             query,
@@ -397,22 +398,7 @@ impl Component for OpenPanel {
             grouping,
             preferences,
         });
-        // The selection counts rows: it follows its files when the listing changes, so Open never answers another one.
-        use_side_effect({
-            let mut before: Rc<Vec<Item>> = Rc::default();
-            move || {
-                let now = items.read().clone();
-                let kept: Vec<usize> = selection
-                    .peek()
-                    .iter()
-                    .filter_map(|&row| before.get(row))
-                    .filter_map(|item| now.iter().position(|shown| shown.path == item.path))
-                    .collect();
-                let mut selection = selection;
-                selection.set_if_modified(kept);
-                before = now;
-            }
-        });
+        let items = use_rows(arranged, || false, selection, use_state(|| None), None).items;
         use_side_effect({
             let (request, mut before) = (request.clone(), request.filter);
             move || {

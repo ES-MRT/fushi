@@ -32,6 +32,7 @@ mod progress;
 mod quick_look;
 mod resume;
 mod rotate;
+mod rows;
 mod search;
 mod settings;
 mod sidebar;
