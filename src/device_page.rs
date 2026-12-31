@@ -29,7 +29,13 @@ impl Component for DevicePageWindow {
                 controls.set_title(phone.name.clone());
             }
         });
-        DeviceView(self.0.clone(), Callback::new(|_| {}))
+        let open_window = use_open_window();
+        DeviceView(
+            self.0.clone(),
+            Callback::new(move |folder| {
+                open_window.open_value(crate::window::Open::at(folder, Vec::new()))
+            }),
+        )
     }
 }
 
@@ -94,14 +100,10 @@ impl Component for DeviceView {
         let tab = use_state(|| 0usize);
         let insets = use_safe_area_insets();
         let mut area = use_state(|| CONTENT + 48.0);
-        let settings = phone
-            .as_ref()
-            .map(|phone| phone.settings.clone())
-            .unwrap_or_default();
         let states = States {
-            place: use_state(|| usize::from(!settings.cloud_backup)),
-            encrypt: use_state(|| settings.encrypted),
-            wifi: use_state(|| settings.wifi),
+            place: use_state(|| 0),
+            encrypt: use_state(|| false),
+            wifi: use_state(|| false),
             synced: use_state(|| false),
             bitrate: use_app_storage("device_bitrate", 0usize),
             convert: use_app_storage("device_convert", false),
@@ -116,10 +118,14 @@ impl Component for DeviceView {
         let backing_up = use_task(
             (self.0.clone(), *states.backups.read()),
             None,
-            |(udid, backups)| (backups > 0).then(|| back_up(&udid)),
+            |(udid, backups)| (backups > 0).then(|| (backups, back_up(&udid))),
         );
+        // The last backup's result stays until the next one ends.
+        let backed_up = (backing_up.read().clone())
+            .filter(|(backup, _)| *backup == *states.backups.read())
+            .map(|(_, result)| result);
         // A backup the device left shows Finder's alert over the page's disconnected state, once per backup.
-        let lost = match &*backing_up.read() {
+        let lost = match &backed_up {
             Some(Err(message)) if !message.is_empty() => Some(message.clone()),
             _ => None,
         };
@@ -144,27 +150,35 @@ impl Component for DeviceView {
                 (apps, folders)
             })
         });
-        // Show when on Wi-Fi follows the device's own setting, and writes it only when the person changes the box.
-        let device_wifi = phone.as_ref().map(|phone| phone.settings.wifi);
-        let mut synced = use_state(|| None::<bool>);
-        if let Some(device_wifi) = device_wifi
-            && *synced.peek() != Some(device_wifi)
-        {
-            synced.set(Some(device_wifi));
-            let mut wifi = states.wifi;
-            wifi.set(device_wifi);
+        // The boxes follow the device's own settings, which are read after the page opens; Show when on Wi-Fi writes its
+        // own only when the person changes it.
+        let mut synced = use_state(|| None::<idevice::Settings>);
+        let settings = phone.as_ref().map(|phone| phone.settings);
+        let follows = settings.filter(|_| *synced.peek() != settings);
+        let (mut place, mut encrypt, mut wifi) = (states.place, states.encrypt, states.wifi);
+        if let Some(settings) = follows {
+            synced.set(Some(settings));
+            place.set(usize::from(!settings.cloud_backup));
+            encrypt.set(settings.encrypted);
+            wifi.set(settings.wifi);
         }
-        let wifi_on = *states.wifi.read();
-        use_task(
-            (self.0.clone(), wifi_on, *synced.read()),
-            (),
+        let device_wifi = settings.map(|settings| settings.wifi);
+        let refused = use_task(
+            (self.0.clone(), *wifi.read(), device_wifi),
+            None,
             |(udid, on, device)| {
-                if device.is_some_and(|device| device != on) {
-                    let _ = idevice::set_wifi(&udid, on);
-                }
+                let changed = device.is_some_and(|device| device != on);
+                (changed && idevice::set_wifi(&udid, on).is_err()).then_some(on)
             },
         );
-        let done = backing_up.read().is_some();
+        // A change the device did not take leaves the box too.
+        if let (Some(refused), Some(device)) = (*refused.read(), device_wifi)
+            && refused != device
+            && refused == *wifi.peek()
+        {
+            wifi.set(device);
+        }
+        let done = backed_up.is_some();
         let last_backup = use_task(
             (self.0.clone(), *states.backups.read(), done),
             None,
@@ -174,7 +188,7 @@ impl Component for DeviceView {
         let software = use_task(
             (self.0.clone(), *states.checks.read()),
             Software::Checking,
-            |(udid, _)| match idevice::latest_release(&udid) {
+            |(udid, checks)| match idevice::latest_release(&udid, checks > 0) {
                 Ok(release) => Software::Newest(release),
                 Err(_) => Software::Failed,
             },
@@ -185,7 +199,7 @@ impl Component for DeviceView {
             None,
             |(udid, restores)| {
                 (restores > 0).then(|| {
-                    idevice::latest_release(&udid)
+                    idevice::latest_release(&udid, false)
                         .and_then(|release| {
                             idevice::release_signed(&udid, &release)
                                 .map(|signed| (release.version, signed))
@@ -234,7 +248,7 @@ impl Component for DeviceView {
                 &device,
                 &states,
                 (&software.read(), &signing.read()),
-                (*last_backup.read(), &backing_up.read()),
+                (*last_backup.read(), &backed_up),
             ),
             5 => files_tab(width, &device, &files.read(), &self.0, self.1.clone()),
             _ => sync_tab(width, *tab.read(), &device, states.synced),
@@ -514,11 +528,14 @@ fn back_up(udid: &str) -> Result<(), String> {
         more
     });
     crate::progress::end(&job);
+    if job.stopped() {
+        return Ok(());
+    }
     result.map_err(|error| {
+        eprintln!("fushi: backing up {name}: {error}");
         if !idevice::connection_lost(&error) {
             return String::new();
         }
-        eprintln!("fushi: backing up {name}: {error}");
         let device = phone
             .as_ref()
             .map_or_else(|| tr!("ios-device").to_owned(), device_word);
@@ -541,7 +558,6 @@ fn sync_tab(width: f32, tab: usize, device: &str, synced: State<bool>) -> Elemen
         2 => tr!("device-sync-movies", device = device),
         3 => tr!("device-sync-tv", device = device),
         4 => tr!("device-sync-photos", device = device),
-        5 => tr!("device-sync-files", device = device),
         _ => tr!("device-sync-info", device = device),
     };
     VStack::new()

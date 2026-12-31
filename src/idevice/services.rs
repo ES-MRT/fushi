@@ -4,6 +4,7 @@
 use std::io::{self, Read, Write};
 
 use super::afc::{self, Afc};
+use super::backup::Link;
 use super::lockdown::{self, Lockdown, Stream};
 use crate::plist::Value;
 
@@ -158,14 +159,10 @@ impl Backup2 {
             "another sync holds the device",
         ))
     }
+}
 
-    /// Sends `request` ("Backup") for `udid`, with `options` if any.
-    pub fn request(
-        &mut self,
-        request: &str,
-        udid: &str,
-        options: Option<&Value>,
-    ) -> io::Result<()> {
+impl Link for Backup2 {
+    fn request(&mut self, request: &str, udid: &str, options: Option<&Value>) -> io::Result<()> {
         let mut pairs = vec![
             ("MessageName", text(request)),
             ("TargetIdentifier", text(udid)),
@@ -175,8 +172,7 @@ impl Backup2 {
         process(&mut self.stream, dict(pairs))
     }
 
-    /// Sends the message `name` with `options` merged in (ChangePassword), not wrapped as a request.
-    pub fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
+    fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
         let mut pairs = match options {
             Value::Dict(pairs) => pairs.clone(),
             _ => Vec::new(),
@@ -186,13 +182,11 @@ impl Backup2 {
         process(&mut self.stream, Value::Dict(pairs))
     }
 
-    /// The next DeviceLink message, or None while the device is not ready.
-    pub fn receive(&mut self) -> io::Result<Option<Value>> {
+    fn receive(&mut self) -> io::Result<Option<Value>> {
         lockdown::receive(&mut self.stream, true)
     }
 
-    /// DLMessageStatusResponse with `code`, `description` and `value` (empty when None).
-    pub fn status(
+    fn status(
         &mut self,
         code: i64,
         description: Option<&str>,
@@ -201,14 +195,12 @@ impl Backup2 {
         lockdown::send(&mut self.stream, &status_message(code, description, value))
     }
 
-    /// Writes all of `bytes` to the raw file stream.
-    pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stream.write_all(bytes)?;
         self.stream.flush()
     }
 
-    /// Fills `buffer` from the raw file stream.
-    pub fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
+    fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         lockdown::read_whole(&mut self.stream, buffer)
     }
 }

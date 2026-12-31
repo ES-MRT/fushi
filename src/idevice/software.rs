@@ -2,14 +2,20 @@
 //! one for this device (TSS), as idevicerestore and libtatsu ask (docs/ios-devices.md). Nothing here touches the
 //! device; the signing check sends Apple the device's ECID, as any restore does.
 
+use std::collections::HashMap;
 use std::io::{self, Read};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::curl::{self, Request};
 use crate::idevice::invalid;
+use crate::platform::lock;
 use crate::plist::{self, Value};
 
 /// Apple's catalog of iOS releases, by model, that iTunes and idevicerestore read.
-const CATALOG: &str = "http://itunes.apple.com/check/version";
+const CATALOG: &str = "https://itunes.apple.com/check/version";
+/// Finder checks for an update once a day.
+const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// Apple's signing server (libtatsu's first address).
 const TSS: &str = "https://gs.apple.com/TSS/controller?action=2";
 
@@ -32,11 +38,26 @@ fn text(value: &Value, path: &[&str]) -> Option<String> {
     }
 }
 
-/// The newest release of `product_type` in the catalog: idevicerestore's `ipsw_get_latest_fw`.
-pub fn latest(product_type: &str) -> io::Result<Release> {
+/// The newest release of `product_type` in the catalog: idevicerestore's `ipsw_get_latest_fw`. One found in the last
+/// day answers without the catalog, unless `asked` for anew: it is 6 MB, and the page opens often.
+pub fn latest(product_type: &str, asked: bool) -> io::Result<Release> {
+    static FOUND: Mutex<Option<HashMap<String, (Instant, Release)>>> = Mutex::new(None);
+    let known = lock(&FOUND)
+        .as_ref()
+        .and_then(|found| found.get(product_type).cloned())
+        .filter(|(at, _)| !asked && at.elapsed() < FRESH);
+    if let Some((_, release)) = known {
+        return Ok(release);
+    }
     let bytes = curl::fetch(&Request::get(CATALOG))?;
     let catalog = plist::parse(&bytes).ok_or_else(|| invalid("unreadable catalog"))?;
-    newest_in(&catalog, product_type).ok_or_else(|| invalid("the catalog does not list this model"))
+    let release = newest_in(&catalog, product_type)
+        .ok_or_else(|| invalid("the catalog does not list this model"))?;
+    let found = (Instant::now(), release.clone());
+    lock(&FOUND)
+        .get_or_insert_default()
+        .insert(product_type.to_owned(), found);
+    Ok(release)
 }
 
 fn newest_in(catalog: &Value, product_type: &str) -> Option<Release> {
@@ -95,6 +116,10 @@ pub fn zip_entry(url: &str, name: &str) -> io::Result<Vec<u8>> {
             ..Request::get(url)
         })
     };
+    let part = |start: u64, size: u64| match size {
+        0 => Err(invalid("empty ZIP part")),
+        size => ranged(format!("{start}-{}", start + size - 1)),
+    };
     let tail = ranged("-65536".to_owned())?;
     let end = (0..tail.len().saturating_sub(21))
         .rev()
@@ -104,7 +129,7 @@ pub fn zip_entry(url: &str, name: &str) -> io::Result<Vec<u8>> {
     let (size, offset) = size
         .zip(offset)
         .ok_or_else(|| invalid("short ZIP end record"))?;
-    let directory = ranged(format!("{offset}-{}", offset + size - 1))?;
+    let directory = part(offset, size)?;
     let mut at = 0;
     while directory.get(at..at + 4) == Some(&[0x50, 0x4b, 0x01, 0x02]) {
         let field = |offset, size| {
@@ -119,15 +144,16 @@ pub fn zip_entry(url: &str, name: &str) -> io::Result<Vec<u8>> {
         let local = field(42, 4)?;
         if directory.get(at + 46..at + 46 + name_length) == Some(name.as_bytes()) {
             // The local header repeats the name and has an extra field of its own length.
-            let head = ranged(format!("{local}-{}", local + 29))?;
+            let head = part(local, 30)?;
             let skip = 30 + word(&head, 26, 2).unwrap_or(0) + word(&head, 28, 2).unwrap_or(0);
-            let start = local + skip;
-            let data = ranged(format!("{start}-{}", start + packed - 1))?;
+            let data = part(local + skip, packed)?;
             return match method {
                 0 => Ok(data),
                 8 => {
                     let mut out = Vec::new();
-                    flate2::read::DeflateDecoder::new(&data[..]).read_to_end(&mut out)?;
+                    flate2::read::DeflateDecoder::new(&data[..])
+                        .take(curl::LIMIT)
+                        .read_to_end(&mut out)?;
                     Ok(out)
                 }
                 _ => Err(invalid("unsupported ZIP compression")),
@@ -139,12 +165,6 @@ pub fn zip_entry(url: &str, name: &str) -> io::Result<Vec<u8>> {
         io::ErrorKind::NotFound,
         format!("{name} is not in the image"),
     ))
-}
-
-/// What the device tells about its chip, for a signing request.
-#[derive(Clone, Copy, Debug)]
-pub struct Chip {
-    pub ecid: u64,
 }
 
 fn number(value: &Value) -> Option<i64> {
@@ -160,7 +180,7 @@ fn number(value: &Value) -> Option<i64> {
 
 /// libtatsu's request for an image3 device (32-bit, as the iPhone 4) from the build identity `identity` of a build
 /// manifest: the common tags, the AP tags and each component's digests.
-pub fn tss_request(identity: &Value, chip: Chip, guid: &str) -> Option<Value> {
+pub fn tss_request(identity: &Value, ecid: u64, guid: &str) -> Option<Value> {
     let mut request = vec![
         (
             "@HostPlatformInfo".to_owned(),
@@ -171,7 +191,7 @@ pub fn tss_request(identity: &Value, chip: Chip, guid: &str) -> Option<Value> {
             Value::String("libauthinstall-1104.0.9".to_owned()),
         ),
         ("@UUID".to_owned(), Value::String(guid.to_owned())),
-        ("ApECID".to_owned(), Value::Int(chip.ecid as i64)),
+        ("ApECID".to_owned(), Value::Int(ecid as i64)),
         (
             "UniqueBuildID".to_owned(),
             identity.get("UniqueBuildID")?.clone(),
@@ -250,8 +270,7 @@ pub fn signed_in(answer: &str) -> io::Result<bool> {
 
 fn guid() -> String {
     let mut bytes = [0u8; 16];
-    let _ =
-        std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes));
+    super::crypto::random(&mut bytes);
     let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
@@ -264,18 +283,18 @@ fn guid() -> String {
 }
 
 /// Whether Apple signs `release` for this device today: the read-only first step of a restore.
-pub fn signed(release: &Release, board: &str, chip: Chip) -> io::Result<bool> {
-    signed_in(&ask_apple(release, board, chip)?.0)
+pub fn signed(release: &Release, board: &str, ecid: u64) -> io::Result<bool> {
+    signed_in(&ask_apple(release, board, ecid)?.0)
 }
 
 /// Apple's whole answer to a signing request for `release` on this device, and the build identity it was for.
-pub fn ask_apple(release: &Release, board: &str, chip: Chip) -> io::Result<(String, Value)> {
+pub fn ask_apple(release: &Release, board: &str, ecid: u64) -> io::Result<(String, Value)> {
     let manifest = zip_entry(&release.firmware_url, "BuildManifest.plist")?;
     let manifest = plist::parse(&manifest).ok_or_else(|| invalid("unreadable build manifest"))?;
     let identity =
         erase_identity(&manifest, board).ok_or_else(|| invalid("no restore for this board"))?;
     let request =
-        tss_request(identity, chip, &guid()).ok_or_else(|| invalid("incomplete build identity"))?;
+        tss_request(identity, ecid, &guid()).ok_or_else(|| invalid("incomplete build identity"))?;
     let body = plist::to_xml(&request);
     let answer = curl::fetch(&Request {
         body: Some(&body),
@@ -393,7 +412,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let request = tss_request(&identity, Chip { ecid: 42 }, "G").unwrap();
+        let request = tss_request(&identity, 42, "G").unwrap();
         assert_eq!(request.get("ApChipID"), Some(&Value::Int(0x8930)));
         assert_eq!(request.get("ApECID"), Some(&Value::Int(42)));
         assert_eq!(request.get("iBSS").and_then(|c| c.get("Info")), None);

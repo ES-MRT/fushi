@@ -739,9 +739,9 @@ mod tests {
             .flatten()
             .find(|phone| !phone.model.is_empty())
             .unwrap();
-        let release = crate::idevice::latest_release(&phone.udid).unwrap();
-        let (board, chip) = crate::idevice::chip(&phone.udid).unwrap();
-        let (answer, identity) = super::super::software::ask_apple(&release, &board, chip).unwrap();
+        let release = crate::idevice::latest_release(&phone.udid, true).unwrap();
+        let (board, ecid) = crate::idevice::chip(&phone.udid).unwrap();
+        let (answer, identity) = super::super::software::ask_apple(&release, &board, ecid).unwrap();
         let tickets = tickets(&answer).expect("Apple signs it");
         println!(
             "iOS {} ({}) signed for {board}: {} blobs",

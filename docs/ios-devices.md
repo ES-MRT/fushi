@@ -107,10 +107,11 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    `<root>/<udid>/`, sends `Backup`, then serves the device's DeviceLink
    messages (`serve`) until `DLMessageProcessMessage`: it sends the files the
    device asks for, writes the files it uploads, and makes, moves, copies and
-   removes inside the backup folder only (`inside` refuses `..` and absolute
-   paths). A backup counts once its `Status.plist` says `SnapshotState`
-   `finished`; its `Date` is the page's last backup. A device's backup
-   folder is its owner's alone (mode 0700). The root is
+   removes inside that device's backup folder only (`inside` refuses `..`,
+   absolute paths and another device's folder). A backup counts once its
+   `Status.plist` says `SnapshotState` `finished`; its `Date` is the page's
+   last backup. A device's backup folder is its owner's alone (mode 0700).
+   The root is
    `platform::backups_dir` (`$XDG_DATA_HOME/fushi/backups` on Linux, Fushi's
    own folder under `~/Library/Application Support` on macOS), or
    `FUSHI_BACKUP_DIR` when set.
@@ -119,9 +120,10 @@ device folder (`live.rs`, `window.rs`, `sidebar.rs`, `bars.rs`).
    connection, `Range`, `Content-Length` or chunked bodies, up to five
    redirects) and hands an `https://` one to libcurl, opened at run time
    (`platform::CURL`), which checks the server's certificate. Apple's catalog
-   `http://itunes.apple.com/check/version` redirects to HTTPS, and
-   `itunes.apple.com` refuses `TLS_RSA_WITH_AES_128_CBC_SHA`, the only kind
-   of suite Fushi's TLS client speaks (measured below); `gs.apple.com`
+   (`https://itunes.apple.com/check/version`, 6 MB, asked for once a day per
+   model or by Check for Update) stays on HTTPS: `itunes.apple.com` refuses
+   `TLS_RSA_WITH_AES_128_CBC_SHA`, the only kind of suite Fushi's TLS client
+   speaks (measured below); `gs.apple.com`
    accepts it, but a client of its own would also need X.509 chain, name and
    date checks against the system's roots, so HTTPS stays with libcurl.
    `software::latest` reads the

@@ -964,7 +964,6 @@ device-sync-music = Sincronizar música en { $device }
 device-sync-movies = Sincronizar películas en { $device }
 device-sync-tv = Sincronizar programas de TV en { $device }
 device-sync-photos = Sincronizar fotos con tu { $device } desde:
-device-sync-files = Archivos compartidos por las apps del { $device }
 device-sync-info = Sincronizar contactos en { $device }
 device-files-loading = Leyendo el dispositivo…
 device-files-apps = Apps:

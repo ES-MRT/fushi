@@ -70,12 +70,12 @@ pub struct Phone {
     /// Bytes on the data partition and free on it.
     pub capacity: Option<(u64, u64)>,
     pub battery: Option<i64>,
-    /// What the device keeps for Finder's page: lockdownd's backup, Wi-Fi and accessibility settings.
+    /// What the device keeps for Finder's page: lockdownd's backup and Wi-Fi settings.
     pub settings: Settings,
 }
 
-/// The device's own settings the General tab shows; Fushi reads them and never writes them.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The device's own settings the General tab shows; Fushi writes only `wifi`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
     /// `com.apple.mobile.backup` `CloudBackupEnabled`.
     pub cloud_backup: bool,
@@ -83,8 +83,6 @@ pub struct Settings {
     pub encrypted: bool,
     /// `com.apple.mobile.wireless_lockdown` `EnableWifiConnections`.
     pub wifi: bool,
-    /// `com.apple.Accessibility`'s `…EnabledByiTunes` switches, by name, as the device lists them.
-    pub accessibility: Vec<(String, bool)>,
 }
 
 /// The name Finder shows for a model identifier (`iPhone3,1` → iPhone 4); the identifier itself for one not listed.
@@ -219,29 +217,13 @@ fn settings(session: &mut Lockdown) -> Settings {
             Ok(plist::Value::Bool(true))
         )
     };
-    let (cloud_backup, encrypted) = (
-        flag("com.apple.mobile.backup", "CloudBackupEnabled"),
-        flag("com.apple.mobile.backup", "WillEncrypt"),
-    );
-    let wifi = flag(
-        "com.apple.mobile.wireless_lockdown",
-        "EnableWifiConnections",
-    );
-    let accessibility = match session.value(Some("com.apple.Accessibility"), None) {
-        Ok(plist::Value::Dict(pairs)) => pairs
-            .into_iter()
-            .filter_map(|(key, value)| match value {
-                plist::Value::Bool(on) => Some((key, on)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
     Settings {
-        cloud_backup,
-        encrypted,
-        wifi,
-        accessibility,
+        cloud_backup: flag("com.apple.mobile.backup", "CloudBackupEnabled"),
+        encrypted: flag("com.apple.mobile.backup", "WillEncrypt"),
+        wifi: flag(
+            "com.apple.mobile.wireless_lockdown",
+            "EnableWifiConnections",
+        ),
     }
 }
 
@@ -514,7 +496,7 @@ pub fn set_wifi(udid: &str, on: bool) -> io::Result<()> {
         .iter_mut()
         .filter(|phone| phone.udid == udid)
     {
-        phone.settings = settings.clone();
+        phone.settings = settings;
     }
     publish(&mut registry);
     Ok(())
@@ -525,28 +507,32 @@ pub fn shared_apps(udid: &str) -> io::Result<Vec<(String, String)>> {
     services::shared_apps(&ready(udid)?.udid)
 }
 
-/// The newest iOS release for the device, from Apple's catalog.
-pub fn latest_release(udid: &str) -> io::Result<software::Release> {
-    software::latest(&ready(udid)?.model)
+/// The newest iOS release for the device, from Apple's catalog: today's answer unless `asked` for anew.
+pub fn latest_release(udid: &str, asked: bool) -> io::Result<software::Release> {
+    software::latest(&ready(udid)?.model, asked)
 }
 
 /// Whether Apple signs `release` for this device today; reads the device's board and ECID, writes nothing.
 pub fn release_signed(udid: &str, release: &software::Release) -> io::Result<bool> {
-    let (board, chip) = chip(udid)?;
-    software::signed(release, &board, chip)
+    let (board, ecid) = chip(udid)?;
+    software::signed(release, &board, ecid)
 }
 
-// The device's board and ECID, for a signing request.
-fn chip(udid: &str) -> io::Result<(String, software::Chip)> {
+// The device's board and ECID, for a signing request, which is an image3 device's: to one for a later device Apple
+// would answer that it does not sign.
+fn chip(udid: &str) -> io::Result<(String, u64)> {
     let mut lockdown = Lockdown::connect(&ready(udid)?.udid)?;
     lockdown.start_session()?;
-    let missing = |key: &str| io::Error::new(io::ErrorKind::InvalidData, format!("no {key}"));
+    if let Ok(plist::Value::Bool(true)) = lockdown.value(None, Some("Image4Supported")) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let missing = |key: &str| invalid(&format!("no {key}"));
     let board = match lockdown.value(None, Some("HardwareModel"))? {
         plist::Value::String(board) => board,
         _ => return Err(missing("HardwareModel")),
     };
     match lockdown.value(None, Some("UniqueChipID"))? {
-        plist::Value::Int(ecid) => Ok((board, software::Chip { ecid: ecid as u64 })),
+        plist::Value::Int(ecid) => Ok((board, ecid as u64)),
         _ => Err(missing("UniqueChipID")),
     }
 }
@@ -700,10 +686,15 @@ pub fn copy_to_open(
     name: &str,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<PathBuf> {
-    let stamp = std::time::SystemTime::now()
+    let mut stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let folder = own_opened_folder().join(stamp.to_string());
+    let mut folder = own_opened_folder().join(stamp.to_string());
+    // Two copies opened in one second need a folder each.
+    while folder.exists() {
+        stamp += 1;
+        folder.set_file_name(stamp.to_string());
+    }
     // Only its owner may read the copy: a shared cache would show the photos to other users.
     fs::DirBuilder::new()
         .recursive(true)
@@ -936,7 +927,7 @@ mod live_software {
             .flatten()
             .find(|phone| !phone.model.is_empty())
             .unwrap();
-        let release = super::latest_release(&phone.udid).unwrap();
+        let release = super::latest_release(&phone.udid, true).unwrap();
         println!(
             "newest: iOS {} ({}), device: iOS {}",
             release.version, release.build, phone.version

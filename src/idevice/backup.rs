@@ -8,50 +8,28 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::idevice::invalid;
 use crate::plist::{self, Value};
 
 /// What the DeviceLink loop needs of a connection; the device's in use, a script in the tests.
 pub trait Link {
     /// The next message, or None while the device is not ready.
     fn receive(&mut self) -> io::Result<Option<Value>>;
+    /// DLMessageStatusResponse with `code`, `description` and `value` (empty when None).
     fn status(
         &mut self,
         code: i64,
         description: Option<&str>,
         value: Option<&Value>,
     ) -> io::Result<()>;
+    /// Writes all of `bytes` to the raw file stream.
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Fills `buffer` from the raw file stream.
     fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()>;
     /// A request ("Backup", "Restore") for `udid`, with `options`.
     fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()>;
-    /// A message with its options merged in ("ChangePassword").
+    /// A message with its options merged in ("ChangePassword"), not wrapped as a request.
     fn message(&mut self, name: &str, options: &Value) -> io::Result<()>;
-}
-
-impl Link for super::services::Backup2 {
-    fn receive(&mut self) -> io::Result<Option<Value>> {
-        super::services::Backup2::receive(self)
-    }
-    fn status(
-        &mut self,
-        code: i64,
-        description: Option<&str>,
-        value: Option<&Value>,
-    ) -> io::Result<()> {
-        super::services::Backup2::status(self, code, description, value)
-    }
-    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        super::services::Backup2::send(self, bytes)
-    }
-    fn receive_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        super::services::Backup2::receive_exact(self, buffer)
-    }
-    fn request(&mut self, name: &str, udid: &str, options: Option<&Value>) -> io::Result<()> {
-        super::services::Backup2::request(self, name, udid, options)
-    }
-    fn message(&mut self, name: &str, options: &Value) -> io::Result<()> {
-        super::services::Backup2::message(self, name, options)
-    }
 }
 
 const SUCCESS: u8 = 0x00;
@@ -63,17 +41,15 @@ const CHUNK: usize = 32 * 1024;
 /// Seconds from 1970 to Core Foundation's 2001.
 const CF_EPOCH: f64 = 978_307_200.0;
 
-// A path the device names, inside `root` only: no absolute part, no `..`, and never `root` itself, which holds every
-// device's backup.
-fn inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
+// A path the device names, `<udid>/…`: no absolute part, no `..`, and only `folder`, its own backup, as the folder
+// beside it is another device's.
+fn inside(folder: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative = Path::new(relative);
-    let mut parts = relative.components().peekable();
-    match parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_))) {
-        true => Ok(root.join(relative)),
-        false => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "a path outside the backup",
-        )),
+    let mut parts = relative.components();
+    let own = (parts.next()).is_some_and(|part| Some(part.as_os_str()) == folder.file_name());
+    match own && parts.all(|part| matches!(part, Component::Normal(_))) {
+        true => Ok(folder.with_file_name(relative)),
+        false => Err(invalid("a path outside the backup")),
     }
 }
 
@@ -137,10 +113,7 @@ fn read_text(link: &mut dyn Link) -> io::Result<Option<String>> {
 
 fn receive_text(link: &mut dyn Link, length: usize) -> io::Result<Vec<u8>> {
     if length > MAX_TEXT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "a DeviceLink text is too long",
-        ));
+        return Err(invalid("a DeviceLink text is too long"));
     }
     let mut bytes = vec![0; length];
     link.receive_exact(&mut bytes)?;
@@ -148,13 +121,13 @@ fn receive_text(link: &mut dyn Link, length: usize) -> io::Result<Vec<u8>> {
 }
 
 // The host sends files the device asks for: each as chunks of data, then a success or an error code.
-fn download(link: &mut dyn Link, root: &Path, paths: &[String]) -> io::Result<()> {
+fn download(link: &mut dyn Link, folder: &Path, paths: &[String]) -> io::Result<()> {
     let mut errors = Vec::new();
     for path in paths {
         link.send(&be32(path.len()))?;
         link.send(path.as_bytes())?;
         let sent = (|| -> io::Result<()> {
-            let mut file = fs::File::open(inside(root, path)?)?;
+            let mut file = fs::File::open(inside(folder, path)?)?;
             let mut chunk = vec![0; CHUNK];
             loop {
                 let read = file.read(&mut chunk)?;
@@ -197,13 +170,13 @@ fn download(link: &mut dyn Link, root: &Path, paths: &[String]) -> io::Result<()
 }
 
 // The device sends files to keep: a name pair, then frames of data until a zero length or another code.
-fn upload(link: &mut dyn Link, root: &Path) -> io::Result<()> {
+fn upload(link: &mut dyn Link, folder: &Path) -> io::Result<()> {
     let mut failure: Option<io::Error> = None;
     while let Some(_device_name) = read_text(link)? {
         let Some(name) = read_text(link)? else {
             break;
         };
-        let mut file = inside(root, &name)
+        let mut file = inside(folder, &name)
             .and_then(|path| {
                 path.parent().map_or(Ok(()), fs::create_dir_all)?;
                 fs::File::create(path)
@@ -243,33 +216,12 @@ fn upload(link: &mut dyn Link, root: &Path) -> io::Result<()> {
             ));
         }
     }
-    match failure {
-        None => link.status(0, None, Some(&empty())),
-        Some(error) => link.status(
-            device_error(&error),
-            Some(&error.to_string()),
-            Some(&empty()),
-        ),
-    }
+    reply(link, failure.map_or(Ok(()), Err))
 }
 
-fn free_bytes(root: &Path) -> u64 {
-    let Ok(path) = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()) else {
-        return 0;
-    };
-    // SAFETY: a C string and a zeroed statvfs the call fills.
-    unsafe {
-        let mut stats: libc::statvfs = std::mem::zeroed();
-        match libc::statvfs(path.as_ptr(), &mut stats) {
-            0 => stats.f_bavail as u64 * stats.f_frsize as u64,
-            _ => 0,
-        }
-    }
-}
-
-fn contents(root: &Path, relative: &str) -> io::Result<Value> {
+fn contents(folder: &Path, relative: &str) -> io::Result<Value> {
     let mut entries = Vec::new();
-    for entry in fs::read_dir(inside(root, relative)?)? {
+    for entry in fs::read_dir(inside(folder, relative)?)? {
         let entry = entry?;
         let metadata = entry.metadata()?;
         let kind = match (metadata.is_dir(), metadata.is_file()) {
@@ -335,11 +287,11 @@ fn reply(link: &mut dyn Link, done: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Serves the device's messages until its final DLMessageProcessMessage; `progress` gets the percent the device
-/// reports and stops the backup by returning false. The result is the device's own error, if any.
+/// Serves the device's messages, for its backup in `folder`, until its final DLMessageProcessMessage; `progress` gets
+/// the percent the device reports and stops the backup by returning false. The result is the device's own error, if any.
 pub fn serve(
     link: &mut dyn Link,
-    root: &Path,
+    folder: &Path,
     progress: &mut dyn FnMut(f64) -> bool,
 ) -> io::Result<()> {
     let mut last = 0.0;
@@ -352,19 +304,11 @@ pub fn serve(
             continue;
         };
         let Value::Array(message) = message else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a DeviceLink message is not an array",
-            ));
+            return Err(invalid("a DeviceLink message is not an array"));
         };
         let name = match message.first() {
             Some(Value::String(name)) => name.clone(),
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a DeviceLink message has no name",
-                ));
-            }
+            _ => return Err(invalid("a DeviceLink message has no name")),
         };
         let argument = |at: usize| match message.get(at) {
             Some(Value::String(text)) => text.clone(),
@@ -379,24 +323,21 @@ pub fn serve(
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
         }
         match name.as_str() {
-            "DLMessageDownloadFiles" => download(link, root, &strings(message.get(1)))?,
-            "DLMessageUploadFiles" => upload(link, root)?,
+            "DLMessageDownloadFiles" => download(link, folder, &strings(message.get(1)))?,
+            "DLMessageUploadFiles" => upload(link, folder)?,
             "DLMessageGetFreeDiskSpace" => {
-                link.status(0, None, Some(&Value::Int(free_bytes(root) as i64)))?
+                let free = crate::folder::available_space(folder).unwrap_or(0);
+                link.status(0, None, Some(&Value::Int(free as i64)))?
             }
             "DLMessagePurgeDiskSpace" => {
                 link.status(-1, Some("Operation not supported"), Some(&empty()))?
             }
-            "DLContentsOfDirectory" => match contents(root, &argument(1)) {
+            "DLContentsOfDirectory" => match contents(folder, &argument(1)) {
                 Ok(listing) => link.status(0, None, Some(&listing))?,
-                Err(error) => link.status(
-                    device_error(&error),
-                    Some(&error.to_string()),
-                    Some(&empty()),
-                )?,
+                Err(error) => reply(link, Err(error))?,
             },
             "DLMessageCreateDirectory" => {
-                let made = inside(root, &argument(1)).and_then(fs::create_dir_all);
+                let made = inside(folder, &argument(1)).and_then(fs::create_dir_all);
                 match made {
                     Ok(()) => link.status(0, None, None)?,
                     Err(error) => {
@@ -413,7 +354,7 @@ pub fn serve(
                     let Value::String(to) = to else {
                         return Ok(());
                     };
-                    let (from, to) = (inside(root, from)?, inside(root, to)?);
+                    let (from, to) = (inside(folder, from)?, inside(folder, to)?);
                     fs::symlink_metadata(&from)?;
                     remove(&to)?;
                     fs::rename(from, to)
@@ -423,12 +364,12 @@ pub fn serve(
             "DLMessageRemoveFiles" | "DLMessageRemoveItems" => {
                 let removed = strings(message.get(1))
                     .iter()
-                    .try_for_each(|path| remove(&inside(root, path)?));
+                    .try_for_each(|path| remove(&inside(folder, path)?));
                 reply(link, removed)?;
             }
             "DLMessageCopyItem" => {
-                let copied = inside(root, &argument(1))
-                    .and_then(|from| copy(&from, &inside(root, &argument(2))?));
+                let copied = inside(folder, &argument(1))
+                    .and_then(|from| copy(&from, &inside(folder, &argument(2))?));
                 reply(link, copied)?;
             }
             "DLMessageProcessMessage" => {
@@ -496,21 +437,15 @@ pub fn info_plist(udid: &str, values: &Value) -> Value {
     Value::Dict(pairs)
 }
 
-/// Whether the backup at `folder` finished: its Status.plist says so (`SnapshotState` "finished").
-pub fn finished(folder: &Path) -> bool {
-    fs::read(folder.join("Status.plist"))
-        .ok()
-        .and_then(|bytes| plist::parse(&bytes))
-        .is_some_and(|status| status.str("SnapshotState") == Some("finished"))
+// The Status.plist of the backup at `folder`, if it says that it finished (`SnapshotState`).
+fn finished(folder: &Path) -> Option<Value> {
+    plist::parse(&fs::read(folder.join("Status.plist")).ok()?)
+        .filter(|status| status.str("SnapshotState") == Some("finished"))
 }
 
 /// When the backup at `folder` was made, if it finished.
 pub fn made(folder: &Path) -> Option<SystemTime> {
-    if !finished(folder) {
-        return None;
-    }
-    let status = plist::parse(&fs::read(folder.join("Status.plist")).ok()?)?;
-    match status.get("Date")? {
+    match finished(folder)?.get("Date")? {
         Value::Date(seconds) => UNIX_EPOCH.checked_add(
             std::time::Duration::try_from_secs_f64((seconds + CF_EPOCH).max(0.0)).ok()?,
         ),
@@ -527,7 +462,8 @@ pub fn restore_from(
     password: Option<&str>,
     progress: &mut dyn FnMut(f64) -> bool,
 ) -> io::Result<()> {
-    if !finished(&root.join(udid)) {
+    let folder = root.join(udid);
+    if finished(&folder).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "no finished backup of this device",
@@ -543,7 +479,7 @@ pub fn restore_from(
         options.push(("Password".to_owned(), Value::String(password.to_owned())));
     }
     link.request("Restore", udid, Some(&Value::Dict(options)))?;
-    serve(link, root, progress)
+    serve(link, &folder, progress)
 }
 
 /// Encrypt local backup and Change Password…: `new` alone turns encryption on, `old` alone turns it off, both
@@ -566,7 +502,7 @@ pub fn change_password(
         }
     }
     link.message("ChangePassword", &Value::Dict(options))?;
-    serve(link, root, &mut |_| true)
+    serve(link, &root.join(udid), &mut |_| true)
 }
 
 // A backup holds the device's messages and photos: the folders made for it are its owner's alone, an older one too.
@@ -580,19 +516,22 @@ fn private_folder(folder: &Path) -> io::Result<()> {
 
 /// Backs up the device with `udid` into `root/<udid>`; `progress` gets the percent done.
 pub fn run(udid: &str, root: &Path, progress: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
-    let (mut connection, values) = super::services::Backup2::connect(udid)?;
     let folder = root.join(udid);
+    // The UDID is what the device's USB plug says it is.
+    if folder.file_name() != Some(udid.as_ref()) {
+        return Err(invalid("not a UDID"));
+    }
+    let (mut connection, values) = super::services::Backup2::connect(udid)?;
     private_folder(&folder)?;
     fs::write(
         folder.join("Info.plist"),
         plist::to_xml(&info_plist(udid, &values)),
     )?;
     connection.request("Backup", udid, None)?;
-    serve(&mut connection, root, progress)?;
-    match finished(&folder) {
-        true => Ok(()),
-        false => Err(io::Error::other("the backup did not finish")),
-    }
+    serve(&mut connection, &folder, progress)?;
+    finished(&folder)
+        .map(drop)
+        .ok_or_else(|| io::Error::other("the backup did not finish"))
 }
 
 #[cfg(test)]
@@ -820,12 +759,12 @@ mod tests {
             ]),
         ]);
         let mut seen = Vec::new();
-        serve(&mut script, &root, &mut |percent| {
+        serve(&mut script, &root.join("UDID"), &mut |percent| {
             seen.push(percent);
             true
         })
         .unwrap();
-        assert!(finished(&root.join("UDID")));
+        assert!(finished(&root.join("UDID")).is_some());
         assert_eq!(seen, [50.0]);
         assert!(script.statuses.iter().all(|(code, _, _)| *code == 0));
         fs::remove_dir_all(root).unwrap();
@@ -835,18 +774,20 @@ mod tests {
     fn downloads_send_files_in_frames_and_report_missing_ones() {
         let root = scratch("download");
         fs::write(root.join("a"), b"hello").unwrap();
+        let folder = root.clone();
+        let own = |name: &str| format!("{}/{name}", folder.file_name().unwrap().to_str().unwrap());
         let mut script = Script::default();
         script.messages.extend([
             message(vec![
                 text("DLMessageDownloadFiles"),
-                Value::Array(vec![text("a"), text("missing")]),
+                Value::Array(vec![text(&own("a")), text(&own("missing"))]),
             ]),
             message(vec![text("DLMessageProcessMessage"), Value::Dict(vec![])]),
         ]);
         serve(&mut script, &root, &mut |_| true).unwrap();
         let mut expected = Vec::new();
-        expected.extend(be32(1));
-        expected.extend(b"a");
+        expected.extend(be32(own("a").len()));
+        expected.extend(own("a").as_bytes());
         expected.extend(be32(6));
         expected.push(DATA);
         expected.extend(b"hello");
@@ -860,11 +801,28 @@ mod tests {
 
     #[test]
     fn paths_outside_the_backup_are_refused() {
-        let root = Path::new("/backups");
-        assert!(inside(root, "UDID/Manifest.plist").is_ok());
-        assert!(inside(root, "../etc/passwd").is_err());
-        assert!(inside(root, "/etc/passwd").is_err());
-        assert!(inside(root, "").is_err());
+        let folder = Path::new("/backups/UDID");
+        for own in ["UDID", "UDID/Manifest.plist"] {
+            assert_eq!(
+                inside(folder, own).unwrap(),
+                Path::new("/backups").join(own)
+            );
+        }
+        for outside in [
+            "../etc/passwd",
+            "/etc/passwd",
+            "",
+            "OTHER/Manifest.plist",
+            "UDID/../OTHER",
+        ] {
+            assert!(inside(folder, outside).is_err(), "{outside}");
+        }
+        for udid in ["", "..", "../UDID", "a/b"] {
+            assert!(
+                run(udid, Path::new("/backups"), &mut |_| true).is_err(),
+                "{udid}"
+            );
+        }
     }
 
     #[test]
