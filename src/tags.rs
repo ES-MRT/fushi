@@ -250,7 +250,7 @@ pub fn retag(root: &Path, tag: &str, to: Option<&str>) -> usize {
 }
 
 /// Calls `visit` with each item under `root` and its tags, shallow ones first, on `search::walk`'s path; inside a
-/// `use_task`, it stops once the task is stale (the view left or asked again).
+/// `use_task`, it stops once the task is stale (the view left or asked again), on another thread it runs to the end.
 fn walk(root: &Path, mut visit: impl FnMut(&Path, Vec<String>)) {
     let visited = |path: &Path| {
         // The attribute calls follow links: a link's target lies elsewhere, perhaps on a dead mount.

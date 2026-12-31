@@ -29,14 +29,16 @@ specs.
 
 ## Ground rules
 
-- No GLib, GIO or GVfs. COSMIC Files links GIO only behind its `gvfs` feature
-  and falls back to "not supported" without it ([C-trash-fallback]); Fushi
-  reads the spec'd files and calls D-Bus itself.
-- Crates: only those of `AGENTS.md` owner rule 3, all already in BK's tree.
+- GLib, GIO and GVfs are never linked. COSMIC Files links GIO only behind its
+  `gvfs` feature and falls back to "not supported" without it
+  ([C-trash-fallback]); Fushi reads the spec'd files and calls D-Bus itself,
+  and runs the `gio` and `gsettings` programs, where they are installed, for
+  what only GVfs and GNOME hold (section 11).
+- Crates: only those of `AGENTS.md` owner rule 3.
   `nix` has no xattr calls; Fushi uses `libc::{lgetxattr, lsetxattr, llistxattr}`
   ([nix], [getxattr]).
-- Malaysia facts used below: the session will export `XDG_CURRENT_DESKTOP=X-Malaysia`
-  ([M-roadmap]); shell parts start as systemd user units by D-Bus name and
+- Malaysia facts used below: the session exports
+  `XDG_CURRENT_DESKTOP=malaysia:X-Malaysia`; shell parts start as systemd user units by D-Bus name and
   call system services through `zbus` directly ([M-readme]); Malaysia writes its
   own portal ([M-readme]). Fushi's app id is `org.malaysia.Fushi` (`AGENTS.md`).
 - Owner rule 2 of `AGENTS.md` holds. The pieces that move into BK are listed
@@ -59,7 +61,7 @@ specs.
 | 11 | Connect to Server | GVfs, reachable only through GIO | GIO / KIO workers / GIO | `gio mount`; shares from GVfs's FUSE folder |
 | 12 | AirDrop, iCloud, Share | none; Email portal | none | Omit AirDrop and iCloud; Share ▸ Mail through the Email portal |
 | 13 | Eject, burn, Services | UDisks2 `Unmount`, `PowerOff`, `Eject`; no burn or Services standard | GIO eject; scripts / service menus | Eject via UDisks2; no burning; Services: Set Desktop Picture |
-| 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; default through `x-malaysia-mimeapps.list` |
+| 14 | Packaging | Desktop Entry, D-Bus activation, systemd unit, AppStream, hicolor | 1 desktop file, 2 D-Bus services, 1 unit, metainfo | Ship the files of `data/`; Malaysia makes Fushi the default for folders |
 | 15 | Preferences (`com.apple.finder`) | Malaysia's `org.malaysia.Preferences1`; `$XDG_CONFIG_HOME/malaysia/<domain>.domain` | GSettings / KConfig `dolphinrc` / `cosmic-config` | BK's defaults (`ctappearance::preferences`), domain `org.malaysia.Fushi` |
 | 16 | AppleScript and Shortcuts (Finder dictionary) | Malaysia's `org.malaysia.Tools1` for AI clients | `org.gnome.Nautilus.FileOperations2` (private) / `org.kde.dolphin.MainWindow` / none | Serve the tools on `org.malaysia.Fushi.Tools`; ship a `.provider` and a D-Bus service file |
 | 17 | Open and save panels of other apps | `org.freedesktop.impl.portal.FileChooser` | Nautilus itself, since GNOME 47 ([N-repo]) / its own portal service ([K-portal]) / – | Serve the portal from `fushi --panel`; the desktop chooses it in its `portals.conf` |
@@ -75,7 +77,8 @@ specs.
   `$HOME` is disabled ([xdg-user-dirs]). Nautilus also maps a Projects folder
   ([N-icons]), so read every `XDG_*_DIR` key, not a fixed list.
 - **Fushi.** `ctappearance::xdg::user_dirs()` parses the file;
-  `src/platform/linux.rs` `places` keeps Desktop, Documents and Downloads.
+  `src/platform/linux.rs` `places` keeps Desktop, Documents, Downloads,
+  Movies, Music and Pictures.
 
 **Applications.** Linux has no folder of apps, so Fushi lists them.
 
@@ -115,7 +118,7 @@ specs.
   - `Filesystem.Mount(a{sv})` returns the mount path; `MountPoints` is `aay`
     ([udisks-fs]).
   - UDisks2 checks authorization. `auth.no_user_interaction` false lets a
-    polkit agent ask ([udisks-opts], [polkit]). Malaysia needs that agent.
+    polkit agent ask ([udisks-opts], [polkit]). Malaysia's shell is that agent.
 - **Other mounts** (NFS, CIFS, sshfs, the GVfs FUSE bridge) are only in
   `/proc/self/mountinfo`. Its fields escape spaces as octal, and `poll` marks
   the file `POLLPRI` on every mount change ([mountinfo]).
@@ -461,7 +464,7 @@ thumbnail.
   `$XDG_CONFIG_HOME/mimeapps.list`, the same two in `$XDG_CONFIG_DIRS`, then
   the deprecated `$XDG_DATA_HOME/applications` ones, then `$XDG_DATA_DIRS/applications`
   ones ([mimeapps-file]). `$desktop` is each part of `XDG_CURRENT_DESKTOP` in
-  lowercase: `x-malaysia` on Malaysia.
+  lowercase: `malaysia`, then `x-malaysia`, on Malaysia.
 - **Groups.** `[Added Associations]`, `[Removed Associations]` and
   `[Default Applications]` ([mimeapps-assoc], [mimeapps-default]). Walk from
   the most specific type to the least, using `subclasses` and `aliases` from
@@ -668,14 +671,14 @@ has them ([xattr.7]).
 - Linux has no tag color. Fushi keeps Finder's colors per tag name (Red,
   Orange, Yellow, Green, Blue, Purple, Gray) in its own config.
 - Copies keep the attributes (section 7). On a file system without them, tags
-  are lost; Fushi says so once.
+  are lost without a word.
 - The sidebar's tag list and «All Tags» ask the search service (`bk::search`),
   and walk the folder like section 9 where it does not answer.
 - Customize Folder keeps a folder's figure or emoji in `user.fushi.folder`; the
   color is its last color tag. For Dolphin, Nautilus and Nemo, Fushi also
   names the look in `.directory` `Icon=` and GVfs `metadata::custom-icon-name`
   (through `gio`), and a folder's own image is `.folder.png` named in both
-  ([folder-customization.md](finder-behavior/folder-customization.md#6-proposal-for-fushi-and-bk)).
+  ([folder-customization.md](finder-behavior/folder-customization.md#6-what-fushi-builds)).
 
 ## 9. Search
 
@@ -921,7 +924,7 @@ burning.
 - Fushi's Services submenu has one item, for a single picture: Set Desktop
   Picture, which calls BK's `portal::set_desktop_image`, the Wallpaper portal's
   `SetWallpaperFile` with `set-on` `background` and no preview ([P-wallpaper]).
-  KDE's service menus show under Quick Actions (section 5).
+  KDE's service menus show under Quick Actions.
 - **Open in Terminal**, in a path bar folder's menu, runs the terminal
   xdg-terminal-exec picks ([xdg-terminal-exec], a proposal; the Terminal
   Intent spec is a draft D-Bus interface, [terminal-intent]). The first
@@ -972,11 +975,10 @@ a home:
    (section 16).
 8. `org.malaysia.Fushi.provider` → `/usr/share/malaysia/tool-providers/`:
    Malaysia's tool aggregator finds Fushi's tools there (section 16).
-9. Malaysia, not Fushi, ships `/usr/share/applications/x-malaysia-mimeapps.list`
-   with `[Default Applications]` and `inode/directory=org.malaysia.Fushi.desktop`.
-   It is the distribution's desktop-specific default ([mimeapps-file]).
-   It works once the session exports `X-Malaysia` ([M-roadmap],
-   [onlyshowin]).
+9. Malaysia, not Fushi, makes Fushi the default for folders: its NixOS module
+   sets `inode/directory` to `org.malaysia.Fushi.desktop` in
+   `xdg.mime.defaultApplications`, the distribution's `mimeapps.list`
+   ([mimeapps-file]).
 
 **Fonts.** Customize Folder's emoji glyphs need a colour emoji font that
 fontconfig finds; without one they draw blank. A package depends on Noto Color
@@ -991,8 +993,7 @@ debug target with `CARGO_INCREMENTAL=0` (Skia's build included; measured
 `check` keeps one such target per session and removes it past 8 GB
 ([testing.md](testing.md#in-the-linux-box), step 6).
 
-**Start-up.** BK's `launch` (barrierkit 5dea78f7, `docs/barrierkit/13-app.md`,
-single instance) covers both start-up needs.
+**Start-up.** BK's `launch` (`docs/barrierkit/13-app.md`, single instance) covers both start-up needs.
 
 - **Second run.** `src/main.rs` calls `launch`; a second `fushi ~/Downloads`
   sends `Open` with the folder, and the window shows it through `on_open_url`,
@@ -1163,9 +1164,7 @@ Empty Trash warning while the Trash's `warns before emptying` is on.
    the folder.
 
 **Left out.** MCP `resources` ([mcp-res]): version 1 of the interface has no
-resource methods, so `read_text` returns the text as a tool result. A first
-window that D-Bus activation opens shows the new-window folder (Recents)
-beside the folder a tool asked for, as a FileManager1 call does.
+resource methods, so `read_text` returns the text as a tool result.
 Malaysia's aggregator gives up on a call after 60 s. A copy that runs longer
 still finishes, but its result does not reach the client.
 
@@ -1309,7 +1308,6 @@ folder, on a private bus that is Fushi's system bus.
 [mimeapps-assoc]: https://specifications.freedesktop.org/mime-apps/latest/associations.html
 [mimeapps-default]: https://specifications.freedesktop.org/mime-apps/latest/default.html
 [menu-categories]: https://specifications.freedesktop.org/menu/latest/additional-category-registry.html
-[onlyshowin]: https://specifications.freedesktop.org/menu/latest/onlyshowin-registry.html
 [xdg-terminal-exec]: https://github.com/Vladimir-csp/xdg-terminal-exec
 [P-wallpaper]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Wallpaper.html
 [terminal-intent]: https://specifications.freedesktop.org/terminal-intent/latest/
@@ -1477,6 +1475,5 @@ folder, on a private bus that is Fushi's system bus.
 
 <!-- Malaysia and BarrierKit -->
 [M-readme]: https://github.com/ES-MRT/malaysia/blob/main/README.md#design
-[M-roadmap]: https://github.com/ES-MRT/malaysia/blob/main/ROADMAP.md#known-gaps
 [BK-platform]: https://github.com/ES-MRT/barrierkit/blob/main/docs/barrierkit/18-platform.md#who-provides-what-on-each-platform
 [BK-thumbnails]: https://github.com/ES-MRT/barrierkit/blob/main/docs/barrierkit/15-backdrops-and-media.md#thumbnails

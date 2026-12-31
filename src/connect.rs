@@ -238,7 +238,8 @@ enum Progress {
 }
 
 // The mount runs on its own thread; the sheet answers each question through `answers`. Dropping the sheet drops
-// the sender, which cancels the mount.
+// the sender, which cancels the mount at its next question.
+// shortcut: a mount that asks nothing goes on after Cancel, in GVfs's own process; unmount it when it ends if that bothers.
 #[derive(PartialEq)]
 struct Mounting {
     uri: String,

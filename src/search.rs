@@ -1,6 +1,6 @@
 //! A Finder search: the typed words and the Spotlight keywords that narrow them (`kind:`, `tag:`, `name:`, `date:`,
-//! `modified:`, `created:`, docs/finder-behavior/feature-catalogue.md "Spotlight keywords"). Each platform turns it
-//! into its index's query (`platform/search.rs`).
+//! `modified:`, `created:`, docs/finder-behavior/feature-catalogue.md "Spotlight keywords"). `platform/search.rs`
+//! turns it into the search service's query.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;

@@ -33,8 +33,8 @@ cargo run --release
 ### On NixOS
 
 `flake.nix` builds `packages.<system>.default`: the binary, the desktop entry,
-the D-Bus services, the user unit, the icons and the metainfo, with
-`/usr/bin/fushi` replaced by the store path.
+the D-Bus services, the user unit, the icons, the metainfo and the tool
+provider, with `/usr/bin/fushi` replaced by the store path.
 It builds with [crane](https://crane.dev) in two derivations, the
 dependencies and then Fushi, so a change to Fushi's code does not rebuild the
 dependencies.

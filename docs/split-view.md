@@ -8,8 +8,8 @@ by default, and with it off the window and its menus are exactly Finder's.
 
 This document covers what the view does, where its state lives and how the
 window keeps the two panes. It does not cover tabs, which hold one window each
-and are untouched, or remote folders, which the panes list once Fushi lists
-them.
+and are untouched, or folders that are not local, such as an iOS device's,
+which only the active pane lists.
 
 ## Reader
 

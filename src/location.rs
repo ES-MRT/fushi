@@ -9,7 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::localize::tr;
 use crate::platform;
 
-/// Where a window can be: a local folder, a remote one (parsed only, no I/O yet), or one of Finder's virtual places.
+/// Where a window can be: a local folder, a remote one, of which only an iOS device's lists, or one of Finder's virtual
+/// places.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Location {
     Local(PathBuf),

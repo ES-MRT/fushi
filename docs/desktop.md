@@ -80,8 +80,8 @@ Folder, ⌃⌘N New Folder with Selection, ⌘I Get Info, ⌘D Duplicate, ⌃⌘
 Alias, ⌘⌫ Move to Trash, ⌘J View Options; ⌥-drag copies, ⌥⌘-drag makes an
 alias. Rubber band, arrows, type-select and Return to rename are Finder's icon
 view rules (unverified on the desktop, standard since 10.0). The context menus
-on an item and on empty desktop are captured on screen before they are built
-(§7).
+on an item and on empty desktop are built, their exact order not yet checked
+against a capture (§8).
 
 ## 4. Window interplay
 
@@ -175,8 +175,8 @@ is not merged.
    arrangement. Fushi stores a desktop cell as (columns from the right, row)
    and turns it into BK's grid cells for the surface's width, so icons stay
    anchored top-right across sizes; new items take the next free cell in
-   Finder's order (down, then leftward). Positions per output name, as
-   Plasma's per-resolution sets.
+   Finder's order (down, then leftward). One set of positions serves
+   every screen; Plasma keeps one per resolution.
    Sorted or stacked, the desktop fills the same way and the stored cells
    stay untouched. A stack is an item of the view whose `stack` holds its
    files (`desktop::stacked`), so every command acts on them; the option is

@@ -136,8 +136,8 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
 1. Start Fushi from a terminal and keep its output:
    `./target/release/fushi 2>&1 | tee ~/fushi-first-run.log`.
 2. Walk the list; note what differs beside each row.
-   - [ ] **Window.** It opens on the folder Settings ▸ General names (home by
-     default), with traffic lights, toolbar, sidebar, path bar and status bar.
+   - [ ] **Window.** It opens on the folder Settings ▸ General names (Recents
+     by default), with traffic lights, toolbar, sidebar, path bar and status bar.
      It resizes, and does not get narrower than the sidebar and content need.
    - [ ] **Shortcuts.** On GNOME, where no menu bar shows, Ctrl+1 and Ctrl+, act.
    - [ ] **Sidebar places.** Recents; Favorites from `~/.config/user-dirs.dirs`;
@@ -148,7 +148,7 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
      and their MIME kind.
    - [ ] **Get Info and Quick Look.** Ctrl+I on a picture opens Get Info with
      its kind, size, place and preview, titled with the file's name. Space
-     shows a text file and a picture; a PDF needs its thumbnailer.
+     shows a text file, a picture and, when `bwrap` is installed, a PDF.
    - [ ] **Popovers and View Options.** The toolbar's tag button opens Edit
      Tags; a folder's context menu ▸ Customize Folder opens its popover;
      Ctrl+J opens View Options.
@@ -162,8 +162,8 @@ Keys: Finder's ⌘ is Ctrl on Linux, ⌥ is Alt, and ⌃ is Super.
    - [ ] **Thumbnails.** Open a folder of pictures: the icon view shows the type
      icons, then each picture's thumbnail once Fushi has written it to
      `~/.cache/thumbnails/`. A PDF gets one when `bwrap` is installed: Fushi
-     renders it itself, in the sandbox. A video gets one when its thumbnailer
-     (`ffmpegthumbnailer`…) is installed too.
+     renders it itself, in the sandbox. So does a video Fushi can decode;
+     another one needs its thumbnailer (`ffmpegthumbnailer`…).
    - [ ] **Connect to Server.** Ctrl+K, type `sftp://user@host/` or an SMB
      share, Connect: the name and password are asked, the share opens and
      shows under Locations; its eject button unmounts it.
