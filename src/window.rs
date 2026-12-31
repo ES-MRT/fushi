@@ -2088,7 +2088,8 @@ impl Component for FinderWindow {
                         }
                     }
                 }
-                _ if id == GET_INFO.id => files.get_info(&open_window),
+                _ if id == GET_INFO.id => files.get_info(files.selected(), &open_window),
+                _ if id == views::FOLDER_INFO => files.get_info(Vec::new(), &open_window),
                 _ if id == SHOW_CLIPBOARD.id => open_window.open_value(clipboard::Clipboard),
                 _ if id == SHOW_PROGRESS_WINDOW.id => match panels::is_open(PROGRESS_ID) {
                     true => dismiss.dismiss_id(PROGRESS_ID),
@@ -5034,9 +5035,8 @@ impl Files {
         );
     }
 
-    /// One Info window per selected item, or for the folder when nothing is selected, as Finder's ⌘I.
-    fn get_info(self, open_window: &OpenWindowAction) {
-        let selected = self.selected();
+    /// One Info window per item of `selected`, or for the folder when there is none, as Finder's ⌘I.
+    fn get_info(self, selected: Vec<PathBuf>, open_window: &OpenWindowAction) {
         // A device's root opens Finder's device page; its items have no local file to describe.
         let location = self.history.peek().current().clone();
         if let Some((udid, path)) = location.on_device() {

@@ -1500,6 +1500,8 @@ pub struct MenuPlace {
 pub const QUICK_ACTION: &str = "quick-action:";
 pub const SET_DESKTOP_PICTURE: &str = "set-desktop-picture";
 pub const CHANGE_WALLPAPER: &str = "change-wallpaper";
+/// The background menu's Get Info, about the folder though an item is chosen.
+pub const FOLDER_INFO: &str = "folder-info";
 pub const EDIT_WIDGETS: &str = "edit-widgets";
 pub const ROTATE_LEFT: &str = "rotate-left";
 pub const ROTATE_RIGHT: &str = "rotate-right";
@@ -1715,7 +1717,7 @@ fn background_menu(
     ];
     menu.extend([
         MenuItem::Separator,
-        GET_INFO.item(true),
+        MenuItem::action(FOLDER_INFO, GET_INFO.title()),
         alternate(SHOW_INSPECTOR, true),
     ]);
     // The desktop is always icons, and stacks where a window groups.
