@@ -334,7 +334,7 @@ pub fn content(
                 current.to_path_buf(),
             );
             let (picturing, picture_items) = (columns.2.to_vec(), items.clone());
-            let view = column_view(items, columns, listing, (options, on_action.clone()))
+            let view = column_view(items, columns, listing, (options, place, on_action.clone()))
                 .on_selection_frame(selection_frame)
                 // shortcut: only the window's own column renames, as the window renames by its items' indexes.
                 .rename_action(move |path: Vec<usize>| {
@@ -461,6 +461,7 @@ impl Component for InSafeArea {
 pub fn preview_pane(
     items: &[Item],
     selection: State<Vec<usize>>,
+    place: MenuPlace,
     on_action: Callback<String, ()>,
 ) -> Element {
     // Finder stacks several items in the view's order, the last one in front.
@@ -472,6 +473,7 @@ pub fn preview_pane(
         .collect();
     PreviewPane {
         items: chosen,
+        place,
         on_action,
     }
     .into_element()
@@ -480,6 +482,7 @@ pub fn preview_pane(
 #[derive(PartialEq)]
 struct PreviewPane {
     items: Vec<Item>,
+    place: MenuPlace,
     on_action: Callback<String, ()>,
 }
 
@@ -555,6 +558,7 @@ impl Component for PreviewPane {
                     })
                     .child(quick_actions(
                         &self.items,
+                        self.place,
                         self.on_action.clone(),
                         *option_held.read(),
                     ))
@@ -563,17 +567,16 @@ impl Component for PreviewPane {
 }
 
 // Finder's Quick Actions band at the foot of the pane, opaque in the content's color; «Más…» opens the item's menu.
-fn quick_actions(items: &[Item], on_action: Callback<String, ()>, rotates_right: bool) -> Element {
-    // shortcut: the pane reads no place, so in the Trash its menu shows a folder's entries; pass the window's
-    // place when the pane matters there.
+fn quick_actions(
+    items: &[Item],
+    place: MenuPlace,
+    on_action: Callback<String, ()>,
+    rotates_right: bool,
+) -> Element {
+    // The preview column shows its options here while the pane is off.
     let place = MenuPlace {
-        abilities: Abilities::FOLDER,
-        pasteable: 0,
-        sort: None,
-        snaps: false,
         preview: true,
-        desktop: false,
-        stacks: None,
+        ..place
     };
     // Finder's band, left to right: Rotate Left (⌥ Rotate Right) for pictures it can turn, then More…
     // (column-view.md "Quick Actions by file type"); Markup and Create PDF are Apple's own.
@@ -3043,7 +3046,7 @@ fn column_view(
     items: &[Item],
     (browser_path, rows, chain): (State<Vec<usize>>, State<Vec<usize>>, &[ChainLevel]),
     listing: Listing,
-    (options, on_action): (Options, Callback<String, ()>),
+    (options, place, on_action): (Options, MenuPlace, Callback<String, ()>),
 ) -> Browser {
     let prefix = chain_prefix(chain);
     let path = browser_path.read().clone();
@@ -3082,6 +3085,7 @@ fn column_view(
             true => rect().into_element(),
             false => ColumnPreview {
                 items: chosen,
+                place,
                 on_action: on_action.clone(),
             }
             .into_element(),
@@ -3096,6 +3100,7 @@ fn column_view(
 #[derive(PartialEq)]
 struct ColumnPreview {
     items: Vec<Item>,
+    place: MenuPlace,
     on_action: Callback<String, ()>,
 }
 
@@ -3130,7 +3135,9 @@ impl Component for ColumnPreview {
                         COLUMN_FONTS,
                     ))),
             )
-            .maybe_child(band.then(|| quick_actions(&self.items, self.on_action.clone(), false)))
+            .maybe_child(
+                band.then(|| quick_actions(&self.items, self.place, self.on_action.clone(), false)),
+            )
     }
 }
 

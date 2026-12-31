@@ -3031,7 +3031,7 @@ impl Component for FinderWindow {
             false => content,
         };
 
-        let preview_pane = views::preview_pane(&items.read(), selection, on_action.clone());
+        let preview_pane = views::preview_pane(&items.read(), selection, place, on_action.clone());
         let status_bar = || {
             let (count, chosen) = match *deeper_count.read() {
                 Some(count) => (count, column_rows.read().len().max(1)),
