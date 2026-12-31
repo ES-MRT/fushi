@@ -46,11 +46,21 @@ impl Columns {
         let (mut path, mut rows) = (self.path, self.rows);
         let (mut space, mut choice) = (self.space, self.choice);
         let picked = (path.read().clone(), rows.read().clone());
-        if followed.take().is_none_or(|known| known != picked) {
+        let known = followed.take();
+        if known.as_ref() != Some(&picked) {
+            // The kit sets the rows, then the path: rows without the path's file wait for the path they come with.
+            let waits = before == next
+                && known.as_ref().is_some_and(|(path, _)| *path == picked.0)
+                && !picked.1.is_empty()
+                && picked.0.last().is_some_and(|lead| !picked.1.contains(lead));
+            if waits {
+                *followed = known;
+                return;
+            }
             let shown = Drawn::along(before, &picked.0, listing, &drawn.peek());
             choice.set_if_modified(views::column_choice(&shown, &picked.0, &picked.1));
             // A folder of the path is not listed yet: its rows are found once it is, in the columns drawn then.
-            if choice.peek().chain.len() < picked.0.len() && Rc::ptr_eq(before, next) {
+            if choice.peek().chain.len() < picked.0.len() && before == next {
                 drawn.set_if_modified(Drawn::default());
                 return;
             }
@@ -511,6 +521,27 @@ mod tests {
         shown.relist("a", 3);
         assert_eq!(chosen(&shown), ["a/b.txt"]);
         assert_eq!(*shown.rig.path.peek(), [0, 1]);
+    }
+
+    #[test]
+    fn a_command_click_on_the_last_chosen_file_leaves_the_others_chosen() {
+        let mut shown = Shown::new("rows-command", &["a.txt", "b.txt", "c.txt"]);
+        shown.rig.listing.set(Some((None, false)));
+        // The kit sets the rows first, and the path in a later step.
+        let mut click = |path: usize, rows: &[usize]| {
+            shown.rig.column_rows.set(rows.to_vec());
+            shown.update();
+            shown.rig.path.set(vec![path]);
+            shown.update();
+            shown.names(&shown.rig.choice.peek().rows)
+        };
+        assert_eq!(click(0, &[0]), ["a.txt"]);
+        assert_eq!(click(1, &[0, 1]), ["a.txt", "b.txt"]);
+        assert_eq!(click(2, &[0, 1, 2]), ["a.txt", "b.txt", "c.txt"]);
+        assert_eq!(click(1, &[0, 1]), ["a.txt", "b.txt"]);
+        // A click on another file alone, and a right click, which moves the path alone.
+        assert_eq!(click(2, &[2]), ["c.txt"]);
+        assert_eq!(click(0, &[2]), ["a.txt"]);
     }
 
     #[test]
