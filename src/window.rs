@@ -2456,12 +2456,18 @@ impl Component for FinderWindow {
             ),
         );
         use_menu_enabled(MAKE_ALIAS.id, writable);
-        use_menu_enabled(
-            SHOW_ORIGINAL.id,
-            selected
+        // Whether an alias is chosen and the tags every chosen item has, read from the disk when the choice or the
+        // listing changes and not on each render: thousands of items may be chosen.
+        let on_disk = use_memo(move || {
+            let _ = (files.revision.read(), relisted.read());
+            let chosen = folder::chosen(&items.read(), &selection.read());
+            let paths: Vec<PathBuf> = chosen.iter().map(|item| item.path.clone()).collect();
+            let alias = paths
                 .iter()
-                .any(|item| !platform::on_share(&item.path) && item.path.is_symlink()),
-        );
+                .any(|path| !platform::on_share(path) && path.is_symlink());
+            (alias, tags::common(&paths))
+        });
+        use_menu_enabled(SHOW_ORIGINAL.id, on_disk.read().0);
         use_menu_enabled(
             MOVE_TO_TRASH.id,
             !editing
@@ -2515,14 +2521,11 @@ impl Component for FinderWindow {
             PANEL_OPEN.id,
             split_shown && selected.iter().any(|item| item.is_dir),
         );
-        // A dot reads "Remove Tag" once every selected item has its tag (N160.1), else "Add" (TG5).
-        files.revision.read();
-        let selected_paths: Vec<PathBuf> = selected.iter().map(|item| item.path.clone()).collect();
-        let one_folder = matches!(&selected_paths[..], [folder] if customize::offered(folder));
+        let one_folder = matches!(&selected[..], [item] if customize::offered(&item.path));
         use_menu_hidden(EDIT_TAGS.id, one_folder);
         // Finder's File ▸ Tags… works on any selection.
-        use_menu_enabled(EDIT_TAGS.id, !selected_paths.is_empty() && !on_device);
-        use_menu_enabled(ADD_TO_SIDEBAR.id, !selected_paths.is_empty() && !on_device);
+        use_menu_enabled(EDIT_TAGS.id, has_selection && !on_device);
+        use_menu_enabled(ADD_TO_SIDEBAR.id, has_selection && !on_device);
         // Malaysia's Dock keeps folders; Finder's also keeps files and apps.
         use_menu_enabled(
             ADD_TO_DOCK.id,
@@ -2556,9 +2559,10 @@ impl Component for FinderWindow {
                 }
             });
             use_menu_enabled(id, has_selection && !in_trash);
+            // "Remove Tag" once every selected item has the dot's tag (N160.1), else "Add" (TG5).
             use_menu_label(
                 id,
-                match tags::all_have(&selected_paths, &name) {
+                match on_disk.read().1.contains(&name) {
                     true => tr!("remove-tag", name = name),
                     false => tr!("add-tag", name = name),
                 },

@@ -153,15 +153,17 @@ pub fn toggle(paths: &[PathBuf], tag: &str) -> io::Result<()> {
         .try_for_each(|(path, tags)| set_tags(path, &tags))
 }
 
-/// The tags every one of `paths` carries, in the first one's order.
+/// The tags every one of `paths` carries, in the first one's order; no item is read past the first that shares none.
 pub fn common(paths: &[PathBuf]) -> Vec<String> {
-    let mut lists = paths.iter().map(|path| tags(path));
-    let first = lists.next().unwrap_or_default();
-    let rest: Vec<Vec<String>> = lists.collect();
-    first
-        .into_iter()
-        .filter(|tag| rest.iter().all(|other| other.contains(tag)))
-        .collect()
+    let mut paths = paths.iter();
+    let mut common = paths.next().map(|path| tags(path)).unwrap_or_default();
+    while !common.is_empty()
+        && let Some(path) = paths.next()
+    {
+        let own = tags(path);
+        common.retain(|tag| own.contains(tag));
+    }
+    common
 }
 
 /// An item's `own` tags after a field shared by several items went from `before` to `chosen`.
@@ -370,6 +372,23 @@ mod tests {
         );
         let all = vec![owned(&["Red", "Work"]), owned(&["Red"])];
         assert_eq!(toggled(all, "Red"), vec![owned(&["Work"]), owned(&[])]);
+    }
+
+    #[test]
+    fn only_the_tags_every_item_has_are_common() {
+        let root = std::env::temp_dir().join(format!("fushi-common-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let paths = [&["Red", "Work"][..], &["Blue", "Work"], &["Work"], &[]].map(|kept| {
+            let path = root.join(format!("{}.txt", kept.len() + kept.concat().len()));
+            fs::write(&path, "").unwrap();
+            let kept: Vec<String> = kept.iter().map(|tag| tag.to_string()).collect();
+            platform::set_tags(&path, &kept).unwrap();
+            path
+        });
+        assert_eq!(common(&paths[..3]), ["Work"]);
+        assert_eq!(common(&paths[..1]), ["Red", "Work"]);
+        assert!(common(&paths).is_empty() && common(&[]).is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
