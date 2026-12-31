@@ -166,7 +166,8 @@ pub fn resolve(text: &str) -> Result<PathBuf, Failure> {
             None => PathBuf::from(text),
         },
     };
-    match path.is_absolute() {
+    // The answers name each path in JSON, which holds no other text.
+    match path.is_absolute() && path.to_str().is_some() {
         true => Ok(normalized(&path)),
         false => Err(about("relative", text)),
     }
@@ -285,6 +286,7 @@ mod tests {
         assert_eq!(resolve("/a/../../etc").unwrap(), Path::new("/etc"));
         assert!(resolve("a/b").is_err());
         assert!(resolve("http://example.org/a").is_err());
+        assert!(resolve("file:///tmp/%ff").is_err());
     }
 
     #[test]

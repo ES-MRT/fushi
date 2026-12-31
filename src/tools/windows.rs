@@ -115,9 +115,13 @@ fn target(args: &Args) -> Option<(u64, Shown)> {
     }
 }
 
-/// `path` as JSON holds it: a name that is not UTF-8 would fail to serialize.
+/// `path` as JSON holds it: `json!` panics on a name that is not UTF-8.
 pub fn located(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn all_located(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|path| located(path)).collect()
 }
 
 pub fn front_location() -> Reply {
@@ -132,14 +136,14 @@ pub fn front_location() -> Reply {
                 crate::places::PlaceKind::Desktop,
             )
             .unwrap_or_else(|| home.join("Desktop"));
-            json!({ "path": desktop, "window": Value::Null, "view": Value::Null })
+            json!({ "path": located(&desktop), "window": Value::Null, "view": Value::Null })
         }
     })
 }
 
 pub fn selection(args: &Args) -> Reply {
     Ok(match target(args) {
-        Some((id, shown)) => json!({ "window": id, "paths": shown.selection }),
+        Some((id, shown)) => json!({ "window": id, "paths": all_located(&shown.selection) }),
         None => json!({ "window": Value::Null, "paths": [] }),
     })
 }
@@ -153,7 +157,7 @@ pub fn list_windows() -> Reply {
                 "id": id,
                 "path": shown.location,
                 "view": view_name(shown.view),
-                "selection": shown.selection,
+                "selection": all_located(&shown.selection),
                 "frontmost": index == 0,
             })
         })
@@ -165,26 +169,41 @@ fn instance() -> Result<&'static bk::app::Instance, Failure> {
     crate::INSTANCE.get().ok_or_else(|| message("no-instance"))
 }
 
-/// Opens each folder in a window of its own, as FileManager1's ShowFolders does, and waits for the last one.
-pub fn show_folders(folders: &[PathBuf]) -> Result<u64, Failure> {
-    let before = newest();
+/// The frontmost of `all` that shows `folder` with `chosen` selected.
+fn showing(all: &[(u64, Shown)], folder: &Path, chosen: &[PathBuf]) -> Option<u64> {
+    all.iter()
+        .find(|(_, shown)| {
+            shown.location == located(folder)
+                && chosen.iter().all(|path| shown.selection.contains(path))
+        })
+        .map(|(id, _)| *id)
+}
+
+/// Asks this instance to show `paths`, as FileManager1's methods do, and answers the window on `folder`: the one that
+/// already showed it, which only comes forward, or the new one once it is up.
+fn shown(show: Show, paths: &[PathBuf], folder: &Path) -> Result<u64, Failure> {
+    let (before, open) = (newest(), windows());
+    let chosen = if show == Show::Items { paths } else { &[] };
     let request = ShowRequest {
-        show: Show::Folders,
-        paths: folders.to_vec(),
+        show,
+        paths: paths.to_vec(),
         startup_id: String::new(),
     };
     instance()?.open(request.uris(), None);
-    let last = located(
-        folders
-            .last()
-            .map(PathBuf::as_path)
-            .unwrap_or(Path::new("/")),
-    );
-    wait(|all| {
-        all.iter()
-            .find(|(id, shown)| *id > before && shown.location == last)
-            .map(|(id, _)| *id)
-    })
+    match showing(&open, folder, chosen) {
+        Some(id) => Ok(id),
+        None => wait(|all| {
+            all.iter()
+                .find(|(id, shown)| *id > before && shown.location == located(folder))
+                .map(|(id, _)| *id)
+        }),
+    }
+}
+
+/// Opens each folder in a window of its own, as FileManager1's ShowFolders does, and waits for the last one.
+pub fn show_folders(folders: &[PathBuf]) -> Result<u64, Failure> {
+    let last = folders.last().map_or(Path::new("/"), PathBuf::as_path);
+    shown(Show::Folders, folders, last)
 }
 
 /// The frontmost window, after opening one at the home folder when none is open.
@@ -235,28 +254,18 @@ pub fn reveal(args: &Args) -> Reply {
         .first()
         .map(|(id, _)| *id)
         .filter(|_| !args.flag("new_window"));
-    let before = newest();
-    match front {
-        Some(id) => crate::window::command(id, Command::Reveal(folder.clone(), chosen.clone())),
-        None => {
-            let request = ShowRequest {
-                show: Show::Items,
-                paths: chosen.clone(),
-                startup_id: String::new(),
-            };
-            instance()?.open(request.uris(), None);
+    let window = match front {
+        Some(front) => {
+            crate::window::command(front, Command::Reveal(folder.clone(), chosen.clone()));
+            let wanted = located(&folder);
+            wait(|all| {
+                all.iter()
+                    .find(|(id, shown)| *id == front && shown.location == wanted)
+                    .map(|(id, _)| *id)
+            })?
         }
-    }
-    let wanted = located(&folder);
-    let shows = |id: u64, shown: &Shown| match front {
-        Some(front) => id == front && shown.location == wanted,
-        None => id > before && shown.location == wanted,
+        None => shown(Show::Items, &chosen, &folder)?,
     };
-    let window = wait(|all| {
-        all.iter()
-            .find(|(id, shown)| shows(*id, shown))
-            .map(|(id, _)| *id)
-    })?;
     let selected = wait(|all| {
         all.iter()
             .find(|(id, shown)| {
@@ -265,7 +274,7 @@ pub fn reveal(args: &Args) -> Reply {
             .map(|(_, shown)| shown.selection.clone())
     })
     .unwrap_or_default();
-    Ok(json!({ "window": window, "folder": folder, "selected": selected }))
+    Ok(json!({ "window": window, "folder": folder, "selected": all_located(&selected) }))
 }
 
 pub fn set_view(args: &Args) -> Reply {
@@ -302,4 +311,26 @@ pub fn empty_trash() -> Reply {
         "items": items,
         "note": note,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_answers_for_a_folder_and_its_selection_and_a_name_that_is_not_utf8_serializes() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+        let on = |location: &str, selection: Vec<PathBuf>| Shown {
+            location: location.to_owned(),
+            view: ViewMode::Icons,
+            selection,
+            activated: false,
+        };
+        let all = [(1, on("/b", Vec::new())), (2, on("/a", vec![odd.clone()]))];
+        assert_eq!(showing(&all, Path::new("/a"), &[]), Some(2));
+        let other = [PathBuf::from("/a/x")];
+        assert_eq!(showing(&all, Path::new("/a"), &other), None);
+        assert_eq!(json!(all_located(&[odd])), json!(["/a/\u{fffd}"]));
+    }
 }

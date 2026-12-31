@@ -103,14 +103,21 @@ fn record(action: &'static str, first: &Path, changes: Vec<Change>) {
 
 pub fn list_folder(args: &Args) -> Reply {
     let path = args.path("path")?;
-    let items = folder::list(folder_at(&path)?, args.flag("show_hidden"))?;
+    let hidden = args.flag("show_hidden");
+    let named = folder::names(folder_at(&path)?, hidden)?;
     let offset = args.number("offset").unwrap_or(0) as usize;
     let limit = args.number("limit").unwrap_or(PAGE).clamp(1, MOST) as usize;
-    let next = Some(offset.saturating_add(limit)).filter(|next| *next < items.len());
+    let total = named.len();
+    let next = Some(offset.saturating_add(limit)).filter(|next| *next < total);
+    let page = named.into_iter().skip(offset).take(limit);
+    let items: Vec<Value> = page
+        .filter_map(|(item, entry)| folder::fill(item, &entry, hidden))
+        .map(|item| described(&folder::complete(item)))
+        .collect();
     Ok(json!({
         "path": path,
-        "total": items.len(),
-        "items": items.iter().skip(offset).take(limit).map(described).collect::<Vec<_>>(),
+        "total": total,
+        "items": items,
         "next_offset": next,
     }))
 }
@@ -325,9 +332,10 @@ pub fn replace_text(path: &Path, text: &str) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .open(&staged)?;
-        file.write_all(text.as_bytes())?;
+        // Before the text: a private file's staged copy is never open to others.
         let before = fs::metadata(path)?;
         file.set_permissions(fs::Permissions::from_mode(before.mode() & 0o7777))?;
+        file.write_all(text.as_bytes())?;
         let _ = ops::keep_owner(path, &staged);
         platform::copy_attributes(path, &staged)?;
         file.sync_all()?;
@@ -342,6 +350,7 @@ pub fn replace_text(path: &Path, text: &str) -> io::Result<()> {
 /// Whether the user may write the file or folder at `path`, by its owner, group and mode, as an editor's save would.
 pub fn writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
+    // SAFETY: `path` is NUL-terminated and access(2) only reads it.
     std::ffi::CString::new(path.as_os_str().as_bytes())
         .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
 }
@@ -379,7 +388,7 @@ fn duplicate_one(from: &Path) -> Result<PathBuf, Failure> {
     let parent = from
         .parent()
         .ok_or_else(|| about("protected", from.display()))?;
-    reached(parent)?;
+    changeable(from)?;
     let (name, is_dir) = (name_of(from)?, fs::symlink_metadata(from)?.is_dir());
     Ok(ops::create_free(
         parent,
@@ -517,12 +526,12 @@ pub fn compress(args: &Args) -> Reply {
     let folder = paths[0]
         .parent()
         .ok_or_else(|| about("protected", paths[0].display()))?;
-    reached(folder)?;
     let (name, whole) = match args.optional_text("name") {
         Some(name) => (checked_name(name)?.to_owned(), true),
         None if paths.len() == 1 => (name_of(&paths[0])?, paths[0].is_dir()),
         None => (tr!("archive-name").to_owned(), true),
     };
+    changeable(&folder.join(&name))?;
     let archive = ops::create_free(
         folder,
         |n| window::archive_name(&name, whole, n),
@@ -718,7 +727,7 @@ pub fn restore_from_trash(args: &Args) -> Reply {
 pub fn list_devices() -> Reply {
     let devices: Vec<Value> = platform::volumes()
         .into_iter()
-        .map(|volume| json!({ "name": volume.name, "path": volume.path, "ejectable": volume.ejectable }))
+        .map(|volume| json!({ "name": volume.name, "path": volume.path.as_deref().map(located), "ejectable": volume.ejectable }))
         .collect();
     Ok(json!({ "devices": devices }))
 }
@@ -813,6 +822,12 @@ mod tests {
         assert_eq!(skipped["skipped"][0], json!(dir.join("a.txt")));
         let kept = call("keep_both").unwrap();
         assert_eq!(kept["placed"][0]["to"], json!(dir.join("into/a 2.txt")));
+        let page = list_folder(&args(json!({ "path": dir.join("into"), "limit": 1 }))).unwrap();
+        assert_eq!(
+            (&page["total"], &page["next_offset"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(page["items"][0]["size"], 3);
         assert_eq!(fs::read_to_string(dir.join("into/a.txt")).unwrap(), "old");
         let into_itself = transfer(
             &args(json!({ "paths": [dir.join("into")], "destination": dir.join("into") })),
@@ -827,6 +842,9 @@ mod tests {
         );
         assert!(hidden.is_err());
         assert!(!dir.join("into/.profile").exists());
+        let hidden = args(json!({ "paths": [dir.join(".profile")] }));
+        assert!(duplicate(&hidden).is_err() && compress(&hidden).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(dir).unwrap();
     }
 

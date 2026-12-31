@@ -495,7 +495,7 @@
     {
       "name": "list_trash",
       "title": "List the Trash",
-      "description": "Lists the items in the Trash (the home trash and this user's trash on each mounted volume): where each lies in the Trash (what restore_from_trash takes), its original path and its deletion date. Changes nothing.",
+      "description": "Lists the items in the Trash (the home trash and this user's trash on each mounted volume): where each lies in the Trash (what restore_from_trash takes) and its original path. Changes nothing.",
       "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
       "outputSchema": {
         "type": "object",
