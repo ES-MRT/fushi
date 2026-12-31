@@ -4377,6 +4377,12 @@ impl Files {
             .unwrap_or_default()
     }
 
+    // The folder of `item`: a disclosed row and a search's result lie in another than the window's.
+    fn beside(&self, item: &Path) -> PathBuf {
+        item.parent()
+            .map_or_else(|| self.current(), Path::to_path_buf)
+    }
+
     fn selected(&self) -> Vec<PathBuf> {
         if let Some((_, chosen)) = &*self.column.peek() {
             return chosen.clone();
@@ -4766,7 +4772,7 @@ impl Files {
             return;
         };
         let made = ops::create_free(
-            &self.current(),
+            &self.beside(first),
             |n| ops::numbered(tr!("folder-with-items"), n),
             |path| fs::create_dir(path),
         );
@@ -4973,7 +4979,7 @@ impl Files {
         };
         // «Archivo» and a folder's name have no extension to keep; a file's does, so its number goes before it.
         let whole = selected.len() > 1 || first.is_dir();
-        let (folder, first_name) = (self.current(), platform::display_name(first));
+        let (folder, first_name) = (self.beside(first), platform::display_name(first));
         let title = tr!(
             "compressing-items",
             count = selected.len(),
