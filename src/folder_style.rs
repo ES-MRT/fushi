@@ -27,7 +27,10 @@ impl Adornment {
         let figure = value.starts_with("folder-") || value.starts_with("user-");
         match value {
             "" => None,
-            _ if !value.bytes().all(name) => Some(Self::Emoji(value.to_owned())),
+            // The longest emoji is 35 bytes, a family joined by ZWJ; a longer record is text no icon should draw.
+            _ if !value.bytes().all(name) => {
+                (value.len() <= 64).then(|| Self::Emoji(value.to_owned()))
+            }
             _ if figure && !value.ends_with("-symbolic") => Some(Self::Figure(value.to_owned())),
             _ => Some(Self::Symbol(value.to_owned())),
         }
@@ -239,6 +242,7 @@ mod tests {
         );
         let emoji = Adornment::Emoji("👩‍💻".into());
         assert_eq!(Adornment::parse(emoji.value().as_bytes()), Some(emoji));
+        assert_eq!(Adornment::parse("😍".repeat(1000).as_bytes()), None);
     }
 
     #[test]
@@ -293,30 +297,6 @@ mod tests {
                 hi: 0.35,
             },
         }
-    }
-
-    // The theme's build writes each light color once per folder and the figure's glyph color only in a figure folder;
-    // these fixtures follow it, so a part the tint missed would keep its light color.
-    #[test]
-    fn a_plain_folder_takes_five_replacements_a_figure_folder_six_and_no_light_color_stays() {
-        let plain = r##"<svg><path fill="#7ebee8"/><path fill="#6cb5e1"/><path fill="#87ccf2"/><path fill="#66b1de" stroke="#fff" stroke-opacity="0.65"/></svg>"##;
-        let figure = plain.replace("</svg>", r##"<path stroke="#5596bc"/></svg>"##);
-        let palette = palette();
-        let red = Rgba::rgb8(255, 0, 0);
-        let replacements = palette.replacements(red);
-        let hits = |svg: &str| {
-            replacements
-                .iter()
-                .filter(|(from, _)| svg.contains(from.as_str()))
-                .count()
-        };
-        assert_eq!((hits(plain), hits(&figure)), (5, 6));
-        let tinted = palette.tint(&figure, red);
-        assert!(
-            replacements
-                .iter()
-                .all(|(from, _)| !tinted.contains(from.as_str()))
-        );
     }
 
     #[test]

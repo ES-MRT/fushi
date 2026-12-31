@@ -76,7 +76,7 @@ pub fn title(text: &str, extension: &str) -> Option<String> {
         if !title.is_empty() {
             title.push(' ');
         }
-        title.push_str(word);
+        title.extend(word.chars().take(TITLE_CHARACTERS));
     }
     let title = title.trim_start_matches('.').trim().to_owned();
     (!title.is_empty()).then_some(title)
@@ -153,6 +153,8 @@ mod tests {
         let long = "palabra ".repeat(20);
         let cut = title(&long, ".txt").unwrap();
         assert!(cut.chars().count() <= TITLE_CHARACTERS && cut.ends_with("palabra"));
+        let word = title(&"x".repeat(500), ".txt").unwrap();
+        assert_eq!(word.len(), TITLE_CHARACTERS);
     }
 
     #[test]
