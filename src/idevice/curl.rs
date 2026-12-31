@@ -84,6 +84,11 @@ const HTTP_HEADER: c_int = 10023;
 const POST_FIELDS: c_int = 10015;
 const POST_FIELD_SIZE: c_int = 60;
 const RESPONSE_CODE: c_int = 0x200002;
+const REDIRECT_PROTOCOLS: c_int = 182;
+const HTTPS: c_long = 1 << 1;
+
+/// The most one answer holds: the catalog, the largest thing asked for, is 6 MB. A server that sends more is cut off.
+pub const LIMIT: u64 = 64 << 20;
 
 /// One request: a GET, or a POST of `body` with `headers`; `range` asks for those bytes only.
 pub struct Request<'a> {
@@ -130,7 +135,10 @@ pub fn fetch(request: &Request) -> io::Result<Vec<u8>> {
         stream.write_all(&head(request, host, path))?;
         stream.write_all(request.body.unwrap_or_default())?;
         let mut reply = Vec::new();
-        stream.read_to_end(&mut reply)?;
+        stream.take(LIMIT).read_to_end(&mut reply)?;
+        if reply.len() as u64 == LIMIT {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
         match answer(&reply)? {
             Answer::Body(body) => return Ok(body),
             Answer::Moved(to) if to.starts_with('/') => url = format!("http://{host}{to}"),
@@ -232,8 +240,9 @@ fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
         if size == 0 {
             return Some(out);
         }
-        out.extend_from_slice(body.get(end + 2..end + 2 + size)?);
-        body = body.get(end + 4 + size..)?;
+        let rest = body.get(end + 2..)?;
+        out.extend_from_slice(rest.get(..size)?);
+        body = rest[size..].get(2..)?;
     }
 }
 
@@ -244,9 +253,19 @@ fn libcurl(request: &Request) -> io::Result<Vec<u8>> {
         count: usize,
         out: *mut Vec<u8>,
     ) -> usize {
-        // SAFETY: libcurl passes `size * count` bytes and the Vec given as WRITEDATA.
-        unsafe { (*out).extend_from_slice(std::slice::from_raw_parts(data.cast(), size * count)) };
-        size * count
+        // SAFETY: libcurl passes `size * count` bytes and the Vec given as WRITEDATA, which outlives the transfer.
+        let (out, data) = unsafe {
+            (
+                &mut *out,
+                std::slice::from_raw_parts(data.cast(), size * count),
+            )
+        };
+        if (out.len() + data.len()) as u64 > LIMIT {
+            // Any count but the whole one ends the transfer with an error.
+            return 0;
+        }
+        out.extend_from_slice(data);
+        data.len()
     }
     let library = library()?;
     let text =
@@ -274,6 +293,8 @@ fn libcurl(request: &Request) -> io::Result<Vec<u8>> {
         (library.setopt)(curl, URL, url.as_ptr());
         (library.setopt)(curl, USER_AGENT, agent.as_ptr());
         (library.setopt)(curl, FOLLOW_LOCATION, 1 as c_long);
+        // Else a redirect may leave for HTTP or FTP, where nobody checks who answers.
+        (library.setopt)(curl, REDIRECT_PROTOCOLS, HTTPS);
         (library.setopt)(curl, FAIL_ON_ERROR, 1 as c_long);
         (library.setopt)(curl, NO_SIGNAL, 1 as c_long);
         (library.setopt)(curl, TIMEOUT, 120 as c_long);
@@ -360,7 +381,11 @@ mod tests {
         );
         assert!(answer(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err());
         assert!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
-        assert!(answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").is_err());
+        for size in ["zz", "ffffffffffffffff", "6"] {
+            let reply =
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nhello");
+            assert!(answer(reply.as_bytes()).is_err(), "{size}");
+        }
     }
 
     #[test]
@@ -379,5 +404,22 @@ mod tests {
             }
         });
         assert_eq!(fetch(&Request::get(&url)).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn an_answer_without_end_is_cut_off() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let sent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 1024]).unwrap();
+            let piece = vec![0; 1 << 20];
+            (0..200)
+                .take_while(|_| stream.write_all(&piece).is_ok())
+                .count()
+        });
+        let refused = fetch(&Request::get(&url)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
+        assert!(sent.join().unwrap() < 200);
     }
 }
