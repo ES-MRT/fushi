@@ -231,7 +231,6 @@ impl Component for ProgressWindow {
     fn render(&self) -> impl IntoElement {
         panels::use_panel(PROGRESS_ID);
         let listed = lock(&JOBS).clone();
-        use_timeline(true, Duration::from_millis(100));
         let controls = WindowControls::get();
         use_hook(move || controls.set_title(tr!("progress-title")));
         let dismiss = use_dismiss_window();
@@ -253,6 +252,9 @@ impl Component for ProgressWindow {
         });
         let busy = !listed.is_empty() || !questions.is_empty();
         had_work.set(had_work.get() || busy);
+        // Opened from the menu with nothing under way, it only waits for the first operation.
+        let every = if had_work.get() { 100 } else { 1000 };
+        use_timeline(true, Duration::from_millis(every));
         match (busy, idle_since.get()) {
             (true, _) => idle_since.set(None),
             (false, None) if had_work.get() => idle_since.set(Some(Instant::now())),

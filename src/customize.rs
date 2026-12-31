@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use bk::buttons::MenuButton;
 use bk::choices::IconPicker;
@@ -106,17 +107,20 @@ impl Component for CustomizeFolder {
             move || platform::folder_adornment(&folder)
         });
         // The platform's symbols in Finder's groups; one it has no artwork for is left out, never drawn as a folder.
-        let groups: Vec<(Group, Vec<(&'static str, Bytes)>)> =
-            folder_style::symbols(platform::FOLDER_SYMBOLS)
-                .into_iter()
-                .map(|(group, names)| {
-                    let cells = names
-                        .into_iter()
-                        .filter_map(|name| Some((name, icons::symbol(name)?)));
-                    (group, cells.collect::<Vec<_>>())
-                })
-                .filter(|(_, cells)| !cells.is_empty())
-                .collect();
+        let groups = use_hook(|| {
+            let groups: Vec<(Group, Vec<(&'static str, Bytes)>)> =
+                folder_style::symbols(platform::FOLDER_SYMBOLS)
+                    .into_iter()
+                    .map(|(group, names)| {
+                        let cells = names
+                            .into_iter()
+                            .filter_map(|name| Some((name, icons::symbol(name)?)));
+                        (group, cells.collect::<Vec<_>>())
+                    })
+                    .filter(|(_, cells)| !cells.is_empty())
+                    .collect();
+            Rc::new(groups)
+        });
         let names: Vec<&'static str> = groups
             .iter()
             .flat_map(|(_, cells)| cells.iter().map(|(name, _)| *name))

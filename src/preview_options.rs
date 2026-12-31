@@ -230,7 +230,7 @@ pub fn kind_of(items: &[Item]) -> usize {
         _ if item.is_dir => FOLDER,
         _ if PICTURES.contains(&extension.as_str()) => IMAGE,
         _ if extension == "pdf" => PDF,
-        _ if quick_look::text(&item.path).is_some() => TEXT,
+        _ if quick_look::is_text(&item.path) => TEXT,
         _ => DOCUMENT,
     }
 }

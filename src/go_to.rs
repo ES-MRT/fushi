@@ -93,16 +93,16 @@ fn completions(typed: &str, home: &Path, current: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            // The name first: a folder of 100k entries is not stat'ed on each key typed.
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // The listing tells the kind: only a link is stat'ed, in a folder of 100k entries too.
             name.to_lowercase().starts_with(&wanted)
                 && (!name.starts_with('.') || prefix.starts_with('.'))
-                && path.is_dir()
+                && entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir())
         })
+        .map(|entry| entry.path())
         .collect();
     found.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));
     found

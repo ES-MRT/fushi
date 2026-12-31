@@ -97,6 +97,9 @@ pub struct ColumnView {
     pub fits_names: bool,
 }
 
+// Each of the two maps below is emptied whole past this: a window shows far fewer, and reads them again.
+const KNOWN_KEPT: usize = 4096;
+
 thread_local! {
     // Each folder's item count, kept while the folder's modification time stays: tiles draw often.
     static COUNTS: RefCell<HashMap<PathBuf, (SystemTime, usize)>> = RefCell::new(HashMap::new());
@@ -124,6 +127,9 @@ pub fn item_info(item: &Item) -> Option<String> {
                             .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
                             .count()
                     });
+                    if counts.len() >= KNOWN_KEPT {
+                        counts.clear();
+                    }
                     counts.insert(item.path.clone(), (modified, count));
                     count
                 }
@@ -150,9 +156,11 @@ fn pixel_size(item: &Item) -> Option<(u32, u32)> {
     }
     let size = crate::quick_look::pixel_size(&item.path);
     PIXEL_SIZES.with(|sizes| {
-        sizes
-            .borrow_mut()
-            .insert(item.path.clone(), (modified, size))
+        let mut sizes = sizes.borrow_mut();
+        if sizes.len() >= KNOWN_KEPT {
+            sizes.clear();
+        }
+        sizes.insert(item.path.clone(), (modified, size));
     });
     size
 }

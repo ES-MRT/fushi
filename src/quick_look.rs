@@ -1159,10 +1159,19 @@ fn index_sheet(
 /// A file read as UTF-8 text, as far as `TEXT_BYTES`; `None` for anything else, and for a file on a share, which the UI
 /// thread does not wait for.
 pub fn text(path: &Path) -> Option<String> {
+    text_head(path, TEXT_BYTES)
+}
+
+/// Whether `path` starts as text: its first page, for callers that ask on each render.
+pub fn is_text(path: &Path) -> bool {
+    text_head(path, 4096).is_some()
+}
+
+fn text_head(path: &Path, bytes: u64) -> Option<String> {
     if platform::on_share(path) {
         return None;
     }
-    utf8_head(folder::head(path, TEXT_BYTES)?).filter(|text| !text.contains('\0'))
+    utf8_head(folder::head(path, bytes)?).filter(|text| !text.contains('\0'))
 }
 
 // The cut at `TEXT_BYTES` may fall inside a character: what comes before it is still the text.
