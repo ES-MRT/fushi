@@ -15,7 +15,7 @@ use crate::views::{self, ColumnChoice, Drawn, Listing};
 pub struct Reveal {
     pub paths: Vec<PathBuf>,
     /// What was chosen when they were asked for: another choice since then stays. None in a folder that opens, whose
-    /// first choice stays.
+    /// first choice stays, and whose columns open down to the items.
     pub kept: Option<Vec<PathBuf>>,
 }
 
@@ -43,9 +43,8 @@ impl Columns {
         mut drawn: State<Drawn>,
         followed: &mut Option<(Vec<usize>, Vec<usize>)>,
     ) {
-        let (mut path, mut rows) = (self.path, self.rows);
         let (mut space, mut choice) = (self.space, self.choice);
-        let picked = (path.read().clone(), rows.read().clone());
+        let picked = (self.path.read().clone(), self.rows.read().clone());
         let known = followed.take();
         if known.as_ref() != Some(&picked) {
             // The kit sets the rows, then the path: rows without the path's file wait for the path they come with.
@@ -65,15 +64,26 @@ impl Columns {
                 return;
             }
         }
-        let (shown, at) = views::column_rows(next, &choice.peek(), listing);
-        choice.set_if_modified(views::column_choice(&shown, &at.0, &at.1));
+        let found = views::column_rows(next, &choice.peek(), listing);
+        let at = self.show(found, drawn);
         if space.peek().as_ref() == Some(&picked.0) {
             space.set_if_modified(Some(at.0.clone()));
         }
+        *followed = Some(at);
+    }
+
+    // Moves the path and its rows to the ones found (`views::column_rows`), with the columns they count in.
+    fn show(
+        &self,
+        (shown, at): (Drawn, (Vec<usize>, Vec<usize>)),
+        mut drawn: State<Drawn>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let (mut path, mut rows, mut choice) = (self.path, self.rows, self.choice);
+        choice.set_if_modified(views::column_choice(&shown, &at.0, &at.1));
         path.set_if_modified(at.0.clone());
         rows.set_if_modified(at.1.clone());
         drawn.set_if_modified(shown);
-        *followed = Some(at);
+        at
     }
 }
 
@@ -121,22 +131,23 @@ pub fn rows_of(items: &[Item], paths: &[PathBuf]) -> Vec<usize> {
 }
 
 /// Shows the rows of `arranged` and keeps the same files chosen through every change of them; a chosen file that is gone
-/// is dropped. `reveal`'s items are chosen once they are listed, not while `pending`.
+/// is dropped. `reveal`'s items are chosen once they are listed: not while `pending`, nor on the rows of `arranged` made
+/// while it was so, which come some steps later.
 pub fn use_rows(
-    arranged: Memo<Rc<Vec<Item>>>,
+    arranged: Memo<(bool, Rc<Vec<Item>>)>,
     pending: impl Fn() -> bool + 'static,
     selection: State<Vec<usize>>,
     reveal: State<Option<Reveal>>,
     columns: Option<Columns>,
 ) -> Rows {
-    let items = use_state(|| arranged.peek().clone());
+    let items = use_state(|| arranged.peek().1.clone());
     let (drawn, pressed) = (use_state(Drawn::default), use_state(Drawn::default));
     use_side_effect({
         // The column view's path and rows already followed.
         let mut followed = None;
         move || {
-            let next = arranged.read().clone();
-            let (asked, listed) = (reveal.read().clone(), !pending());
+            let (pending, (unlisted, next)) = (pending(), arranged.read().clone());
+            let asked = reveal.read().clone().filter(|_| !pending && !unlisted);
             let (mut items, mut selection, mut reveal) = (items, selection, reveal);
             let mut drawn = drawn;
             let before = items.peek().clone();
@@ -148,27 +159,30 @@ pub fn use_rows(
                 drawn.set_if_modified(Drawn::default());
             }
             let mut chosen = paths_at(&before, &selection.peek());
-            if let Some(Reveal { paths, kept }) = asked.filter(|_| listed) {
-                let other = kept
-                    .as_ref()
-                    .map_or(!chosen.is_empty(), |kept| *kept != chosen);
+            if let Some(Reveal { paths, kept }) = asked {
+                // A chosen file that went meanwhile is no other choice.
+                let still = paths_at(&next, &rows_of(&next, &chosen));
+                let other = match &kept {
+                    Some(kept) => still.iter().any(|path| !kept.contains(path)),
+                    None => !still.is_empty(),
+                };
                 let rows = rows_of(&next, &paths);
-                if other || paths.is_empty() || !rows.is_empty() {
+                let shown = columns.as_ref().zip(listing).map(|(columns, listing)| {
+                    let wanted = match kept {
+                        Some(_) => paths_at(&next, &rows),
+                        None => paths.clone(),
+                    };
+                    let choice = views::choice_of(&next, wanted);
+                    (columns, views::column_rows(&next, &choice, listing))
+                });
+                let listed = shown.as_ref().map_or(&rows, |(_, (_, (_, rows)))| rows);
+                let found = paths.is_empty() || !listed.is_empty();
+                if other || found {
                     reveal.set(None);
-                } else {
-                    // Not listed yet: a chosen file that goes meanwhile is no other choice.
-                    let left = kept.map(|kept| paths_at(&next, &rows_of(&next, &kept)));
-                    reveal.set_if_modified(Some(Reveal {
-                        paths: paths.clone(),
-                        kept: left,
-                    }));
                 }
-                if !other && (paths.is_empty() || !rows.is_empty()) {
-                    if let Some(columns) = columns.as_ref().filter(|_| listing.is_some()) {
-                        let (mut path, mut lead_rows) = (columns.path, columns.rows);
-                        path.set_if_modified(rows.last().copied().into_iter().collect());
-                        lead_rows.set_if_modified(rows);
-                        followed = None;
+                if found && !other {
+                    if let Some((columns, shown)) = shown {
+                        followed = Some(columns.show(shown, drawn));
                     }
                     chosen = paths;
                 }
@@ -223,7 +237,7 @@ mod tests {
         let (space, choice) = (use_state(|| None), use_state(ColumnChoice::default));
         let listing = use_state(|| None::<Listing>);
         let rows = use_rows(
-            use_memo(move || arranged.read().clone()),
+            use_memo(move || (*pending.read(), arranged.read().clone())),
             move || *pending.read(),
             selection,
             reveal,
@@ -457,6 +471,51 @@ mod tests {
         shown.rig.pending.set(false);
         shown.show(shown.list(false));
         assert_eq!(shown.chosen(), ["b.txt"]);
+    }
+
+    #[test]
+    fn a_folder_gone_back_to_shows_its_files_chosen_whatever_was_chosen_meanwhile() {
+        let files = ["one/a.txt", "one/d/b.txt", "one/d/c.txt", "two/x.txt"];
+        let mut shown = Shown::new("rows-back", &files);
+        let list = |shown: &Shown, name: &str| {
+            Rc::new(folder::list(&shown.folder.join(name), false).unwrap())
+        };
+        let (one, two) = (list(&shown, "one"), list(&shown, "two"));
+        let chosen = |shown: &Shown| shown.names(&shown.rig.choice.peek().rows);
+        for (columns, left, path) in [
+            (None, vec!["one/a.txt"], vec![]),
+            (Some((None, false)), vec!["one/a.txt"], vec![0]),
+            (
+                Some((None, false)),
+                vec!["one/d/b.txt", "one/d/c.txt"],
+                vec![1, 1],
+            ),
+        ] {
+            shown.rig.listing.set(columns);
+            shown.show(two.to_vec());
+            // The other folder's file is chosen: by the gallery, or by a row number meant for the folder gone back to.
+            shown.rig.selection.set(vec![0]);
+            shown.rig.path.set(columns.map(|_| 0).into_iter().collect());
+            let paths = left.iter().map(|file| shown.folder.join(file)).collect();
+            shown.rig.reveal.set(Some(Reveal { paths, kept: None }));
+            shown.rig.pending.set(true);
+            shown.update();
+            assert!(shown.rig.reveal.peek().is_some());
+            shown.rig.arranged.set(one.clone());
+            shown.rig.pending.set(false);
+            // A folder inside lists later, and the window hears of it.
+            let started = Instant::now();
+            while shown.rig.reveal.peek().is_some() {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                shown.rig.listing.set(columns);
+                shown.update();
+            }
+            match columns {
+                Some(_) => assert_eq!(chosen(&shown), left),
+                None => assert_eq!(shown.chosen(), left),
+            }
+            assert_eq!(*shown.rig.path.peek(), path);
+        }
     }
 
     #[test]

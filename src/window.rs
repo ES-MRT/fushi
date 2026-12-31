@@ -550,7 +550,7 @@ impl Component for FinderWindow {
                 ..Preferences::default()
             }
         });
-        let listing = use_memo(move || {
+        let list = move || {
             revision.read();
             silent.read();
             // Names follow «Mostrar extensiones…»: set before listing, so a change lists again.
@@ -652,12 +652,14 @@ impl Component for FinderWindow {
                 );
             }
             items
-        });
+        };
+        let listing = use_memo(move || (unlisted(), list()));
         // View Options' «Calcular todos los tamaños»: list view's folders, measured off the UI thread.
         let folder_sizes = view_options::use_folder_sizes(move || {
             (*mode.read() == ViewMode::List && view_settings.read().calculate_sizes).then(|| {
                 listing
                     .read()
+                    .1
                     .iter()
                     .filter(|item| item.is_dir)
                     .map(|item| item.path.clone())
@@ -678,7 +680,7 @@ impl Component for FinderWindow {
         let open_stacks = use_state(HashSet::<PathBuf>::new);
         let rows_arranged = use_memo(move || {
             listings.read();
-            let mut items = listing.read().clone();
+            let (pending, mut items) = listing.read().clone();
             views::sort_by_folder_sizes(&mut items, *listed_order.read(), &folder_sizes.read());
             // Finder's gallery shows no groups, so it keeps the name order (sweep V25).
             match (*grouping.read()).filter(|_| *mode.read() != ViewMode::Gallery) {
@@ -695,11 +697,9 @@ impl Component for FinderWindow {
                 None => {}
             }
             // Shared, so a render's views take the items without copying them.
-            Rc::new(views::disclose(
-                items,
-                &expanded.read(),
-                (*sort_order.read(), *show_hidden.read()),
-            ))
+            let order = (*sort_order.read(), *show_hidden.read());
+            let shown = views::disclose(items, &expanded.read(), order);
+            (pending, Rc::new(shown))
         });
         let reveal = use_state(|| {
             opened.map(|open| Reveal {
@@ -869,11 +869,11 @@ impl Component for FinderWindow {
             at.is_none() || at != other_history.read().current().as_local()
         };
         let other_arranged = use_memo(move || {
-            let listed = other_listed.read();
-            let shown = listed.as_ref().filter(|_| !other_unlisted());
+            let (pending, listed) = (other_unlisted(), other_listed.read());
+            let shown = listed.as_ref().filter(|_| !pending);
             let mut items = shown.map(|(.., items)| items.clone()).unwrap_or_default();
             views::sort(&mut items, other_view.read().sort_order());
-            Rc::new(items)
+            (pending, Rc::new(items))
         });
         let other_rows = use_rows(
             other_arranged,
@@ -1275,11 +1275,7 @@ impl Component for FinderWindow {
             browser_path.set_if_modified([prefix, inside].concat());
         });
         // A choice in a column above the window's folder moves the window, as Finder's shows the chosen folder,
-        // or a chosen file's folder with the file chosen. A path that goes on inside that folder, as a drag's
-        // spring-back to the folder a spring left, chooses its rows again once the folder is listed (L69).
-        let returning =
-            use_hook(|| Rc::new(RefCell::new(None::<(PathBuf, Vec<usize>, Vec<usize>)>)));
-        let returned = returning.clone();
+        // or a chosen file's folder with the file chosen.
         use_side_effect(move || {
             let path = browser_path.read().clone();
             let chain = column_chain.peek();
@@ -1294,13 +1290,7 @@ impl Component for FinderWindow {
             };
             let chosen = chain.get(depth).and_then(|(items, _)| items.get(row));
             let shown = match chosen {
-                Some(item) if item.is_dir => {
-                    if !inside.is_empty() {
-                        let rows = column_rows.peek().clone();
-                        *returning.borrow_mut() = Some((item.path.clone(), inside.to_vec(), rows));
-                    }
-                    Some((item.path.clone(), Vec::new()))
-                }
+                Some(item) if item.is_dir => Some((item.path.clone(), Vec::new())),
                 Some(item) if inside.is_empty() => item
                     .path
                     .parent()
@@ -1309,22 +1299,11 @@ impl Component for FinderWindow {
             };
             if let Some((folder, paths)) = shown {
                 browsing.borrow_mut().insert(folder.clone());
-                files.select_in(folder, paths);
-            }
-        });
-        use_side_effect(move || {
-            items.read();
-            if *listing_pending.read() {
-                return;
-            }
-            let current = history.peek().current().as_local().map(Path::to_path_buf);
-            let back = returned
-                .borrow_mut()
-                .take_if(|(folder, ..)| current.as_ref() == Some(folder));
-            if let Some((_, path, rows)) = back {
-                let (mut column_path, mut column_rows) = (column_path, column_rows);
-                column_path.set(path);
-                column_rows.set(rows);
+                // A drag that ends without a drop is in the folder it left again, with its files (`spring_return`).
+                let back = history.peek().current().as_local() == Some(&*folder);
+                if !back {
+                    files.select_in(folder, paths);
+                }
             }
         });
         // shortcut: the Trash is purged when a window opens or a setting changes; a Fushi left open for days waits for that.
@@ -1630,7 +1609,8 @@ impl Component for FinderWindow {
         let pressed_at = use_hook(|| Rc::new(Cell::new(None::<std::time::Instant>)));
         // The folder a file drag found the window on, and whether the drag dropped here: a drag that leaves or is
         // cancelled takes the window back from the folders it spring-loaded, as Finder's.
-        let drag_origin = use_hook(|| Rc::new(RefCell::new(None::<Location>)));
+        // The folder a drag found, and the files chosen in it.
+        let drag_origin = use_hook(|| Rc::new(RefCell::new(None::<(Location, Vec<PathBuf>)>)));
         let dropped_here = use_hook(|| Rc::new(Cell::new(false)));
         let last_press = pressed_at.clone();
         let closer = dismiss.clone();
@@ -3217,7 +3197,7 @@ impl Component for FinderWindow {
                     move |_| {
                         let mut origin = origin.borrow_mut();
                         if origin.is_none() {
-                            *origin = Some(history.peek().current().clone());
+                            *origin = Some((history.peek().current().clone(), files.kept()));
                         }
                     }
                 })
@@ -3226,10 +3206,14 @@ impl Component for FinderWindow {
                     move |_| dropped.set(true)
                 })
                 .on_global_file_hover_cancelled(move |_| {
-                    let origin = drag_origin.borrow_mut().take();
-                    if let Some(origin) = origin.filter(|_| !dropped_here.replace(false)) {
-                        let mut history = history;
+                    let found = drag_origin.borrow_mut().take();
+                    let sprung = |(origin, _): &(Location, Vec<PathBuf>)| {
+                        !dropped_here.replace(false) && history.peek().current() != origin
+                    };
+                    if let Some((origin, paths)) = found.filter(sprung) {
+                        let (mut history, mut reveal) = (history, files.reveal);
                         spring_return(&mut history.write(), &origin);
+                        reveal.set(Some(Reveal { paths, kept: None }));
                     }
                 })
                 .on_key_down({
@@ -4399,6 +4383,14 @@ impl Files {
     fn beside(&self, item: &Path) -> PathBuf {
         item.parent()
             .map_or_else(|| self.current(), Path::to_path_buf)
+    }
+
+    // The rows chosen, a pile as itself: `selected` gives the files it holds.
+    fn kept(&self) -> Vec<PathBuf> {
+        match &*self.column.peek() {
+            Some((_, chosen)) => chosen.clone(),
+            None => paths_at(&self.items.peek(), &self.selection.peek()),
+        }
     }
 
     fn selected(&self) -> Vec<PathBuf> {

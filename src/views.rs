@@ -2477,6 +2477,19 @@ pub fn column_choice(drawn: &Drawn, path: &[usize], rows: &[usize]) -> ColumnCho
     ColumnChoice { chain, rows }
 }
 
+/// `paths` as column view chooses them from `items` on: through the folders between, down to the last one.
+pub fn choice_of(items: &[Item], paths: Vec<PathBuf>) -> ColumnChoice {
+    let inside = |folder: &Path, path: &Path| path.starts_with(folder);
+    let through = paths.last().and_then(|lead| {
+        let top = items.iter().find(|item| inside(&item.path, lead))?;
+        let folders = lead.ancestors().take_while(|at| inside(&top.path, at));
+        Some(folders.map(Path::to_path_buf).collect())
+    });
+    let mut chain: Vec<PathBuf> = through.unwrap_or_default();
+    chain.reverse();
+    ColumnChoice { chain, rows: paths }
+}
+
 /// The columns that show `choice` again in a new listing, its browser path and the rows of the last column, as deep as
 /// it is still there; the last column's other rows stay chosen without the one that led them.
 pub fn column_rows(

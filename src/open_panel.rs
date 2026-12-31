@@ -398,6 +398,7 @@ impl Component for OpenPanel {
             grouping,
             preferences,
         });
+        let arranged = use_memo(move || (false, arranged.read().clone()));
         let items = use_rows(arranged, || false, selection, use_state(|| None), None).items;
         use_side_effect({
             let (request, mut before) = (request.clone(), request.filter);
